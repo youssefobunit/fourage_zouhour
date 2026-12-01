@@ -263,11 +263,11 @@ class _Demo {
         onAddStock: (_) {},
       ),
     ),
-    _Screen('familles', () => _management('Familles', _families())),
+    _Screen('categories', () => _management('Catégories', _families())),
     _Screen(
-      'ajout-famille',
-      () => _management('Familles', _families()),
-      open: 'Ajouter une famille',
+      'ajout-categorie',
+      () => _management('Catégories', _families()),
+      open: 'Ajouter une catégorie',
     ),
     _Screen('categorie', () => forage.CategoryForm(initial: categories.first)),
     _Screen('type-produit', () => const forage.ProductKindPage()),
@@ -703,10 +703,8 @@ class _Demo {
 
   Widget _families() => forage.CatalogFamiliesPage(
     loadCategories: () => categories,
-    loadFamilies: () => families,
     admin: true,
-    onSaveFamily: _ignore,
-    onAddCategory: (_) async {},
+    onAddCategory: () async {},
     onEditCategory: _ignore,
   );
 

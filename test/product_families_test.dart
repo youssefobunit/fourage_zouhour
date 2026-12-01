@@ -204,13 +204,6 @@ void main() {
                     ],
                   ),
                 ],
-                catalogFamilies: const [
-                  forage.CatalogFamily(
-                    id: 'forage',
-                    name: 'Forage',
-                    categoryIds: ['h', 'd', 't'],
-                  ),
-                ],
                 buildProducts: (items) => Column(
                   children: [
                     for (final item in items) Text(item.displayReference),
@@ -223,11 +216,8 @@ void main() {
       );
       expect(find.text('Marteaux'), findsOne);
       expect(find.text('Taillants'), findsOne);
-      expect(find.text('Tricônes'), findsNothing);
-      expect(find.text('TRI-17'), findsNothing);
-      await tester.tap(find.text('Forage'));
-      await tester.pump();
       expect(find.text('Tricônes'), findsOne);
+      expect(find.text('TRI-17'), findsNothing);
       await tester.tap(find.text('Tricônes'));
       await tester.pump();
       expect(find.text('TRI-17'), findsNothing);
@@ -239,10 +229,6 @@ void main() {
       await tester.pump();
       await tester.tap(find.text('Catégories'));
       await tester.pump();
-      await tester.tap(find.text('Familles'));
-      await tester.pump();
-      await tester.tap(find.text('Sans famille'));
-      await tester.pump();
       await tester.tap(find.text('Sans catégorie'));
       await tester.pump();
       await tester.tap(find.text('Sans modèle'));
@@ -251,7 +237,7 @@ void main() {
     },
   );
 
-  testWidgets('changing family clears the selected category', (tester) async {
+  testWidgets('changing category clears the selected model', (tester) async {
     await tester.binding.setSurfaceSize(const Size(900, 1200));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
@@ -269,14 +255,6 @@ void main() {
             ),
             testCategory('b', 'Raccords', []),
           ],
-          catalogFamilies: const [
-            forage.CatalogFamily(id: 'one', name: 'Forage', categoryIds: ['a']),
-            forage.CatalogFamily(
-              id: 'two',
-              name: 'Accessoires',
-              categoryIds: ['b'],
-            ),
-          ],
         ),
       ),
     );
@@ -292,19 +270,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
     }
 
-    expect(find.text('Catégorie *'), findsNothing);
-    await choose('Famille *', 'Forage');
+    expect(find.text('Catégorie *'), findsOne);
     await choose('Catégorie *', 'Forets');
     expect(find.text('Forets'), findsOne);
     await choose('Modèle', 'Série 1');
     expect(find.text('Série 1'), findsOne);
-    await choose('Famille *', 'Accessoires');
-    expect(find.text('Forets'), findsNothing);
-    expect(find.text('Série 1'), findsNothing);
-    tester.state<FormState>(find.byType(Form)).validate();
-    await tester.pump();
-    expect(find.text('Choisissez une catégorie.'), findsOne);
     await choose('Catégorie *', 'Raccords');
+    expect(find.text('Série 1'), findsNothing);
     expect(find.text('Raccords'), findsOne);
   });
 
@@ -317,17 +289,9 @@ void main() {
         home: Scaffold(
           body: forage.CatalogFamiliesPage(
             loadCategories: () => [current],
-            loadFamilies: () => const [
-              forage.CatalogFamily(
-                id: 'forage',
-                name: 'Forage',
-                categoryIds: ['drilling'],
-              ),
-            ],
             loadProducts: () => [catalogItem('bit', 'TRI-17')],
             admin: true,
-            onSaveFamily: (_) async {},
-            onAddCategory: (_) async {},
+            onAddCategory: () async {},
             onEditCategory: (_) async {},
             onSaveModel: (categoryId, model) async {
               expect(categoryId, current.id);
@@ -345,7 +309,6 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await tap('Forage');
     await tap('Tricônes');
     await tap('Ajouter un modèle');
     await tester.enterText(

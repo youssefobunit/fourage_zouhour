@@ -4,9 +4,7 @@ class CatalogFamiliesPage extends StatefulWidget {
   const CatalogFamiliesPage({
     super.key,
     required this.loadCategories,
-    required this.loadFamilies,
     required this.admin,
-    required this.onSaveFamily,
     required this.onAddCategory,
     required this.onEditCategory,
     this.loadProducts,
@@ -14,10 +12,8 @@ class CatalogFamiliesPage extends StatefulWidget {
   });
 
   final List<ProductCategory> Function() loadCategories;
-  final List<CatalogFamily> Function() loadFamilies;
   final bool admin;
-  final Future<void> Function(CatalogFamily) onSaveFamily;
-  final Future<void> Function(String) onAddCategory;
+  final Future<void> Function() onAddCategory;
   final Future<void> Function(ProductCategory) onEditCategory;
   final List<Product> Function()? loadProducts;
   final Future<void> Function(String, ProductModel)? onSaveModel;
@@ -30,26 +26,6 @@ class _CatalogFamiliesPageState extends State<CatalogFamiliesPage> {
   Future<void> refreshAfter(Future<void> action) async {
     await action;
     if (mounted) setState(() {});
-  }
-
-  Future<void> editFamily([CatalogFamily? family]) async {
-    final families = widget.loadFamilies();
-    final result = await Navigator.push<CatalogFamily>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => _CatalogFamilyEditor(
-          initial: family,
-          categories: widget.loadCategories(),
-          otherNames: families
-              .where((item) => item.id != family?.id)
-              .map((item) => item.name)
-              .toSet(),
-        ),
-      ),
-    );
-    if (result != null && mounted) {
-      await refreshAfter(widget.onSaveFamily(result));
-    }
   }
 
   Future<void> editModel(
@@ -76,125 +52,78 @@ class _CatalogFamiliesPageState extends State<CatalogFamiliesPage> {
 
   @override
   Widget build(BuildContext context) {
-    final families = widget.loadFamilies();
-    final groups = _catalogGroups(widget.loadCategories(), families);
+    final categories = widget.loadCategories();
     final products = {
       for (final product in widget.loadProducts?.call() ?? const <Product>[])
         product.id: product,
-    };
-    final byGroup = {
-      for (final family in families) 'family:${family.id}': family,
     };
     return Page(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SectionHero(
-            icon: Icons.folder_outlined,
-            title: 'Familles',
-            subtitle:
-                'Ouvrez une catégorie pour gérer ses modèles et produits.',
+            icon: Icons.category_outlined,
+            title: 'Catégories',
+            subtitle: 'Gérez les modèles et les produits par catégorie.',
             trailing: widget.admin
                 ? IconButton.filled(
-                    onPressed: () => editFamily(),
+                    onPressed: () => refreshAfter(widget.onAddCategory()),
                     icon: const Icon(Icons.add),
-                    tooltip: 'Ajouter une famille',
+                    tooltip: 'Ajouter une catégorie',
                   )
                 : null,
           ),
           const SizedBox(height: 12),
-          for (final group in groups)
+          for (final category in categories)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Glass(
                 child: ExpansionTile(
-                  key: PageStorageKey(group.id),
-                  leading: const Icon(Icons.folder_outlined),
-                  title: Text(group.name),
-                  subtitle: Text('${group.sections.length} catégorie(s)'),
+                  key: PageStorageKey(category.id),
+                  leading: CategoryImage(category: category, size: 38),
+                  title: Text(category.name),
+                  subtitle: Text(
+                    '${category.models.length} modèle(s) · ${category.productIds.length} produit(s)',
+                  ),
                   children: [
-                    if (byGroup[group.id] case final family?
-                        when widget.admin) ...[
+                    if (widget.admin)
                       Wrap(
                         spacing: 8,
                         children: [
-                          TextButton.icon(
-                            icon: const Icon(Icons.add),
-                            label: const Text('Ajouter une catégorie'),
-                            onPressed: () =>
-                                refreshAfter(widget.onAddCategory(family.id)),
-                          ),
+                          if (widget.onSaveModel != null)
+                            TextButton.icon(
+                              icon: const Icon(Icons.add),
+                              label: const Text('Ajouter un modèle'),
+                              onPressed: () => editModel(category),
+                            ),
                           TextButton.icon(
                             icon: const Icon(Icons.edit_outlined),
-                            label: const Text('Modifier la famille'),
-                            onPressed: () => editFamily(family),
+                            label: const Text('Modifier la catégorie'),
+                            onPressed: () => refreshAfter(
+                              widget.onEditCategory(category),
+                            ),
                           ),
                         ],
                       ),
-                    ],
-                    for (final section in group.sections)
+                    for (final model in category.models)
                       ExpansionTile(
-                        key: PageStorageKey((group.id, section.category.id)),
-                        leading: CategoryImage(
-                          category: section.category,
-                          size: 38,
-                        ),
-                        title: Text(section.category.name),
-                        subtitle: Text(
-                          '${section.category.models.length} modèle(s) · ${section.productIds.length} produit(s)',
-                        ),
+                        key: PageStorageKey((category.id, model.id)),
+                        leading: const Icon(Icons.view_in_ar_outlined),
+                        title: Text(model.name),
+                        subtitle: Text('${model.productIds.length} produit(s)'),
                         children: [
-                          if (widget.admin)
-                            Wrap(
-                              spacing: 8,
-                              children: [
-                                if (widget.onSaveModel != null)
-                                  TextButton.icon(
-                                    icon: const Icon(Icons.add),
-                                    label: const Text('Ajouter un modèle'),
-                                    onPressed: () =>
-                                        editModel(section.category),
-                                  ),
-                                TextButton.icon(
-                                  icon: const Icon(Icons.edit_outlined),
-                                  label: const Text('Modifier la catégorie'),
-                                  onPressed: () => refreshAfter(
-                                    widget.onEditCategory(section.category),
-                                  ),
-                                ),
-                              ],
+                          if (widget.admin && widget.onSaveModel != null)
+                            TextButton.icon(
+                              icon: const Icon(Icons.edit_outlined),
+                              label: const Text('Modifier le modèle'),
+                              onPressed: () => editModel(category, model),
                             ),
-                          for (final model in section.models)
-                            ExpansionTile(
-                              key: PageStorageKey((
-                                section.category.id,
-                                model.id,
-                              )),
-                              leading: const Icon(Icons.view_in_ar_outlined),
-                              title: Text(model.name),
-                              subtitle: Text(
-                                '${model.productIds.length} produit(s)',
+                          for (final id in model.productIds)
+                            if (products[id] case final product?)
+                              ListTile(
+                                leading: const Icon(Icons.inventory_2_outlined),
+                                title: Text(product.displayReference),
                               ),
-                              children: [
-                                if (widget.admin &&
-                                    widget.onSaveModel != null &&
-                                    model.id.isNotEmpty)
-                                  TextButton.icon(
-                                    icon: const Icon(Icons.edit_outlined),
-                                    label: const Text('Modifier le modèle'),
-                                    onPressed: () =>
-                                        editModel(section.category, model),
-                                  ),
-                                for (final id in model.productIds)
-                                  if (products[id] case final product?)
-                                    ListTile(
-                                      leading: const Icon(
-                                        Icons.inventory_2_outlined,
-                                      ),
-                                      title: Text(product.displayReference),
-                                    ),
-                              ],
-                            ),
                         ],
                       ),
                   ],
@@ -457,15 +386,15 @@ class _CatalogGroup {
 
 List<_CatalogGroup> _catalogGroups(
   List<ProductCategory> categories,
-  List<CatalogFamily> families, {
+  List<CatalogFamily> legacyFamilies, {
   List<Product> products = const [],
 }) {
-  final byId = {for (final category in categories) category.id: category};
-  final assigned = families.expand((family) => family.categoryIds).toSet();
-  final unassigned = [
+  // Families are legacy-only. The visible hierarchy is Category → Model → Product.
+  final groups = [
     for (final category in categories)
-      if (!assigned.contains(category.id))
+      _CatalogGroup(category.id, category.name, [
         _CatalogSection(category, category.productIds.toSet()),
+      ]),
   ];
   if (products.isNotEmpty) {
     final categorized = categories
@@ -476,8 +405,9 @@ List<_CatalogGroup> _catalogGroups(
         .where((id) => !categorized.contains(id))
         .toSet();
     if (loose.isNotEmpty) {
-      unassigned.add(
-        _CatalogSection(
+      groups.add(
+        _CatalogGroup('', 'Sans catégorie', [
+          _CatalogSection(
           ProductCategory(
             id: '',
             name: 'Sans catégorie',
@@ -485,20 +415,12 @@ List<_CatalogGroup> _catalogGroups(
             image: Uint8List(0),
           ),
           loose,
-        ),
+          ),
+        ]),
       );
     }
   }
-  return [
-    for (final family in families)
-      _CatalogGroup('family:${family.id}', family.name, [
-        for (final id in family.categoryIds)
-          if (byId[id] case final category?)
-            _CatalogSection(category, category.productIds.toSet()),
-      ]),
-    if (unassigned.isNotEmpty)
-      _CatalogGroup('unassigned', 'Sans famille', unassigned),
-  ];
+  return groups;
 }
 
 String _catalogMembershipId(Product product) =>

@@ -1,4 +1,4 @@
-// this relase is v1.1.4
+// this relase is v1.1.2
 // hello world
 import 'dart:async';
 import 'dart:convert';
@@ -551,6 +551,7 @@ abstract final class SupabaseAccounts {
       canExport: row['can_export'] == true,
       loginStartTime: row['login_start_time'] as String?,
       loginEndTime: row['login_end_time'] as String?,
+      developerAccess: row['developer_access'] == true,
       isPrivateOwner:
           email.toLowerCase() == _maintenanceOwnerEmail &&
           role == UserRole.admin &&
@@ -887,6 +888,7 @@ class AppUser {
     this.status = UserStatus.active,
     this.leaveUntil,
     this.isPrivateOwner = false,
+    this.developerAccess = false,
     this.canExport = false,
     this.loginStartTime,
     this.loginEndTime,
@@ -919,8 +921,11 @@ class AppUser {
   final String? loginStartTime;
   final String? loginEndTime;
 
+  /// Maintenance access is assigned by the server to selected administrators.
+  final bool developerAccess;
+
   /// The private owner account is intentionally excluded from the team list.
-  /// It is the only account allowed to open the destructive maintenance area.
+  /// It remains a maintenance account for existing local installations.
   final bool isPrivateOwner;
 
   static Set<AppPage> _defaultPages(Set<UserRole> values) {
@@ -951,7 +956,8 @@ class AppUser {
   bool get isOperator => roles.contains(UserRole.operator);
   bool get isVisitor => roles.contains(UserRole.visitor);
   bool get canValidate => isAdmin || roles.contains(UserRole.validation);
-  bool get isDeveloper => isPrivateOwner && isAdmin;
+  bool get isDeveloper =>
+      isAdmin && canLogIn && (isPrivateOwner || developerAccess);
 
   /// Leave and dismissal block access until an administrator explicitly
   /// reactivates the account. A leave end date is informational only.
@@ -972,6 +978,7 @@ class AppUser {
     DateTime? leaveUntil,
     bool clearLeaveUntil = false,
     bool? isPrivateOwner,
+    bool? developerAccess,
     bool? canExport,
     String? loginStartTime,
     String? loginEndTime,
@@ -990,6 +997,7 @@ class AppUser {
     status: status ?? this.status,
     leaveUntil: clearLeaveUntil ? null : (leaveUntil ?? this.leaveUntil),
     isPrivateOwner: isPrivateOwner ?? this.isPrivateOwner,
+    developerAccess: developerAccess ?? this.developerAccess,
     canExport: canExport ?? this.canExport,
     loginStartTime: clearLoginSchedule
         ? null
@@ -5372,6 +5380,7 @@ class _ForageHomeState extends State<ForageHome> {
         if (current == null ||
             !current.canLogIn ||
             current.effectiveRole != widget.user.effectiveRole ||
+            current.isDeveloper != widget.user.isDeveloper ||
             !setEquals(current.allowedPages, widget.user.allowedPages) ||
             !setEquals(current.writablePages, widget.user.writablePages)) {
           widget.onLogout();
@@ -6430,7 +6439,7 @@ class _ForageHomeState extends State<ForageHome> {
     }
   }
 
-  Future<void> addCategory(String familyId) async {
+  Future<void> addCategory() async {
     if (!widget.user.canWritePage(AppPage.products)) {
       return forbidden('Vous n’avez pas le droit de modifier les produits.');
     }
@@ -6439,7 +6448,7 @@ class _ForageHomeState extends State<ForageHome> {
       MaterialPageRoute(builder: (_) => const CategoryForm()),
     );
     if (item != null) {
-      await widget.database.insertCategoryInFamily(item, familyId);
+      await widget.database.insertCategory(item);
       if (mounted) await loadWorkshop();
     }
   }
@@ -7494,13 +7503,11 @@ class _ForageHomeState extends State<ForageHome> {
     context,
     MaterialPageRoute(
       builder: (_) => ManagementScreen(
-        title: 'Familles',
+        title: 'Catégories',
         child: CatalogFamiliesPage(
           loadCategories: () => categories,
-          loadFamilies: () => catalogFamilies,
           loadProducts: () => products,
           admin: widget.user.canWritePage(AppPage.products),
-          onSaveFamily: saveCatalogFamily,
           onAddCategory: addCategory,
           onEditCategory: editCategory,
           onSaveModel: saveCatalogModel,
@@ -7894,7 +7901,7 @@ class _ExcelExportDialogState extends State<ExcelExportDialog> {
         children: [
           if (groups.isNotEmpty) ...[
             SearchChoiceField(
-              label: 'Familles',
+              label: 'Catégories',
               options: _choices(
                 groups,
                 (group) => group.id,
@@ -9181,7 +9188,7 @@ class DashboardPage extends StatelessWidget {
                 _DashboardAction(
                   icon: Icons.folder_outlined,
                   color: const Color(0xFF258DD8),
-                  label: 'Familles',
+                  label: 'Catégories',
                   onTap: onCategories,
                 ),
                 _DashboardAction(
@@ -9267,7 +9274,7 @@ class _DarkDashboardPage extends StatelessWidget {
       (icon: Icons.inventory_2_outlined, label: 'Produits', accent: const Color(0xFFE65CFF), tap: onProducts),
       (icon: Icons.warehouse_outlined, label: 'Stock', accent: const Color(0xFFCBADFF), tap: onStock),
       (icon: Icons.precision_manufacturing_outlined, label: 'Machines', accent: const Color(0xFFF2A4FF), tap: onMachines),
-      (icon: Icons.folder_outlined, label: 'Familles', accent: const Color(0xFFFFC18F), tap: onCategories),
+      (icon: Icons.category_outlined, label: 'Catégories', accent: const Color(0xFFFFC18F), tap: onCategories),
       (icon: user.canValidate ? Icons.verified_user_outlined : Icons.fact_check_outlined, label: user.canValidate ? 'Validations' : 'Contrôles', accent: const Color(0xFFF3D3FF), tap: user.canValidate ? onValidation : onReviews),
       if (user.isAdmin) (icon: Icons.groups_outlined, label: 'Équipe', accent: const Color(0xFFFF80EC), tap: onTeam),
     ];
@@ -10656,7 +10663,7 @@ class _ProductsPageState extends State<ProductsPage> {
             OutlinedButton.icon(
               onPressed: widget.onOpenCategories,
               icon: const Icon(Icons.category_outlined),
-              label: const Text('Familles'),
+              label: const Text('Catégories'),
             ),
             if (widget.canEdit)
               IconButton.filled(
@@ -16340,7 +16347,7 @@ class ProductForm extends StatefulWidget {
 
 class _ProductFormState extends State<ProductForm> {
   final form = GlobalKey<FormState>();
-  final manufacturedName = TextEditingController();
+  final productNameInput = TextEditingController();
   final reference = TextEditingController();
   final length = TextEditingController();
   final width = TextEditingController();
@@ -16350,7 +16357,6 @@ class _ProductFormState extends State<ProductForm> {
   Uint8List? image;
   String? initialDepotId;
   String? categoryId;
-  String? familyId;
   String? modelId;
   MaterialType material = MaterialType.steel;
   LengthUnit lengthUnit = LengthUnit.meter;
@@ -16360,7 +16366,7 @@ class _ProductFormState extends State<ProductForm> {
 
   @override
   void dispose() {
-    manufacturedName.dispose();
+    productNameInput.dispose();
     reference.dispose();
     length.dispose();
     width.dispose();
@@ -16399,21 +16405,12 @@ class _ProductFormState extends State<ProductForm> {
   double? get calculatedInsideDiameter => calculatedOutsideDiameter == null
       ? null
       : calculatedOutsideDiameter! - (2 * enteredThicknessCentimetres);
-  List<_CatalogGroup> get groups =>
-      _catalogGroups(widget.categories, widget.catalogFamilies);
-  _CatalogGroup? get selectedGroup =>
-      groups.where((group) => group.id == familyId).firstOrNull;
-  _CatalogSection? get selectedSection => selectedGroup?.sections
-      .where((section) => section.category.id == categoryId)
+  ProductCategory? get selectedCategory => widget.categories
+      .where((category) => category.id == categoryId)
       .firstOrNull;
 
-  String get categoryName => selectedSection?.category.name ?? 'Produit';
-  String get productName {
-    if (isManufactured) return manufacturedName.text.trim();
-    if (!usesDimensionFields) return categoryName;
-    // Width is displayed as "Longueur" and length as "Largeur" in this UI.
-    return '$categoryName ${formatNumber(widthMeters * 1000)}*${formatNumber(lengthMeters * 1000)}*${formatNumber(thicknessMillimetres)}';
-  }
+  String get categoryName => selectedCategory?.name ?? 'Produit';
+  String get productName => productNameInput.text.trim();
 
   Future<void> pick() async {
     final source = await showModalBottomSheet<ImageSource>(
@@ -16470,7 +16467,7 @@ class _ProductFormState extends State<ProductForm> {
         product: Product(
           id: DateTime.now().microsecondsSinceEpoch.toString(),
           name: productName,
-          reference: hasStandardMeasurements
+          reference: reference.text.trim().isEmpty
               ? productName
               : reference.text.trim(),
           width: usesDimensionFields ? widthMeters : 1.5,
@@ -16504,59 +16501,43 @@ class _ProductFormState extends State<ProductForm> {
         children: [
           ImageInput(bytes: image, label: 'Photo du produit *', onTap: pick),
           const SizedBox(height: 14),
-          if (!isManufactured ||
-              widget.categories.isNotEmpty ||
-              widget.catalogFamilies.isNotEmpty) ...[
+          TextFormField(
+            controller: productNameInput,
+            maxLength: 120,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(labelText: 'Nom du produit *'),
+            validator: required,
+          ),
+          const SizedBox(height: 14),
+          if (widget.categories.isNotEmpty) ...[
             LiquidSelectFormField<String>(
-              initialValue: familyId,
+              initialValue: categoryId,
               isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Famille *'),
+              decoration: const InputDecoration(labelText: 'Catégorie *'),
               items: [
-                for (final family in groups)
-                  DropdownMenuItem(value: family.id, child: Text(family.name)),
+                for (final category in widget.categories)
+                  DropdownMenuItem(
+                    value: category.id,
+                    child: Text(category.name),
+                  ),
               ],
               onChanged: (value) => setState(() {
-                familyId = value;
-                categoryId = null;
+                categoryId = value;
                 modelId = null;
               }),
               validator: (value) =>
-                  value == null ? 'Choisissez une famille.' : null,
+                  value == null ? 'Choisissez une catégorie.' : null,
             ),
-            if (selectedGroup case final family?) ...[
+            if (selectedCategory case final category?) ...[
               const SizedBox(height: 14),
               LiquidSelectFormField<String>(
-                key: ValueKey(family.id),
-                initialValue: categoryId,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Catégorie *'),
-                items: [
-                  for (final section in family.sections)
-                    DropdownMenuItem(
-                      value: section.category.id,
-                      child: Text(section.category.name),
-                    ),
-                ],
-                onChanged: (value) => setState(() {
-                  categoryId = value;
-                  modelId = null;
-                }),
-                validator: (value) =>
-                    value == null ? 'Choisissez une catégorie.' : null,
-              ),
-              if (family.sections.isEmpty)
-                const Text('Ajoutez d’abord une catégorie à cette famille.'),
-            ],
-            if (selectedSection case final section?) ...[
-              const SizedBox(height: 14),
-              LiquidSelectFormField<String>(
-                key: ValueKey((familyId, section.category.id)),
+                key: ValueKey(category.id),
                 initialValue: modelId ?? '',
                 isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Modèle'),
                 items: [
                   const DropdownMenuItem(value: '', child: Text('Sans modèle')),
-                  for (final model in section.category.models)
+                  for (final model in category.models)
                     DropdownMenuItem(value: model.id, child: Text(model.name)),
                 ],
                 onChanged: (value) => setState(() => modelId = value),
@@ -16614,30 +16595,10 @@ class _ProductFormState extends State<ProductForm> {
               ),
             ),
           ] else if (isManufactured) ...[
-            TextFormField(
-              controller: manufacturedName,
-              decoration: const InputDecoration(
-                labelText: 'Nom du produit *',
-                helperText: 'Saisissez un seul mot.',
-              ),
-              textCapitalization: TextCapitalization.words,
-              validator: (value) {
-                final words = (value ?? '')
-                    .trim()
-                    .split(RegExp(r'\s+'))
-                    .where((word) => word.isNotEmpty);
-                if (words.isEmpty) return 'Saisissez le nom du produit.';
-                if (words.length > 1) {
-                  return 'Le nom ne doit contenir qu’un seul mot.';
-                }
-                return null;
-              },
-            ),
-            const SizedBox(height: 12),
             const Glass(
               padding: EdgeInsets.all(14),
               child: Text(
-                'Ce produit est un modèle de fabrication. Il ne demande ni longueur, ni largeur, ni épaisseur : chaque production ajoutera les mesures du produit brut au nom saisi ci-dessus.',
+                'Ce produit est un modèle de fabrication. Son nom reste celui que vous avez saisi, sans ajout automatique de dimensions.',
                 style: TextStyle(fontWeight: FontWeight.w700),
               ),
             ),
@@ -16776,7 +16737,7 @@ class _ProductFormState extends State<ProductForm> {
                           'Épaisseur : ${formatNumber(number(thickness.text))} ${thicknessUnit.label} = ${formatNumber(enteredThicknessCentimetres)} cm\n\n'
                           'Diamètre extérieur : ${formatNumber(enteredWidthCentimetres)} ÷ π = Ø ${formatNumber(calculatedOutsideDiameter!)} cm\n'
                           'Diamètre intérieur : ${formatNumber(calculatedOutsideDiameter!)} − (2 × ${formatNumber(enteredThicknessCentimetres)}) = Ø ${formatNumber(calculatedInsideDiameter!)} cm'
-                          '${hasStandardMeasurements ? '\n\nRéférence : $productName' : ''}',
+                          '${hasStandardMeasurements ? '\n\nNom du produit : $productName' : ''}',
                 style: const TextStyle(fontWeight: FontWeight.w700),
               ),
             ),
@@ -18776,13 +18737,9 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
               ))
             _CatalogGroupCard(
               name: group.name,
-              preview: group.sections
-                  .take(2)
-                  .map((section) => section.category.name)
-                  .toList(),
               onTap: () => setState(() {
                 familyId = group.id;
-                categoryId = null;
+                categoryId = group.sections.single.category.id;
                 modelId = null;
               }),
             ),
@@ -18806,19 +18763,19 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
       children: [
         TextButton.icon(
           icon: const Icon(Icons.arrow_back_rounded),
-          label: Text(model != null ? 'Modèles' : section == null ? 'Familles' : 'Catégories'),
+          label: Text(model != null ? 'Modèles' : 'Catégories'),
           onPressed: () => setState(() {
             if (model != null) {
               modelId = null;
             } else {
-              if (section == null) familyId = null;
+              familyId = null;
               categoryId = null;
               modelId = null;
             }
           }),
         ),
         Text(
-          [family.name, ?section?.category.name, ?model?.name].join(' · '),
+          [section?.category.name ?? family.name, ?model?.name].join(' · '),
           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
         ),
         const SizedBox(height: 10),
@@ -18881,12 +18838,10 @@ class _CatalogGroupCard extends StatelessWidget {
   const _CatalogGroupCard({
     required this.name,
     required this.onTap,
-    this.preview = const [],
     this.icon = Icons.folder_outlined,
   });
 
   final String name;
-  final List<String> preview;
   final VoidCallback onTap;
   final IconData icon;
 
@@ -18906,20 +18861,6 @@ class _CatalogGroupCard extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 _AtelierIcon(icon, size: 38),
-                for (final label in preview)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 5),
-                    child: Text(
-                      label,
-                      textAlign: TextAlign.center,
-                      maxLines: 1,
-                      style: TextStyle(
-                        color: _atelierMuted(context),
-                        fontSize: 12,
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
               ],
             ),
           ),
