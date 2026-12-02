@@ -27,6 +27,7 @@ import 'package:file_saver/file_saver.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'app_updates.dart';
 import 'cloud_sync_client.dart';
 import 'device_identity.dart';
 import 'session_storage.dart';
@@ -63,76 +64,8 @@ const _localDatabaseName = String.fromEnvironment(
   // photo that Android cannot read. The cloud workspace is restored on launch.
   defaultValue: 'forage-v2.db',
 );
-const _appVersion = '1.1.0+18';
-const _githubLatestRelease =
-    'https://api.github.com/repos/youssefobunit/fourage_zouhour/releases/latest';
 // This identity is also verified by Supabase in the owner migration.
 const _maintenanceOwnerEmail = 'owner@younes.com';
-
-class AppUpdate {
-  const AppUpdate({required this.version, required this.downloadUrl});
-  final String version;
-  final String downloadUrl;
-}
-
-abstract final class GitHubUpdates {
-  static Future<AppUpdate?> check() async {
-    if (!Platform.isAndroid) return null;
-    try {
-      final request = await HttpClient().getUrl(
-        Uri.parse(_githubLatestRelease),
-      );
-      request.headers.set(
-        HttpHeaders.acceptHeader,
-        'application/vnd.github+json',
-      );
-      request.headers.set(
-        HttpHeaders.userAgentHeader,
-        'FORAGE-ZOUHOUR/$_appVersion',
-      );
-      final response = await request.close().timeout(
-        const Duration(seconds: 8),
-      );
-      if (response.statusCode != 200) return null;
-      final data = jsonDecode(await utf8.decoder.bind(response).join()) as Map;
-      final tag = data['tag_name']?.toString() ?? '';
-      final assets = (data['assets'] as List? ?? const []);
-      final apk = assets.cast<Map>().firstWhere(
-        (asset) =>
-            asset['name']?.toString().toLowerCase().endsWith('.apk') == true,
-        orElse: () => const {},
-      );
-      final url = apk['browser_download_url']?.toString();
-      if (url == null ||
-          !isTrustedUpdateUrl(url) ||
-          !_isNewer(tag, _appVersion)) {
-        return null;
-      }
-      return AppUpdate(
-        version: tag.replaceFirst(RegExp('^[vV]'), ''),
-        downloadUrl: url,
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  static bool _isNewer(String remote, String current) {
-    List<int> parts(String value) =>
-        RegExp(r'\d+')
-            .allMatches(value)
-            .map((match) => int.parse(match.group(0)!))
-            .toList();
-    final a = parts(remote);
-    final b = parts(current);
-    for (var i = 0; i < max(a.length, b.length); i++) {
-      final left = i < a.length ? a[i] : 0;
-      final right = i < b.length ? b[i] : 0;
-      if (left != right) return left > right;
-    }
-    return false;
-  }
-}
 
 // Android CursorWindow cannot read a database row containing multi-megabyte
 // photos. Keep every stored image small enough for a row with several photos.
@@ -4387,14 +4320,18 @@ class _ForageAppState extends State<ForageApp> {
 
   Future<void> _checkForUpdate() async {
     final available = await GitHubUpdates.check();
-    if (available == null) return;
-    final dismissed = await SecureAppPreferences.dismissedUpdateVersion();
+    if (!mounted || available == null) return;
+    final dismissed = Platform.isWindows
+        ? null
+        : await SecureAppPreferences.dismissedUpdateVersion();
     if (!mounted || dismissed == available.version) return;
     setState(() => update = available);
   }
 
   Future<void> _startUpdate(AppUpdate available) async {
-    await SecureAppPreferences.dismissUpdateVersion(available.version);
+    if (!Platform.isWindows) {
+      await SecureAppPreferences.dismissUpdateVersion(available.version);
+    }
     if (mounted) setState(() => update = null);
   }
 
@@ -4682,11 +4619,11 @@ class _UpdateBanner extends StatelessWidget {
         builder: (context, constraints) {
           final action = FilledButton(
             onPressed: () async {
-              await onStartUpdate(update);
-              await launchUrl(
+              final opened = await launchUrl(
                 Uri.parse(update.downloadUrl),
                 mode: LaunchMode.externalApplication,
               );
+              if (opened) await onStartUpdate(update);
             },
             child: const Text('Mise à jour'),
           );
