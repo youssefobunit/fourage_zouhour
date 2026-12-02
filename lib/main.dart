@@ -1114,6 +1114,8 @@ class Product {
     this.reference = '',
     this.image,
     this.parentProductId,
+    this.productionInput,
+    this.productionOutput,
   });
   final String id;
   final String name;
@@ -1153,15 +1155,24 @@ class Product {
   /// A manufactured variant points to its dimensionless production template.
   /// Templates have no parent; each produced size gets its own product row.
   final String? parentProductId;
+  final bool? productionInput;
+  final bool? productionOutput;
 
   double get lengthInChosenUnit => lengthMeters / lengthUnit.metres;
   bool get manufactured => kind == ProductKind.manufactured;
-  bool get isManufacturedTemplate => manufactured && parentProductId == null;
+  bool get isManufacturedTemplate =>
+      parentProductId == null && (productionOutput ?? manufactured);
+  bool get hasFixedProductionOutput => productionOutput == true;
+  bool get hasEnteredProductionDiameter =>
+      manufactured && hasFixedProductionOutput;
+  bool get isDiameterOnly =>
+      isDiameterBased && !diameterCalculatedFromDimensions && thickness == 0;
   bool get isManufacturedVariant => manufactured && parentProductId != null;
   bool get isHose => kind == ProductKind.hose;
   bool get hoseManagedByMeter => isHose && hoseUnit == HoseUnit.meter;
   bool get isDiameterBased => kind == ProductKind.diameter;
-  bool get canBeUsedInMachine => kind == ProductKind.standard;
+  bool get canBeUsedInMachine => productionInput ?? kind == ProductKind.standard;
+  bool get canBePurchased => !manufactured || canBeUsedInMachine;
   String get displayReference => reference.isEmpty ? name : reference;
 
   bool get hasCalculatedDiameters =>
@@ -1173,14 +1184,14 @@ class Product {
   /// is converted to centimetres before calculation.
   double? get outsideDiameter => hasCalculatedDiameters
       ? lengthMeters * 100 / 3.14
-      : !isDiameterBased || diameter == null
+      : !(isDiameterBased || hasEnteredProductionDiameter) || diameter == null
       ? null
       : diameterIsExternal
       ? diameter! / 10
       : (diameter! + (2 * thickness)) / 10;
   double? get insideDiameter => hasCalculatedDiameters
       ? (outsideDiameter ?? 0) - (2 * (thickness / 10))
-      : !isDiameterBased || diameter == null
+      : !isDiameterBased || isDiameterOnly || diameter == null
       ? null
       : diameterIsExternal
       ? (diameter! - (2 * thickness)) / 10
@@ -1216,7 +1227,7 @@ class Depot {
   final Uint8List? image;
 }
 
-enum MaterialType { steel, pvc }
+enum MaterialType { steel, pvc, trs }
 
 enum HoseUnit { piece, meter }
 
@@ -1472,8 +1483,16 @@ extension ReturnValidationStatusLabel on ReturnValidationStatus {
 }
 
 extension MaterialTypeLabel on MaterialType {
-  String get label => this == MaterialType.steel ? 'Fer / acier' : 'PVC';
-  double get density => this == MaterialType.steel ? 7850 : 1400;
+  String get label => switch (this) {
+    MaterialType.steel => 'Fer / acier',
+    MaterialType.pvc => 'PVC',
+    MaterialType.trs => 'TRS',
+  };
+  double get density => switch (this) {
+    MaterialType.steel => 7850,
+    MaterialType.pvc => 1400,
+    MaterialType.trs => 0,
+  };
   String get formulaLabel =>
       'largeur × longueur × épaisseur × ${density.toStringAsFixed(0)} kg/m³';
 }
@@ -1484,26 +1503,33 @@ class ProductModel {
     required this.id,
     required this.name,
     this.productIds = const [],
+    this.image,
   });
 
   final String id;
   final String name;
   final List<String> productIds;
+  final Uint8List? image;
 
   factory ProductModel.fromJson(Map<String, dynamic> json) => ProductModel(
     id: json['id'] as String,
     name: json['name'] as String,
     productIds: List<String>.from(json['product_ids'] as List),
+    image: switch (json['image']) {
+      final String encoded => base64Decode(encoded),
+      _ => null,
+    },
   );
 
   Map<String, Object?> toJson() => {
     'id': id,
     'name': name,
     'product_ids': productIds,
+    'image': image == null ? null : base64Encode(image!),
   };
 
   ProductModel withProducts(Iterable<String> ids) =>
-      ProductModel(id: id, name: name, productIds: ids.toList());
+      ProductModel(id: id, name: name, productIds: ids.toList(), image: image);
 }
 
 typedef ProductFamily = ProductModel;
@@ -1672,7 +1698,14 @@ abstract final class PdfReports {
       if (product.reference.isNotEmpty) ['Référence', product.reference],
       ['Type', product.kind.label],
       ['Catégorie', categoryNames.isEmpty ? 'Aucune' : categoryNames],
-      if (product.isDiameterBased) ...[
+      if (product.isDiameterOnly)
+        ['Diamètre', 'Ø ${formatNumber(product.diameter ?? 0)} mm']
+      else if (product.hasEnteredProductionDiameter) ...[
+        ['Matière', product.material.label],
+        ['Longueur', '${formatNumber(product.width)} m'],
+        ['Largeur', '${formatNumber(product.lengthInChosenUnit)} ${product.lengthUnit.label}'],
+        ['Diamètre', 'Ø ${formatNumber(product.diameter ?? 0)} mm'],
+      ] else if (product.isDiameterBased) ...[
         [
           product.diameterIsExternal
               ? 'Diamètre extérieur saisi'
@@ -2088,7 +2121,7 @@ class AppDatabase {
   static const _generalDepotId = 'general-depot';
   static const _backupFormat = 'forage-zouhour-backup';
   static const _encryptedBackupFormat = 'forage-zouhour-encrypted-backup';
-  static const _backupVersion = 6;
+  static const _backupVersion = 7;
   static const _maximumFailedLogins = 5;
   static const _lockoutDuration = Duration(minutes: 15);
   static const _backupTables = [
@@ -2125,7 +2158,7 @@ class AppDatabase {
   Future<Database> _open() async {
     final database = await openDatabase(
       _databasePath ?? join(await getDatabasesPath(), _databaseName),
-      version: 37,
+      version: 38,
       onCreate: (database, version) async {
         await database.execute(
           "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL, full_name TEXT NOT NULL, admin INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'operator', roles TEXT NOT NULL DEFAULT '[\"operator\"]', allowed_pages TEXT NOT NULL DEFAULT '[]', writable_pages TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', leave_until INTEGER, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, is_private_owner INTEGER NOT NULL DEFAULT 0)",
@@ -2156,6 +2189,7 @@ class AppDatabase {
           'CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
         );
         await _createStockPartnersTables(database);
+        await _addProductionRoles(database);
         await _createPaymentTables(database);
         await _createStockTransfersTable(database);
         await _createSaleReturnsTable(database);
@@ -2485,6 +2519,7 @@ class AppDatabase {
           );
         }
         if (oldVersion < 37) await _createCatalogFamiliesTable(database);
+        if (oldVersion < 38) await _addProductionRoles(database);
       },
     );
     await database.insert('depots', const {
@@ -2496,6 +2531,11 @@ class AppDatabase {
     await _ensurePrivateOwner(database);
     await _configureSyncTriggers(database);
     return database;
+  }
+
+  Future<void> _addProductionRoles(Database database) async {
+    await database.execute('ALTER TABLE products ADD COLUMN production_input INTEGER');
+    await database.execute('ALTER TABLE products ADD COLUMN production_output INTEGER');
   }
 
   Future<void> _configureSyncTriggers(Database database) async {
@@ -2996,9 +3036,9 @@ class AppDatabase {
   Map<String, Object?> _cloudRow(String table, Map<String, Object?> row) {
     final result = <String, Object?>{};
     for (final entry in row.entries) {
-      if (table == 'categories' &&
-          entry.key == 'families' &&
-          entry.value == '[]') {
+      if (table == 'products' &&
+          (entry.key == 'production_input' || entry.key == 'production_output') &&
+          entry.value == null) {
         continue;
       }
       // SQLite returns BLOB values as Uint8List. JSON cannot represent raw
@@ -3350,7 +3390,7 @@ class AppDatabase {
         throw StateError('Un produit ne fait plus partie de cette catégorie.');
       }
       final updated = category.withModel(
-        ProductModel(id: model.id, name: name, productIds: model.productIds),
+        ProductModel(id: model.id, name: name, productIds: model.productIds, image: model.image),
       );
       await transaction.update(
         'categories',
@@ -3359,6 +3399,20 @@ class AppDatabase {
         whereArgs: [categoryId],
       );
       return updated;
+    });
+  }
+
+  Future<void> deleteCatalogModel(String categoryId, String modelId) async {
+    await (await _database).transaction((transaction) async {
+      final rows = await transaction.query('categories', where: 'id = ?', whereArgs: [categoryId]);
+      if (rows.isEmpty) throw StateError('Catégorie introuvable.');
+      final category = _categoryFromRow(rows.single);
+      await transaction.update(
+        'categories',
+        {'families': jsonEncode(category.models.where((model) => model.id != modelId).toList())},
+        where: 'id = ?',
+        whereArgs: [categoryId],
+      );
     });
   }
 
@@ -3837,6 +3891,8 @@ class AppDatabase {
     'material_type': product.material.name,
     'image': product.image,
     'parent_product_id': product.parentProductId,
+    'production_input': product.productionInput == null ? null : (product.productionInput! ? 1 : 0),
+    'production_output': product.productionOutput == null ? null : (product.productionOutput! ? 1 : 0),
   };
   Product _productFromRow(Map<String, Object?> row) => Product(
     id: row['id'] as String,
@@ -3866,6 +3922,8 @@ class AppDatabase {
     ),
     image: row['image'] as Uint8List?,
     parentProductId: row['parent_product_id'] as String?,
+    productionInput: row['production_input'] == null ? null : row['production_input'] == 1,
+    productionOutput: row['production_output'] == null ? null : row['production_output'] == 1,
   );
 
   Map<String, Object?> _depotToRow(Depot depot) => {
@@ -5823,7 +5881,7 @@ class _ForageHomeState extends State<ForageHome> {
       context,
       MaterialPageRoute(
         builder: (_) => StockForm(
-          products: products.where((p) => !p.manufactured).toList(),
+          products: products.where((p) => p.canBePurchased).toList(),
           categories: categories,
           catalogFamilies: catalogFamilies,
           stock: stock,
@@ -5890,7 +5948,7 @@ class _ForageHomeState extends State<ForageHome> {
   }
 
   Future<void> addStockFor(Product product) async {
-    if (product.manufactured) {
+    if (!product.canBePurchased) {
       return forbidden(
         'Le stock des produits fabriqués est ajouté à la fin d’une opération.',
       );
@@ -6505,7 +6563,9 @@ class _ForageHomeState extends State<ForageHome> {
       ),
     );
     if (completion == null) return;
-    final output = _producedVariant(template, source);
+    final output = template.hasFixedProductionOutput
+        ? template
+        : _producedVariant(template, source);
     if (!products.any((product) => product.id == output.id)) {
       await widget.database.insertProduct(output);
       if (mounted) setState(() => products.add(output));
@@ -6729,7 +6789,7 @@ class _ForageHomeState extends State<ForageHome> {
       type: _ValidationDraftType.purchase,
       id: id.toString(),
       form: (draft) => StockForm(
-        products: products.where((product) => !product.manufactured).toList(),
+        products: products.where((product) => product.canBePurchased || product.id == draft.row['product_id']).toList(),
         categories: categories,
         catalogFamilies: catalogFamilies,
         stock: stock,
@@ -10978,10 +11038,18 @@ class ProductDetailsPage extends StatelessWidget {
                                 icon: Icons.science_outlined,
                                 label: 'Matière',
                                 value:
-                                    '${product.material.label} · ${formatNumber(product.material.density)} kg/m³',
+                                    product.hasEnteredProductionDiameter
+                                        ? product.material.label
+                                        : '${product.material.label} · ${formatNumber(product.material.density)} kg/m³',
                               ),
                             const SizedBox(height: 20),
-                            if (product.isDiameterBased) ...[
+                            if (product.isDiameterOnly || product.hasEnteredProductionDiameter) ...[
+                              if (product.hasEnteredProductionDiameter) ...[
+                                _InfoRow(icon: Icons.straighten_rounded, label: 'Longueur', value: '${formatNumber(product.width)} m'),
+                                _InfoRow(icon: Icons.open_in_full_rounded, label: 'Largeur', value: '${formatNumber(product.lengthInChosenUnit)} ${product.lengthUnit.label}'),
+                              ],
+                              _InfoRow(icon: Icons.architecture_outlined, label: 'Diamètre', value: 'Ø ${formatNumber(product.diameter ?? 0)} mm'),
+                            ] else if (product.isDiameterBased) ...[
                               _InfoRow(
                                 icon: Icons.architecture_outlined,
                                 label: product.diameterIsExternal
@@ -11066,7 +11134,7 @@ class ProductDetailsPage extends StatelessWidget {
                                 label: 'Longueur totale',
                                 value: '${formatNumber(stockMeters)} m',
                               ),
-                              if (!product.isHose)
+                              if (!product.isHose && product.thickness > 0)
                                 _InfoRow(
                                   icon: Icons.scale_outlined,
                                   label: 'Poids estimé',
@@ -11130,7 +11198,7 @@ class ProductDetailsPage extends StatelessWidget {
                               SizedBox(
                                 width: double.infinity,
                                 child: FilledButton.icon(
-                                  onPressed: product.manufactured
+                                  onPressed: !product.canBePurchased
                                       ? null
                                       : () {
                                           Navigator.pop(context);
@@ -11138,7 +11206,7 @@ class ProductDetailsPage extends StatelessWidget {
                                         },
                                   icon: const Icon(Icons.add_box_outlined),
                                   label: Text(
-                                    product.manufactured
+                                    !product.canBePurchased
                                         ? 'Ajout automatique par production'
                                         : 'Ajouter au stock',
                                   ),
@@ -14910,6 +14978,56 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
     await _finish('Catégorie supprimée.');
   }
 
+  Future<(ProductCategory, ProductModel)?> _selectModel(String title) {
+    final models = [
+      for (final category in widget.categories)
+        for (final model in category.models) (category, model),
+    ];
+    if (models.isEmpty) {
+      message(context, 'Aucun modèle à gérer.');
+      return Future.value();
+    }
+    return _select(
+      title: title,
+      values: models,
+      label: (item) => '${item.$1.name} · ${item.$2.name}',
+    );
+  }
+
+  Future<void> _editModel() async {
+    final selected = await _selectModel('Modifier un modèle');
+    if (selected == null || !mounted) return;
+    final (category, model) = selected;
+    final updated = await Navigator.push<ProductModel>(
+      context,
+      MaterialPageRoute(builder: (_) => _CatalogModelEditor(
+        category: category,
+        initial: model,
+        products: widget.products,
+      )),
+    );
+    if (updated == null || !mounted) return;
+    try {
+      await widget.database.saveCatalogModel(category.id, updated);
+      if (mounted) await _finish('Modèle modifié.');
+    } on StateError catch (error) {
+      if (mounted) message(context, error.message);
+    }
+  }
+
+  Future<void> _deleteModel() async {
+    final selected = await _selectModel('Supprimer un modèle');
+    if (selected == null || !mounted) return;
+    final (category, model) = selected;
+    if (!await _confirm('Supprimer « ${model.name} » ? Ses produits resteront dans « ${category.name} », sous « Sans modèle ».')) return;
+    try {
+      await widget.database.deleteCatalogModel(category.id, model.id);
+      if (mounted) await _finish('Modèle supprimé.');
+    } on StateError catch (error) {
+      if (mounted) message(context, error.message);
+    }
+  }
+
   Future<void> _deletePurchase() async {
     final purchase = await _select(
       title: 'Supprimer un achat',
@@ -15079,6 +15197,8 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
         diameterCalculatedFromDimensions: item.diameterCalculatedFromDimensions,
         image: item.image,
         parentProductId: item.parentProductId,
+        productionInput: item.productionInput,
+        productionOutput: item.productionOutput,
       ),
     );
     await _finish('Produit modifié.');
@@ -15484,6 +15604,19 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                       ),
                       title: const Text('Supprimer une catégorie'),
                       onTap: _deleteCategory,
+                    ),
+                    const Divider(),
+                    ListTile(
+                      leading: const Icon(Icons.edit_outlined),
+                      title: const Text('Modifier un modèle'),
+                      onTap: _editModel,
+                    ),
+                    const Divider(),
+                    ListTile(
+                      leading: const Icon(Icons.delete_outline_rounded, color: Color(0xFFB91C1C)),
+                      title: const Text('Supprimer un modèle'),
+                      subtitle: const Text('Les produits restent dans la catégorie.'),
+                      onTap: _deleteModel,
                     ),
                     const Divider(),
                     ListTile(
@@ -16290,12 +16423,15 @@ class _ProductFormState extends State<ProductForm> {
   final width = TextEditingController();
   final metersPerPiece = TextEditingController();
   final thickness = TextEditingController();
+  final diameter = TextEditingController();
   final initialStock = TextEditingController(text: '0');
   Uint8List? image;
   String? initialDepotId;
   String? categoryId;
   String? modelId;
-  MaterialType material = MaterialType.steel;
+  late MaterialType material = isManufactured ? MaterialType.pvc : MaterialType.steel;
+  late bool productionInput = hasStandardMeasurements;
+  late bool productionOutput = isManufactured;
   LengthUnit lengthUnit = LengthUnit.meter;
   LengthUnit widthUnit = LengthUnit.meter;
   ThicknessUnit thicknessUnit = ThicknessUnit.millimeter;
@@ -16309,6 +16445,7 @@ class _ProductFormState extends State<ProductForm> {
     width.dispose();
     metersPerPiece.dispose();
     thickness.dispose();
+    diameter.dispose();
     initialStock.dispose();
     super.dispose();
   }
@@ -16317,7 +16454,7 @@ class _ProductFormState extends State<ProductForm> {
   bool get hasStandardMeasurements => widget.kind == ProductKind.standard;
   bool get isHose => widget.kind == ProductKind.hose;
   bool get isDiameterBased => widget.kind == ProductKind.diameter;
-  bool get usesDimensionFields => hasStandardMeasurements || isDiameterBased;
+  bool get usesDimensionFields => hasStandardMeasurements || isManufactured;
   double get lengthMeters => isHose
       ? (hoseUnit == HoseUnit.piece ? number(metersPerPiece.text) : 1)
       : number(length.text) * lengthUnit.metres;
@@ -16336,7 +16473,7 @@ class _ProductFormState extends State<ProductForm> {
     densityKilogramsPerCubicMeter: material.density,
   );
   double? get calculatedOutsideDiameter =>
-      usesDimensionFields && number(length.text) > 0
+      hasStandardMeasurements && number(length.text) > 0
       ? enteredWidthCentimetres / 3.14
       : null;
   double? get calculatedInsideDiameter => calculatedOutsideDiameter == null
@@ -16346,7 +16483,6 @@ class _ProductFormState extends State<ProductForm> {
       .where((category) => category.id == categoryId)
       .firstOrNull;
 
-  String get categoryName => selectedCategory?.name ?? 'Produit';
   String get productName => productNameInput.text.trim();
 
   Future<void> pick() async {
@@ -16407,21 +16543,22 @@ class _ProductFormState extends State<ProductForm> {
           reference: reference.text.trim().isEmpty
               ? productName
               : reference.text.trim(),
-          width: usesDimensionFields ? widthMeters : 1.5,
+          width: usesDimensionFields ? widthMeters : 0,
           lengthMeters: lengthMeters,
           lengthUnit: isHose ? LengthUnit.meter : lengthUnit,
-          thickness: usesDimensionFields ? thicknessMillimetres : 0,
+          thickness: hasStandardMeasurements ? thicknessMillimetres : 0,
           kind: widget.kind,
           hoseUnit: hoseUnit,
           metersPerPiece: isHose && hoseUnit == HoseUnit.piece
               ? lengthMeters
               : null,
-          diameter: isDiameterBased ? calculatedOutsideDiameter : null,
+          diameter: isDiameterBased || isManufactured ? number(diameter.text) : null,
           diameterIsExternal: true,
-          diameterCalculatedFromDimensions: isDiameterBased,
           initialStock: int.parse(initialStock.text),
           initialDepotId: initialDepotId ?? 'general-depot',
           material: isHose ? MaterialType.pvc : material,
+          productionInput: usesDimensionFields ? productionInput : null,
+          productionOutput: usesDimensionFields ? productionOutput : null,
           image: image,
         ),
       ),
@@ -16531,38 +16668,48 @@ class _ProductFormState extends State<ProductForm> {
                 style: const TextStyle(fontWeight: FontWeight.w700),
               ),
             ),
-          ] else if (isManufactured) ...[
-            const Glass(
-              padding: EdgeInsets.all(14),
+          ] else if (usesDimensionFields) ...[
+            const Align(
+              alignment: Alignment.centerLeft,
               child: Text(
-                'Ce produit est un modèle de fabrication. Son nom reste celui que vous avez saisi, sans ajout automatique de dimensions.',
-                style: TextStyle(fontWeight: FontWeight.w700),
+                'Matière du produit *',
+                style: TextStyle(fontWeight: FontWeight.w900),
               ),
             ),
-          ] else ...[
-            if (hasStandardMeasurements) ...[
-              const Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  'Matière du produit *',
-                  style: TextStyle(fontWeight: FontWeight.w900),
+            const SizedBox(height: 8),
+            SegmentedButton<MaterialType>(
+              segments: [
+                ButtonSegment(
+                  value: isManufactured ? MaterialType.trs : MaterialType.steel,
+                  label: Text(isManufactured ? 'TRS' : 'Fer / acier'),
                 ),
-              ),
-              const SizedBox(height: 8),
-              SegmentedButton<MaterialType>(
-                segments: const [
-                  ButtonSegment(
-                    value: MaterialType.steel,
-                    label: Text('Fer / acier'),
-                  ),
-                  ButtonSegment(value: MaterialType.pvc, label: Text('PVC')),
-                ],
-                selected: {material},
-                onSelectionChanged: (value) =>
-                    setState(() => material = value.first),
-              ),
-              const SizedBox(height: 12),
-            ],
+                const ButtonSegment(value: MaterialType.pvc, label: Text('PVC')),
+              ],
+              selected: {material},
+              onSelectionChanged: (value) => setState(() {
+                material = value.first;
+                if (isManufactured && material == MaterialType.trs) {
+                  productionInput = false;
+                }
+              }),
+            ),
+            const SizedBox(height: 12),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Matière première'),
+              subtitle: const Text('Peut être consommée par une machine.'),
+              value: productionInput,
+              onChanged: material == MaterialType.trs ? null :
+                  (value) => setState(() => productionInput = value),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Produit fini'),
+              subtitle: const Text('Peut être choisi comme sortie de production.'),
+              value: productionOutput,
+              onChanged: isManufactured ? null :
+                  (value) => setState(() => productionOutput = value),
+            ),
             Row(
               children: [
                 Expanded(
@@ -16629,61 +16776,72 @@ class _ProductFormState extends State<ProductForm> {
               ],
             ),
             const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: TextFormField(
-                    controller: thickness,
-                    onChanged: (_) => setState(() {}),
-                    decoration: const InputDecoration(labelText: 'Épaisseur *'),
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
+            if (hasStandardMeasurements) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: thickness,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(labelText: 'Épaisseur *'),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      validator: positive,
                     ),
-                    validator: positive,
                   ),
-                ),
-                const SizedBox(width: 10),
-                SizedBox(
-                  width: 112,
-                  child: LiquidSelectFormField<ThicknessUnit>(
-                    initialValue: thicknessUnit,
-                    decoration: const InputDecoration(labelText: 'Unité'),
-                    items: ThicknessUnit.values
-                        .map(
-                          (unit) => DropdownMenuItem(
-                            value: unit,
-                            child: Text(unit.label),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (unit) => setState(() => thicknessUnit = unit!),
+                  const SizedBox(width: 10),
+                  SizedBox(
+                    width: 112,
+                    child: LiquidSelectFormField<ThicknessUnit>(
+                      initialValue: thicknessUnit,
+                      decoration: const InputDecoration(labelText: 'Unité'),
+                      items: ThicknessUnit.values
+                          .map(
+                            (unit) => DropdownMenuItem(
+                              value: unit,
+                              child: Text(unit.label),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (unit) => setState(() => thicknessUnit = unit!),
+                    ),
                   ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Glass(
+                padding: const EdgeInsets.all(14),
+                child: Text(
+                  calculatedInsideDiameter == null ||
+                          calculatedOutsideDiameter == null
+                      ? 'Saisissez la longueur, la largeur et l’épaisseur pour afficher le résultat.'
+                      : 'Conversions utilisées\n'
+                            'Longueur : ${formatNumber(number(width.text))} ${widthUnit.label} = ${formatNumber(enteredLengthCentimetres)} cm\n'
+                            'Largeur : ${formatNumber(number(length.text))} ${lengthUnit.label} = ${formatNumber(enteredWidthCentimetres)} cm\n'
+                            'Épaisseur : ${formatNumber(number(thickness.text))} ${thicknessUnit.label} = ${formatNumber(enteredThicknessCentimetres)} cm\n\n'
+                            'Diamètre extérieur : ${formatNumber(enteredWidthCentimetres)} ÷ π = Ø ${formatNumber(calculatedOutsideDiameter!)} cm\n'
+                            'Diamètre intérieur : ${formatNumber(calculatedOutsideDiameter!)} − (2 × ${formatNumber(enteredThicknessCentimetres)}) = Ø ${formatNumber(calculatedInsideDiameter!)} cm'
+                            '\n\nNom du produit : $productName',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Glass(
-              padding: const EdgeInsets.all(14),
-              child: Text(
-                calculatedInsideDiameter == null ||
-                        calculatedOutsideDiameter == null
-                    ? 'Saisissez la longueur, la largeur et l’épaisseur pour afficher le résultat.'
-                    : 'Conversions utilisées\n'
-                          'Longueur : ${formatNumber(number(width.text))} ${widthUnit.label} = ${formatNumber(enteredLengthCentimetres)} cm\n'
-                          'Largeur : ${formatNumber(number(length.text))} ${lengthUnit.label} = ${formatNumber(enteredWidthCentimetres)} cm\n'
-                          'Épaisseur : ${formatNumber(number(thickness.text))} ${thicknessUnit.label} = ${formatNumber(enteredThicknessCentimetres)} cm\n\n'
-                          'Diamètre extérieur : ${formatNumber(enteredWidthCentimetres)} ÷ π = Ø ${formatNumber(calculatedOutsideDiameter!)} cm\n'
-                          'Diamètre intérieur : ${formatNumber(calculatedOutsideDiameter!)} − (2 × ${formatNumber(enteredThicknessCentimetres)}) = Ø ${formatNumber(calculatedInsideDiameter!)} cm'
-                          '${hasStandardMeasurements ? '\n\nNom du produit : $productName' : ''}',
-                style: const TextStyle(fontWeight: FontWeight.w700),
               ),
-            ),
-            const SizedBox(height: 12),
-            Glass(
-              padding: const EdgeInsets.all(14),
-              child: Text(
-                'Poids estimé : ${formatWeight(estimatedKilograms)} / pièce',
+              const SizedBox(height: 12),
+              Glass(
+                padding: const EdgeInsets.all(14),
+                child: Text(
+                  'Poids estimé : ${formatWeight(estimatedKilograms)} / pièce',
+                ),
               ),
+            ],
+          ],
+          if (isDiameterBased || isManufactured) ...[
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: diameter,
+              decoration: const InputDecoration(labelText: 'Diamètre (mm) *'),
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              validator: positive,
             ),
           ],
           const SizedBox(height: 12),
@@ -18126,6 +18284,7 @@ class _MachineFormState extends State<MachineForm> {
       .where(
         (product) =>
             product.canBeUsedInMachine &&
+            product.id != outputId &&
             (widget.categories
                 .where((category) => category.id == categoryId)
                 .expand((category) => category.productIds)
@@ -18488,7 +18647,10 @@ class _MachineFormState extends State<MachineForm> {
               ProductPicker(
                 products: manufacturedProducts,
                 selected: outputId == null ? <String>{} : {outputId!},
-                onTap: (product) => setState(() => outputId = product.id),
+                onTap: (product) => setState(() {
+                  outputId = product.id;
+                  if (temporaryInputProductId == outputId) temporaryInputProductId = null;
+                }),
               ),
             const SizedBox(height: 18),
             if (!temporary)
@@ -18732,6 +18894,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
                   _CatalogGroupCard(
                     name: item.name,
                     icon: Icons.view_in_ar_outlined,
+                    image: item.image,
                     onTap: () => setState(() => modelId = item.id),
                   ),
             ])
@@ -18776,11 +18939,13 @@ class _CatalogGroupCard extends StatelessWidget {
     required this.name,
     required this.onTap,
     this.icon = Icons.folder_outlined,
+    this.image,
   });
 
   final String name;
   final VoidCallback onTap;
   final IconData icon;
+  final Uint8List? image;
 
   @override
   Widget build(BuildContext context) => InkWell(
@@ -18797,7 +18962,10 @@ class _CatalogGroupCard extends StatelessWidget {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                _AtelierIcon(icon, size: 38),
+                if (image case final bytes?)
+                  _CatalogModelImage(bytes: bytes, size: 74)
+                else
+                  _AtelierIcon(icon, size: 38),
               ],
             ),
           ),
@@ -18890,6 +19058,7 @@ class _StartOperationState extends State<StartOperation> {
       .where(
         (product) =>
             product.canBeUsedInMachine &&
+            product.id != widget.machine.outputId &&
             (widget.category?.productIds.contains(product.id) ?? false),
       )
       .toList();
@@ -20602,6 +20771,9 @@ String productSpecification(Product product) {
     return product.hoseManagedByMeter
         ? 'Tuyau au mètre'
         : 'Tuyau à la pièce · ${formatNumber(product.lengthMeters)} m / pièce';
+  }
+  if (product.isDiameterOnly || product.hasEnteredProductionDiameter) {
+    return 'Ø ${formatNumber(product.diameter ?? 0)} mm';
   }
   if (product.isDiameterBased) {
     return 'Ø ext. ${formatNumber(product.outsideDiameter ?? 0)} cm · '

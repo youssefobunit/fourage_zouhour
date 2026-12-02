@@ -108,7 +108,7 @@ class _CatalogFamiliesPageState extends State<CatalogFamiliesPage> {
                     for (final model in category.models)
                       ExpansionTile(
                         key: PageStorageKey((category.id, model.id)),
-                        leading: const Icon(Icons.view_in_ar_outlined),
+                        leading: _CatalogModelImage(bytes: model.image, size: 38),
                         title: Text(model.name),
                         subtitle: Text('${model.productIds.length} produit(s)'),
                         children: [
@@ -155,6 +155,25 @@ class _CatalogModelEditorState extends State<_CatalogModelEditor> {
   final _form = GlobalKey<FormState>();
   late final _name = TextEditingController(text: widget.initial?.name);
   late Set<String> _members = {...?widget.initial?.productIds};
+  late Uint8List? _image = widget.initial?.image;
+
+  Future<void> _pickImage() async {
+    final file = await ImagePicker().pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 720,
+      imageQuality: 75,
+    );
+    if (file == null || !mounted) return;
+    final bytes = await readAcceptedImage(file, maximumBytes: 600 * 1024);
+    if (!mounted) return;
+    if (bytes == null) return message(context, 'Cette photo est invalide ou trop grande.');
+    final compact = await compute(compactImageForStorage, bytes);
+    if (!mounted) return;
+    if (compact.length > 120 * 1024) {
+      return message(context, 'Cette photo est trop grande. Choisissez-en une autre.');
+    }
+    setState(() => _image = compact);
+  }
 
   @override
   void dispose() {
@@ -172,6 +191,7 @@ class _CatalogModelEditorState extends State<_CatalogModelEditor> {
             DateTime.now().microsecondsSinceEpoch.toString(),
         name: _name.text.trim(),
         productIds: _members.toList(),
+        image: _image,
       ),
     );
   }
@@ -214,6 +234,14 @@ class _CatalogModelEditorState extends State<_CatalogModelEditor> {
                 return null;
               },
             ),
+            const SizedBox(height: 12),
+            ImageInput(bytes: _image, label: 'Photo du modèle (facultative)', onTap: _pickImage),
+            if (_image != null)
+              TextButton.icon(
+                onPressed: () => setState(() => _image = null),
+                icon: const Icon(Icons.delete_outline_rounded),
+                label: const Text('Retirer la photo'),
+              ),
             if (options.isNotEmpty) ...[
               const SizedBox(height: 8),
               SearchChoiceField(
@@ -243,6 +271,25 @@ class _CatalogModelEditorState extends State<_CatalogModelEditor> {
       ),
     );
   }
+}
+
+class _CatalogModelImage extends StatelessWidget {
+  const _CatalogModelImage({required this.bytes, required this.size});
+
+  final Uint8List? bytes;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(9),
+    child: SizedBox.square(
+      dimension: size,
+      child: bytes == null
+          ? const Icon(Icons.view_in_ar_outlined)
+          : Image.memory(bytes!, fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => const Icon(Icons.view_in_ar_outlined)),
+    ),
+  );
 }
 
 class _CatalogFamilyEditor extends StatefulWidget {

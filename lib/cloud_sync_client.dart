@@ -99,14 +99,20 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
   }
 
   Future<dynamic> _downloadWorkshop() async {
+    const catalogOptions = {
+      'p_include_families': true,
+      'p_include_catalog_families': true,
+    };
     try {
       return await _client.rpc(
         'get_forage_workshop',
-        params: {
-          'p_include_families': true,
-          'p_include_catalog_families': true,
-        },
+        params: {...catalogOptions, 'p_include_production_roles': true},
       );
+    } on PostgrestException catch (error) {
+      if (error.code != 'PGRST202') rethrow;
+    }
+    try {
+      return await _client.rpc('get_forage_workshop', params: catalogOptions);
     } on PostgrestException catch (error) {
       if (error.code != 'PGRST202') rethrow;
       return _client.rpc('get_forage_workshop');
