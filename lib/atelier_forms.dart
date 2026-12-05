@@ -193,6 +193,7 @@ class FormShell extends StatelessWidget {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final wide = constraints.maxWidth >= 720;
+              final radius = wide ? 30.0 : 23.0;
               return SingleChildScrollView(
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
@@ -204,11 +205,12 @@ class FormShell extends StatelessWidget {
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 720),
                     child: Glass(
-                      radius: wide ? 30 : 23,
+                      radius: radius,
                       depth: 1.02,
                       accent: scheme.primary,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(radius),
                           gradient: LinearGradient(
                             begin: Alignment.topLeft,
                             end: Alignment.bottomRight,
