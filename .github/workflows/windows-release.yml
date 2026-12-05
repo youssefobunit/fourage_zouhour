@@ -1,0 +1,89 @@
+name: Windows Setup release
+
+on:
+  push:
+    branches: [ios-testflight]
+  workflow_dispatch:
+
+concurrency:
+  group: forage-windows-release
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'youssefobunit/fourage_zouhour' && github.ref == 'refs/heads/ios-testflight'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    outputs:
+      installer: ${{ steps.package.outputs.installer }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+
+      - name: Build Windows Setup
+        id: build
+        shell: pwsh
+        run: |
+          $setupCompiler = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $setupCompiler
+          $signature = Get-AuthenticodeSignature -LiteralPath $setupCompiler
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Pyrsys B.V.') {
+              throw 'The Inno Setup download failed signature verification.'
+          }
+          $install = Start-Process -FilePath $setupCompiler -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru -WindowStyle Hidden
+          if ($install.ExitCode -ne 0) { throw 'Inno Setup installation failed.' }
+
+          # Published installers must be newer than the local bootstrap build 103.
+          $buildNumber = 103 + [int] $env:GITHUB_RUN_NUMBER
+          ./windows/installer/build-setup.ps1 -BuildNumber $buildNumber
+
+      - name: Name the release asset
+        id: package
+        shell: pwsh
+        env:
+          WINDOWS_VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          $installerName = "Forage-Zouhour-Setup-$($env:WINDOWS_VERSION.Replace('+', '-')).exe"
+          Rename-Item -LiteralPath 'build/installer/Forage-Zouhour-Setup.exe' -NewName $installerName
+          "installer=$installerName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forage-windows-setup
+          path: build/installer/${{ steps.package.outputs.installer }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: forage-windows-setup
+      - name: Publish installer to the Windows update channel
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          INSTALLER: ${{ needs.build.outputs.installer }}
+        run: |
+          tag=windows-updates
+          if gh release view "$tag" --json assets,isDraft > release.json; then
+            if ! jq -e --arg name "$INSTALLER" '.assets | any(.name == $name and .state == "uploaded")' release.json > /dev/null; then
+              gh release upload "$tag" "$INSTALLER" --clobber
+            fi
+            if jq -e '.isDraft' release.json > /dev/null; then
+              gh release edit "$tag" --draft=false --latest=false
+            fi
+          else
+            gh release create "$tag" "$INSTALLER" --title 'FORAGE ZOUHOUR · Windows' --notes 'Installateurs Windows x64 publiés depuis la branche ios-testflight. FORAGE propose la version la plus récente au démarrage.' --latest=false
+          fi

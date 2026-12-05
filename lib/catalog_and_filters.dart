@@ -4,19 +4,19 @@ class CatalogFamiliesPage extends StatefulWidget {
   const CatalogFamiliesPage({
     super.key,
     required this.loadCategories,
-    required this.loadFamilies,
     required this.admin,
-    required this.onSaveFamily,
     required this.onAddCategory,
     required this.onEditCategory,
+    this.loadProducts,
+    this.onSaveModel,
   });
 
   final List<ProductCategory> Function() loadCategories;
-  final List<CatalogFamily> Function() loadFamilies;
   final bool admin;
-  final Future<void> Function(CatalogFamily) onSaveFamily;
-  final Future<void> Function(String) onAddCategory;
+  final Future<void> Function() onAddCategory;
   final Future<void> Function(ProductCategory) onEditCategory;
+  final List<Product> Function()? loadProducts;
+  final Future<void> Function(String, ProductModel)? onSaveModel;
 
   @override
   State<CatalogFamiliesPage> createState() => _CatalogFamiliesPageState();
@@ -28,98 +28,103 @@ class _CatalogFamiliesPageState extends State<CatalogFamiliesPage> {
     if (mounted) setState(() {});
   }
 
-  Future<void> editFamily([CatalogFamily? family]) async {
-    final families = widget.loadFamilies();
-    final result = await Navigator.push<CatalogFamily>(
+  Future<void> editModel(
+    ProductCategory category, [
+    ProductModel? model,
+  ]) async {
+    final save = widget.onSaveModel;
+    if (save == null) return;
+    final products = widget.loadProducts?.call() ?? const <Product>[];
+    final result = await Navigator.push<ProductModel>(
       context,
       MaterialPageRoute(
-        builder: (_) => _CatalogFamilyEditor(
-          initial: family,
-          categories: widget.loadCategories(),
-          otherNames: families
-              .where((item) => item.id != family?.id)
-              .map((item) => item.name)
-              .toSet(),
+        builder: (_) => _CatalogModelEditor(
+          category: category,
+          initial: model,
+          products: products,
         ),
       ),
     );
     if (result != null && mounted) {
-      await refreshAfter(widget.onSaveFamily(result));
+      await refreshAfter(save(category.id, result));
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final families = widget.loadFamilies();
-    final groups = _catalogGroups(widget.loadCategories(), families);
-    final byGroup = {
-      for (final family in families) 'family:${family.id}': family,
+    final categories = widget.loadCategories();
+    final products = {
+      for (final product in widget.loadProducts?.call() ?? const <Product>[])
+        product.id: product,
     };
     return Page(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SectionHero(
-            icon: Icons.folder_outlined,
-            title: 'Familles',
-            subtitle: 'Ouvrez une famille pour gérer ses catégories.',
+            icon: _WorkspaceIcons.categories,
+            title: 'Catégories',
+            subtitle: 'Gérez les modèles et les produits par catégorie.',
             trailing: widget.admin
                 ? IconButton.filled(
-                    onPressed: () => editFamily(),
+                    onPressed: () => refreshAfter(widget.onAddCategory()),
                     icon: const Icon(Icons.add),
-                    tooltip: 'Ajouter une famille',
+                    tooltip: 'Ajouter une catégorie',
                   )
                 : null,
           ),
           const SizedBox(height: 12),
-          for (final group in groups)
+          for (final category in categories)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Glass(
                 child: ExpansionTile(
-                  key: PageStorageKey(group.id),
-                  leading: const Icon(Icons.folder_outlined),
-                  title: Text(group.name),
-                  subtitle: Text('${group.sections.length} catégorie(s)'),
+                  key: PageStorageKey(category.id),
+                  leading: CategoryImage(category: category, size: 38),
+                  title: Text(category.name),
+                  subtitle: Text(
+                    '${category.models.length} modèle(s) · ${category.productIds.length} produit(s)',
+                  ),
                   children: [
-                    if (byGroup[group.id] case final family?
-                        when widget.admin) ...[
+                    if (widget.admin)
                       Wrap(
                         spacing: 8,
                         children: [
+                          if (widget.onSaveModel != null)
+                            TextButton.icon(
+                              icon: const Icon(Icons.add),
+                              label: const Text('Ajouter un modèle'),
+                              onPressed: () => editModel(category),
+                            ),
                           TextButton.icon(
-                            icon: const Icon(Icons.add),
-                            label: const Text('Ajouter une catégorie'),
-                            onPressed: () =>
-                                refreshAfter(widget.onAddCategory(family.id)),
-                          ),
-                          TextButton.icon(
-                            icon: const Icon(Icons.edit_outlined),
-                            label: const Text('Modifier la famille'),
-                            onPressed: () => editFamily(family),
+                            icon: const Icon(PhosphorIconsRegular.pencilSimple),
+                            label: const Text('Modifier la catégorie'),
+                            onPressed: () => refreshAfter(
+                              widget.onEditCategory(category),
+                            ),
                           ),
                         ],
                       ),
-                    ],
-                    for (final section in group.sections)
-                      ListTile(
-                        leading: CategoryImage(
-                          category: section.category,
-                          size: 38,
-                        ),
-                        title: Text(section.category.name),
-                        subtitle: Text(
-                          '${section.productIds.length} produit(s)',
-                        ),
-                        trailing: widget.admin
-                            ? IconButton(
-                                tooltip: 'Modifier la catégorie',
-                                icon: const Icon(Icons.edit_outlined),
-                                onPressed: () => refreshAfter(
-                                  widget.onEditCategory(section.category),
-                                ),
-                              )
-                            : null,
+                    for (final model in category.models)
+                      ExpansionTile(
+                        key: PageStorageKey((category.id, model.id)),
+                        leading: _CatalogModelImage(bytes: model.image, size: 38),
+                        title: Text(model.name),
+                        subtitle: Text('${model.productIds.length} produit(s)'),
+                        children: [
+                          if (widget.admin && widget.onSaveModel != null)
+                            TextButton.icon(
+                              icon: const Icon(PhosphorIconsRegular.pencilSimple),
+                              label: const Text('Modifier le modèle'),
+                              onPressed: () => editModel(category, model),
+                            ),
+                          for (final id in model.productIds)
+                            if (products[id] case final product?)
+                              ListTile(
+                                leading: const Icon(_WorkspaceIcons.products),
+                                title: Text(product.displayReference),
+                              ),
+                        ],
                       ),
                   ],
                 ),
@@ -129,6 +134,162 @@ class _CatalogFamiliesPageState extends State<CatalogFamiliesPage> {
       ),
     );
   }
+}
+
+class _CatalogModelEditor extends StatefulWidget {
+  const _CatalogModelEditor({
+    required this.category,
+    required this.initial,
+    required this.products,
+  });
+
+  final ProductCategory category;
+  final ProductModel? initial;
+  final List<Product> products;
+
+  @override
+  State<_CatalogModelEditor> createState() => _CatalogModelEditorState();
+}
+
+class _CatalogModelEditorState extends State<_CatalogModelEditor> {
+  final _form = GlobalKey<FormState>();
+  late final _name = TextEditingController(text: widget.initial?.name);
+  late Set<String> _members = {...?widget.initial?.productIds};
+  late Uint8List? _image = widget.initial?.image;
+
+  Future<void> _pickImage() async {
+    final file = await ImagePicker().pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 720,
+      imageQuality: 75,
+    );
+    if (file == null || !mounted) return;
+    final bytes = await readAcceptedImage(file, maximumBytes: 600 * 1024);
+    if (!mounted) return;
+    if (bytes == null) return message(context, 'Cette photo est invalide ou trop grande.');
+    final compact = await compute(compactImageForStorage, bytes);
+    if (!mounted) return;
+    if (compact.length > 120 * 1024) {
+      return message(context, 'Cette photo est trop grande. Choisissez-en une autre.');
+    }
+    setState(() => _image = compact);
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    if (!_form.currentState!.validate()) return;
+    Navigator.pop(
+      context,
+      ProductModel(
+        id:
+            widget.initial?.id ??
+            DateTime.now().microsecondsSinceEpoch.toString(),
+        name: _name.text.trim(),
+        productIds: _members.toList(),
+        image: _image,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final category = widget.category;
+    final members = category.productIds.toSet();
+    final options = {
+      for (final product in widget.products)
+        if (members.contains(product.id)) product.id: product.displayReference,
+    };
+    return FormShell(
+      title: widget.initial == null
+          ? 'Ajouter un modèle'
+          : 'Modifier le modèle',
+      subtitle: category.name,
+      child: Form(
+        key: _form,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextFormField(
+              controller: _name,
+              maxLength: 120,
+              decoration: const InputDecoration(labelText: 'Nom du modèle *'),
+              validator: (text) {
+                final name = text?.trim() ?? '';
+                if (name.isEmpty ||
+                    name.contains(RegExp(r'[<>\x00-\x1F\x7F]'))) {
+                  return 'Indiquez un nom de modèle valide.';
+                }
+                if (category.models.any(
+                  (item) =>
+                      item.id != widget.initial?.id &&
+                      _searchKey(item.name) == _searchKey(name),
+                )) {
+                  return 'Ce nom de modèle existe déjà dans la catégorie.';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 12),
+            ImageInput(bytes: _image, label: 'Photo du modèle (facultative)', onTap: _pickImage),
+            if (_image != null)
+              TextButton.icon(
+                onPressed: () => setState(() => _image = null),
+                icon: const Icon(Icons.delete_outline_rounded),
+                label: const Text('Retirer la photo'),
+              ),
+            if (options.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              SearchChoiceField(
+                label: 'Produits du modèle',
+                options: options,
+                selected: _members,
+                multiple: true,
+                onChanged: (ids) => setState(() {
+                  _members = {
+                    ..._members.difference(options.keys.toSet()),
+                    ...ids,
+                  };
+                }),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Les produits sélectionnés sont déplacés vers ce modèle.',
+              ),
+            ],
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: _save,
+              child: const Text('Enregistrer le modèle'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CatalogModelImage extends StatelessWidget {
+  const _CatalogModelImage({required this.bytes, required this.size});
+
+  final Uint8List? bytes;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(9),
+    child: SizedBox.square(
+      dimension: size,
+      child: bytes == null
+          ? const Icon(_WorkspaceIcons.products)
+          : Image.memory(bytes!, fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => const Icon(_WorkspaceIcons.products)),
+    ),
+  );
 }
 
 class _CatalogFamilyEditor extends StatefulWidget {
@@ -244,14 +405,27 @@ class CatalogFamily {
 }
 
 class _CatalogSection {
-  const _CatalogSection(this.category, this.productIds, [this.legacyFamilyId]);
+  const _CatalogSection(this.category, this.productIds);
   final ProductCategory category;
   final Set<String> productIds;
-  final String? legacyFamilyId;
+
+  List<ProductModel> get models {
+    final remaining = {...productIds};
+    return [
+      for (final model in category.models)
+        model.withProducts(model.productIds.where(remaining.remove)),
+      if (remaining.isNotEmpty)
+        ProductModel(
+          id: '',
+          name: 'Sans modèle',
+          productIds: remaining.toList(),
+        ),
+    ];
+  }
 }
 
 class _CatalogGroup {
-  _CatalogGroup(this.id, this.name, this.sections);
+  const _CatalogGroup(this.id, this.name, this.sections);
   final String id;
   final String name;
   final List<_CatalogSection> sections;
@@ -259,29 +433,16 @@ class _CatalogGroup {
 
 List<_CatalogGroup> _catalogGroups(
   List<ProductCategory> categories,
-  List<CatalogFamily> families, {
+  List<CatalogFamily> legacyFamilies, {
   List<Product> products = const [],
 }) {
-  final byId = {for (final category in categories) category.id: category};
-  final assigned = families.expand((family) => family.categoryIds).toSet();
-  final legacy = <String, _CatalogGroup>{};
-  final unassigned = <_CatalogSection>[];
-  for (final category in categories) {
-    if (assigned.contains(category.id)) continue;
-    final remaining = category.productIds.toSet();
-    for (final family in category.families) {
-      final members = family.productIds.toSet().intersection(remaining);
-      remaining.removeAll(members);
-      final key = 'legacy:${family.name.trim().toLowerCase()}';
-      legacy
-          .putIfAbsent(key, () => _CatalogGroup(key, family.name, []))
-          .sections
-          .add(_CatalogSection(category, members, family.id));
-    }
-    if (remaining.isNotEmpty || category.families.isEmpty) {
-      unassigned.add(_CatalogSection(category, remaining));
-    }
-  }
+  // Families are legacy-only. The visible hierarchy is Category → Model → Product.
+  final groups = [
+    for (final category in categories)
+      _CatalogGroup(category.id, category.name, [
+        _CatalogSection(category, category.productIds.toSet()),
+      ]),
+  ];
   if (products.isNotEmpty) {
     final categorized = categories
         .expand((category) => category.productIds)
@@ -291,8 +452,9 @@ List<_CatalogGroup> _catalogGroups(
         .where((id) => !categorized.contains(id))
         .toSet();
     if (loose.isNotEmpty) {
-      unassigned.add(
-        _CatalogSection(
+      groups.add(
+        _CatalogGroup('', 'Sans catégorie', [
+          _CatalogSection(
           ProductCategory(
             id: '',
             name: 'Sans catégorie',
@@ -300,24 +462,12 @@ List<_CatalogGroup> _catalogGroups(
             image: Uint8List(0),
           ),
           loose,
-        ),
+          ),
+        ]),
       );
     }
   }
-  return [
-    for (final family in families)
-      _CatalogGroup('family:${family.id}', family.name, [
-        for (final id in family.categoryIds)
-          if (byId[id] case final category?)
-            _CatalogSection(category, category.productIds.toSet()),
-        ...?legacy
-            .remove('legacy:${family.name.trim().toLowerCase()}')
-            ?.sections,
-      ]),
-    ...legacy.values,
-    if (unassigned.isNotEmpty)
-      _CatalogGroup('unassigned', 'Sans famille', unassigned),
-  ];
+  return groups;
 }
 
 String _catalogMembershipId(Product product) =>
@@ -394,7 +544,7 @@ class SearchChoiceField extends StatelessWidget {
         isEmpty: summary.isEmpty,
         decoration: InputDecoration(
           labelText: label,
-          prefixIcon: const Icon(Icons.search_rounded),
+          prefixIcon: const Icon(_WorkspaceIcons.search),
           suffixIcon: const Icon(Icons.keyboard_arrow_down_rounded),
         ),
         child: Text(summary, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -431,19 +581,20 @@ class _SearchChoiceDialogState extends State<_SearchChoiceDialog> {
     final matches = widget.options.entries
         .where((entry) => _searchKey(entry.value).contains(query))
         .toList();
+    final scheme = Theme.of(context).colorScheme;
     return AlertDialog(
-      backgroundColor: AppPalette.surface,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Text(widget.label),
       content: SizedBox(
         width: 420,
-        height: 340,
+        height: min(340.0, 66.0 + 56 * max(1, widget.options.length)),
         child: Column(
           children: [
             TextField(
               autofocus: true,
               decoration: const InputDecoration(
                 labelText: 'Rechercher par nom',
-                prefixIcon: Icon(Icons.search),
+                prefixIcon: Icon(_WorkspaceIcons.search),
               ),
               onChanged: (value) => setState(() => query = _searchKey(value)),
             ),
@@ -470,32 +621,32 @@ class _SearchChoiceDialogState extends State<_SearchChoiceDialog> {
                                 ),
                                 decoration: BoxDecoration(
                                   color: selectedItem
-                                      ? AppPalette.primary.withValues(alpha: .18)
-                                      : AppPalette.surfaceRaised.withValues(
+                                      ? scheme.primary.withValues(alpha: .18)
+                                      : scheme.surfaceContainerHigh.withValues(
                                           alpha: .56,
                                         ),
                                   borderRadius: BorderRadius.circular(14),
                                   border: Border.all(
                                     color: selectedItem
-                                        ? AppPalette.primary.withValues(alpha: .56)
-                                        : AppPalette.line.withValues(alpha: .50),
+                                        ? scheme.primary.withValues(alpha: .56)
+                                        : scheme.outline.withValues(alpha: .50),
                                   ),
                                 ),
                                 child: Row(
                                   children: [
                                     Icon(
-                                      Icons.inventory_2_outlined,
+                                      _WorkspaceIcons.products,
                                       color: selectedItem
-                                          ? AppPalette.primary
-                                          : AppPalette.muted,
+                                          ? scheme.primary
+                                          : scheme.onSurfaceVariant,
                                       size: 19,
                                     ),
                                     const SizedBox(width: 10),
                                     Expanded(child: Text(entry.value)),
                                     if (selectedItem)
-                                      const Icon(
+                                      Icon(
                                         Icons.check_rounded,
-                                        color: AppPalette.primary,
+                                        color: scheme.primary,
                                       ),
                                   ],
                                 ),
@@ -506,46 +657,33 @@ class _SearchChoiceDialogState extends State<_SearchChoiceDialog> {
                         final selectedItem = selected.contains(entry.key);
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 5),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(14),
-                            onTap: () => setState(() {
-                              selectedItem
-                                  ? selected.remove(entry.key)
-                                  : selected.add(entry.key);
-                            }),
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 180),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 11,
-                              ),
-                              decoration: BoxDecoration(
-                                color: selectedItem
-                                    ? AppPalette.primary.withValues(alpha: .18)
-                                    : AppPalette.surfaceRaised.withValues(
-                                        alpha: .56,
-                                      ),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: selectedItem
-                                      ? AppPalette.primary.withValues(alpha: .56)
-                                      : AppPalette.line.withValues(alpha: .50),
-                                ),
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    selectedItem
-                                        ? Icons.check_box_rounded
-                                        : Icons.check_box_outline_blank_rounded,
-                                    color: selectedItem
-                                        ? AppPalette.primary
-                                        : AppPalette.muted,
+                          child: Material(
+                            color: selectedItem
+                                ? scheme.primary.withValues(alpha: .18)
+                                : scheme.surfaceContainerHigh.withValues(
+                                    alpha: .56,
                                   ),
-                                  const SizedBox(width: 10),
-                                  Expanded(child: Text(entry.value)),
-                                ],
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              side: BorderSide(
+                                color: selectedItem
+                                    ? scheme.primary.withValues(alpha: .56)
+                                    : scheme.outline.withValues(alpha: .50),
                               ),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: CheckboxListTile(
+                              value: selectedItem,
+                              title: Text(entry.value),
+                              controlAffinity: ListTileControlAffinity.leading,
+                              dense: true,
+                              onChanged: (checked) => setState(() {
+                                if (checked == true) {
+                                  selected.add(entry.key);
+                                } else {
+                                  selected.remove(entry.key);
+                                }
+                              }),
                             ),
                           ),
                         );
