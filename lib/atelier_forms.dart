@@ -148,12 +148,14 @@ class FormShell extends StatelessWidget {
     required this.child,
     this.subtitle,
     this.icon = PhosphorIconsRegular.notePencil,
+    this.maxWidth = 720,
   });
 
   final String title;
   final String? subtitle;
   final IconData icon;
   final Widget child;
+  final double maxWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -161,14 +163,58 @@ class FormShell extends StatelessWidget {
     final scheme = theme.colorScheme;
     final dark = scheme.brightness == Brightness.dark;
     final buttonStyle = theme.filledButtonTheme.style ?? const ButtonStyle();
+    final inputTheme = theme.inputDecorationTheme;
+    const daylightOutline = OutlineInputBorder(
+      borderRadius: BorderRadius.all(Radius.circular(13)),
+      borderSide: BorderSide(color: Color(0xAA9CC1DC)),
+    );
     final formTheme = theme.copyWith(
-      inputDecorationTheme: theme.inputDecorationTheme.copyWith(
-        fillColor: dark ? const Color(0xBF1A0929) : const Color(0xECFFFFFF),
+      inputDecorationTheme: inputTheme.copyWith(
+        fillColor: dark ? const Color(0xBF1A0929) : const Color(0xBCFCFEFF),
+        enabledBorder: dark ? null : daylightOutline,
+        disabledBorder: dark
+            ? null
+            : daylightOutline.copyWith(
+                borderSide: const BorderSide(color: Color(0x5CA1BFD5)),
+              ),
+        focusedBorder: dark
+            ? null
+            : daylightOutline.copyWith(
+                borderSide: const BorderSide(
+                  color: Color(0xFF177DC1),
+                  width: 1.6,
+                ),
+              ),
+        errorBorder: dark
+            ? null
+            : daylightOutline.copyWith(
+                borderSide: BorderSide(color: scheme.error),
+              ),
+        focusedErrorBorder: dark
+            ? null
+            : daylightOutline.copyWith(
+                borderSide: BorderSide(color: scheme.error, width: 1.6),
+              ),
         contentPadding: const EdgeInsets.symmetric(
-          horizontal: 18,
-          vertical: 16,
+          horizontal: 16,
+          vertical: 14,
         ),
       ),
+      segmentedButtonTheme: dark
+          ? null
+          : SegmentedButtonThemeData(
+              style: (theme.segmentedButtonTheme.style ?? const ButtonStyle())
+                  .copyWith(
+                    backgroundColor: WidgetStateProperty.resolveWith(
+                      (states) => states.contains(WidgetState.selected)
+                          ? const Color(0xFFCBE7FC)
+                          : const Color(0xAAFCFEFF),
+                    ),
+                    side: const WidgetStatePropertyAll(
+                      BorderSide(color: Color(0x9D91BBDD)),
+                    ),
+                  ),
+            ),
       filledButtonTheme: FilledButtonThemeData(
         style: buttonStyle.copyWith(
           minimumSize: const WidgetStatePropertyAll(Size(0, 50)),
@@ -179,8 +225,21 @@ class FormShell extends StatelessWidget {
             if (states.contains(WidgetState.disabled)) {
               return scheme.onSurfaceVariant;
             }
-            return dark ? const Color(0xFFFFF6FF) : const Color(0xFF103D61);
+            return const Color(0xFFFFFFFF);
           }),
+          overlayColor: dark
+              ? null
+              : WidgetStateProperty.resolveWith((states) {
+                  if (states.contains(WidgetState.pressed)) {
+                    return const Color(0x2845CFFF);
+                  }
+                  if (states.contains(WidgetState.hovered) ||
+                      states.contains(WidgetState.focused)) {
+                    return const Color(0x1745CFFF);
+                  }
+                  return Colors.transparent;
+                }),
+          shape: dark ? null : const WidgetStatePropertyAll(StadiumBorder()),
           backgroundBuilder: _formActionButton,
         ),
       ),
@@ -193,34 +252,42 @@ class FormShell extends StatelessWidget {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final wide = constraints.maxWidth >= 720;
-              final radius = wide ? 30.0 : 23.0;
+              final radius = wide ? 34.0 : 25.0;
               return SingleChildScrollView(
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 padding: EdgeInsets.symmetric(
                   horizontal: wide ? 32 : 12,
-                  vertical: wide ? 36 : 12,
+                  vertical: wide ? 42 : 14,
                 ),
                 child: Center(
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 720),
+                    constraints: BoxConstraints(maxWidth: maxWidth),
                     child: Glass(
                       radius: radius,
-                      depth: 1.02,
-                      accent: scheme.primary,
+                      depth: dark ? 1.02 : 1.58,
+                      accent: dark ? scheme.primary : const Color(0xFF419FE0),
+                      frosted: !dark,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(radius),
+                          border: dark
+                              ? null
+                              : Border.all(color: const Color(0xC7F7FCFF)),
                           gradient: LinearGradient(
                             begin: Alignment.topLeft,
                             end: Alignment.bottomRight,
                             colors: dark
                                 ? const [Color(0xD3251434), Color(0xBB220A31)]
-                                : const [Color(0xF4FFFFFF), Color(0xD8ECF8FF)],
+                                : const [
+                                    Color(0xD5F8FCFF),
+                                    Color(0xA6E9F6FF),
+                                    Color(0x91D2ECFC),
+                                  ],
                           ),
                         ),
                         child: Padding(
-                          padding: EdgeInsets.all(wide ? 27 : 15),
+                          padding: EdgeInsets.all(wide ? 30 : 15),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
@@ -233,11 +300,11 @@ class FormShell extends StatelessWidget {
                               Padding(
                                 padding: EdgeInsets.only(
                                   top: wide ? 22 : 16,
-                                  bottom: wide ? 24 : 17,
+                                  bottom: wide ? 20 : 15,
                                 ),
                                 child: Divider(
                                   height: 1,
-                                  color: scheme.outline.withValues(alpha: .40),
+                                  color: scheme.outline.withValues(alpha: .52),
                                 ),
                               ),
                               Theme(data: formTheme, child: child),
@@ -274,13 +341,22 @@ class _FormHeading extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final emblem = _DashboardGlassIcon(
-      icon,
-      scheme.brightness == Brightness.dark
-          ? scheme.primary
-          : const Color(0xFF126593),
-      size: wide ? 50 : 38,
-    );
+    final iconSize = wide ? 56.0 : 40.0;
+    final emblem = scheme.brightness == Brightness.dark
+        ? _DashboardGlassIcon(icon, scheme.primary, size: iconSize)
+        : _LiquidLayer(
+            radius: wide ? 19 : 14,
+            depth: 1.78,
+            accent: const Color(0xFF319ED8),
+            child: SizedBox.square(
+              dimension: iconSize,
+              child: Icon(
+                icon,
+                size: iconSize * .50,
+                color: const Color(0xFF125888),
+              ),
+            ),
+          );
     final labels = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -291,7 +367,7 @@ class _FormHeading extends StatelessWidget {
             title,
             style: theme.textTheme.headlineSmall?.copyWith(
               color: scheme.onSurface,
-              fontSize: wide ? 29 : 20,
+              fontSize: wide ? 32 : 20,
               fontWeight: FontWeight.w800,
               letterSpacing: wide ? -.88 : -.45,
               height: 1.14,
@@ -345,13 +421,115 @@ class _FormSubmit extends StatelessWidget {
   }
 }
 
+class _FormSection extends StatelessWidget {
+  const _FormSection({
+    required this.title,
+    required this.icon,
+    required this.child,
+  });
+
+  final String title;
+  final IconData icon;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: dark ? const Color(0x32290F39) : const Color(0x66FCFEFF),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: dark ? const Color(0x438C63A8) : const Color(0xC5F8FCFF),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 18, color: theme.colorScheme.primary),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      title,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: theme.colorScheme.onSurface,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 15),
+            Material(color: Colors.transparent, child: child),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FormPair extends StatelessWidget {
+  const _FormPair({
+    required this.first,
+    required this.second,
+    this.minWidth = 510,
+    this.secondFlex = 1,
+  });
+
+  final Widget first;
+  final Widget second;
+  final double minWidth;
+  final int secondFlex;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => constraints.maxWidth >= minWidth
+        ? Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: first),
+              const SizedBox(width: 12),
+              Expanded(flex: secondFlex, child: second),
+            ],
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [first, const SizedBox(height: 12), second],
+          ),
+  );
+}
+
 Widget _formActionButton(
   BuildContext context,
   Set<WidgetState> states,
   Widget? child,
 ) {
   final scheme = Theme.of(context).colorScheme;
-  final dark = scheme.brightness == Brightness.dark;
+  final enabled = !states.contains(WidgetState.disabled);
+  if (scheme.brightness == Brightness.light) {
+    return _liquidButton(
+      context,
+      states,
+      child,
+      accent: const Color(0xFF238DCD),
+      radius: 30,
+      depth: 1.9,
+      surfaceBuilder: enabled
+          ? (pressure, child) => CustomPaint(
+              painter: _DaylightActionGlass(pressure),
+              child: child,
+            )
+          : null,
+    );
+  }
   return _liquidButton(
     context,
     states,
@@ -359,52 +537,101 @@ Widget _formActionButton(
     accent: scheme.primary,
     radius: 16,
     depth: 1.48,
-    surfaceBuilder: states.contains(WidgetState.disabled)
-        ? null
-        : (pressure, child) => DecoratedBox(
+    surfaceBuilder: enabled
+        ? (pressure, child) => DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(16),
               border: Border.all(
                 color: Colors.white.withValues(alpha: .30 + pressure * .25),
               ),
-              gradient: LinearGradient(
+              gradient: const LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: dark
-                    ? const [
-                        Color(0xD7752997),
-                        Color(0xED47135C),
-                        Color(0xD36A2A8B),
-                      ]
-                    : const [
-                        Color(0xF4ECFAFF),
-                        Color(0xF4B5DFF7),
-                        Color(0xF4D2F1FF),
-                      ],
+                colors: [
+                  Color(0xD7752997),
+                  Color(0xED47135C),
+                  Color(0xD36A2A8B),
+                ],
               ),
             ),
             child: DecoratedBox(
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(16),
-                gradient: LinearGradient(
+                gradient: const LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: dark
-                      ? const [
-                          Color(0x42FFFFFF),
-                          Colors.transparent,
-                          Color(0x15FFFFFF),
-                        ]
-                      : const [
-                          Color(0x99FFFFFF),
-                          Colors.transparent,
-                          Color(0x3DFFFFFF),
-                        ],
-                  stops: const [0, .46, 1],
+                  colors: [
+                    Color(0x42FFFFFF),
+                    Colors.transparent,
+                    Color(0x15FFFFFF),
+                  ],
+                  stops: [0, .46, 1],
                 ),
               ),
               child: child,
             ),
-          ),
+          )
+        : null,
   );
+}
+
+class _DaylightActionGlass extends CustomPainter {
+  const _DaylightActionGlass(this.pressure);
+
+  final double pressure;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final bounds = Offset.zero & size;
+    final capsule = RRect.fromRectAndRadius(
+      bounds,
+      Radius.circular(size.shortestSide / 2),
+    );
+    canvas.drawRRect(
+      capsule,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Color(0xD62981B7),
+            Color(0xED11588E),
+            Color(0xF20B487D),
+            Color(0xD51B79AC),
+          ],
+          stops: [0, .28, .74, 1],
+        ).createShader(bounds),
+    );
+    canvas.drawRRect(
+      capsule,
+      Paint()
+        ..shader = RadialGradient(
+          center: Alignment(-.93 + .24 * pressure, -.95),
+          radius: .38,
+          colors: const [Color(0xB2DDFAFF), Color(0x0049D9FF)],
+        ).createShader(bounds),
+    );
+    canvas.drawRRect(
+      capsule.deflate(.7),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color(0xFFF7FFFF),
+            Color(0xB84BBEF5),
+            Color(0xB843BFF2),
+            Color(0xFFF1FEFF),
+          ],
+          stops: [0, .32, .68, 1],
+        ).createShader(bounds),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_DaylightActionGlass oldDelegate) =>
+      pressure != oldDelegate.pressure;
 }

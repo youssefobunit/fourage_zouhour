@@ -16204,317 +16204,341 @@ class _ProductFormState extends State<ProductForm> {
   }
 
   @override
-  Widget build(BuildContext context) => FormShell(
-    title: 'Ajouter un produit',
-    icon: _WorkspaceIcons.products,
-    subtitle: widget.catalogType?.label ?? widget.kind.label,
-    child: Form(
-      key: form,
-      child: Column(
-        children: [
-          ImageInput(bytes: image, label: 'Photo du produit *', onTap: pick),
-          const SizedBox(height: 14),
-          TextFormField(
-            controller: productNameInput,
-            maxLength: 120,
-            textCapitalization: TextCapitalization.words,
-            decoration: const InputDecoration(
-              labelText: 'Nom du produit *',
-              prefixIcon: Icon(_WorkspaceIcons.products, size: 19),
-            ),
-            validator: required,
-          ),
-          const SizedBox(height: 14),
-          ..._classificationFields(),
-          const SizedBox(height: 14),
-          if (widget.catalogType == null && !hasStandardMeasurements) ...[
-            TextFormField(
-              controller: reference,
-              decoration: const InputDecoration(labelText: 'Référence *'),
-              validator: required,
-            ),
-            const SizedBox(height: 14),
-          ],
-          if (isHose) ...[
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'Unité du tuyau *',
-                style: TextStyle(fontWeight: FontWeight.w900),
-              ),
-            ),
-            const SizedBox(height: 8),
-            SegmentedButton<HoseUnit>(
-              segments: const [
-                ButtonSegment(value: HoseUnit.piece, label: Text('Pièce')),
-                ButtonSegment(value: HoseUnit.meter, label: Text('Mètre')),
-              ],
-              selected: {hoseUnit},
-              onSelectionChanged: (value) =>
-                  setState(() => hoseUnit = value.first),
-            ),
-            const SizedBox(height: 12),
-            if (hoseUnit == HoseUnit.piece) ...[
-              TextFormField(
-                controller: metersPerPiece,
-                decoration: const InputDecoration(
-                  labelText: 'Mètres dans chaque pièce *',
+  Widget build(BuildContext context) {
+    final hasSpecifications =
+        isHose || usesDimensionFields || isDiameterBased || isOther;
+    return FormShell(
+      title: 'Ajouter un produit',
+      icon: _WorkspaceIcons.products,
+      subtitle: widget.catalogType?.label ?? widget.kind.label,
+      maxWidth: 900,
+      child: Form(
+        key: form,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _FormSection(
+              title: 'Identification',
+              icon: PhosphorIconsRegular.tag,
+              child: _FormPair(
+                minWidth: 640,
+                secondFlex: 2,
+                first: ImageInput(
+                  bytes: image,
+                  label: 'Photo du produit *',
+                  onTap: pick,
                 ),
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                validator: positive,
-              ),
-              const SizedBox(height: 12),
-            ],
-            Glass(
-              padding: const EdgeInsets.all(14),
-              child: Text(
-                hoseUnit == HoseUnit.piece
-                    ? 'Indiquez les mètres dans chaque pièce. Le stock initial sera saisi en pièces et le total en mètres sera calculé automatiquement.'
-                    : 'Le stock initial de ce tuyau sera saisi directement en mètres.',
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-            ),
-          ] else if (usesDimensionFields) ...[
-            if (widget.catalogType?.fixedMaterial == null) ...[
-              const Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  'Matière du produit *',
-                  style: TextStyle(fontWeight: FontWeight.w900),
-                ),
-              ),
-              const SizedBox(height: 8),
-              SegmentedButton<MaterialType>(
-                segments: [
-                  ButtonSegment(
-                    value: isManufactured ? MaterialType.trs : MaterialType.steel,
-                    label: Text(isManufactured ? 'TRS' : 'Fer / acier'),
-                  ),
-                  const ButtonSegment(value: MaterialType.pvc, label: Text('PVC')),
-                ],
-                selected: {material},
-                onSelectionChanged: (value) => setState(() {
-                  material = value.first;
-                  if (isManufactured && material == MaterialType.trs) {
-                    productionInput = false;
-                  }
-                }),
-              ),
-              const SizedBox(height: 12),
-            ],
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Matière première'),
-              subtitle: const Text('Peut être consommée par une machine.'),
-              value: productionInput,
-              onChanged: material == MaterialType.trs ? null :
-                  (value) => setState(() => productionInput = value),
-            ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Produit fini'),
-              subtitle: const Text('Peut être choisi comme sortie de production.'),
-              value: productionOutput,
-              onChanged: isManufactured ? null :
-                  (value) => setState(() => productionOutput = value),
-            ),
-            Row(
-              children: [
-                Expanded(
-                  child: TextFormField(
-                    controller: width,
-                    onChanged: (_) => setState(() {}),
-                    decoration: const InputDecoration(labelText: 'Longueur *'),
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
-                    ),
-                    validator: positive,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                SizedBox(
-                  width: 112,
-                  child: LiquidSelectFormField<LengthUnit>(
-                    initialValue: widthUnit,
-                    decoration: const InputDecoration(labelText: 'Unité'),
-                    items: LengthUnit.values
-                        .map(
-                          (unit) => DropdownMenuItem(
-                            value: unit,
-                            child: Text(unit.label),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (unit) => setState(() => widthUnit = unit!),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: TextFormField(
-                    controller: length,
-                    onChanged: (_) => setState(() {}),
-                    decoration: const InputDecoration(labelText: 'Largeur *'),
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
-                    ),
-                    validator: positive,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                SizedBox(
-                  width: 112,
-                  child: LiquidSelectFormField<LengthUnit>(
-                    initialValue: lengthUnit,
-                    decoration: const InputDecoration(labelText: 'Unité'),
-                    items: LengthUnit.values
-                        .map(
-                          (unit) => DropdownMenuItem(
-                            value: unit,
-                            child: Text(unit.label),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (unit) => setState(() => lengthUnit = unit!),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            if (hasStandardMeasurements) ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: TextFormField(
-                      controller: thickness,
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(labelText: 'Épaisseur *'),
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
+                second: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextFormField(
+                      controller: productNameInput,
+                      maxLength: 120,
+                      textCapitalization: TextCapitalization.words,
+                      decoration: const InputDecoration(
+                        labelText: 'Nom du produit *',
+                        prefixIcon: Icon(_WorkspaceIcons.products, size: 19),
                       ),
-                      validator: positive,
+                      validator: required,
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  SizedBox(
-                    width: 112,
-                    child: LiquidSelectFormField<ThicknessUnit>(
-                      initialValue: thicknessUnit,
-                      decoration: const InputDecoration(labelText: 'Unité'),
-                      items: ThicknessUnit.values
-                          .map(
-                            (unit) => DropdownMenuItem(
-                              value: unit,
-                              child: Text(unit.label),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (unit) => setState(() => thicknessUnit = unit!),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Glass(
-                padding: const EdgeInsets.all(14),
-                child: Text(
-                  calculatedInsideDiameter == null ||
-                          calculatedOutsideDiameter == null
-                      ? 'Saisissez la longueur, la largeur et l’épaisseur pour afficher le résultat.'
-                      : 'Conversions utilisées\n'
-                            'Longueur : ${formatNumber(number(width.text))} ${widthUnit.label} = ${formatNumber(enteredLengthCentimetres)} cm\n'
-                            'Largeur : ${formatNumber(number(length.text))} ${lengthUnit.label} = ${formatNumber(enteredWidthCentimetres)} cm\n'
-                            'Épaisseur : ${formatNumber(number(thickness.text))} ${thicknessUnit.label} = ${formatNumber(enteredThicknessCentimetres)} cm\n\n'
-                            'Diamètre extérieur : ${formatNumber(enteredWidthCentimetres)} ÷ π = Ø ${formatNumber(calculatedOutsideDiameter!)} cm\n'
-                            'Diamètre intérieur : ${formatNumber(calculatedOutsideDiameter!)} − (2 × ${formatNumber(enteredThicknessCentimetres)}) = Ø ${formatNumber(calculatedInsideDiameter!)} cm'
-                            '\n\nNom du produit : $productName',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+                    const SizedBox(height: 12),
+                    ..._classificationFields(),
+                    if (widget.catalogType == null &&
+                        !hasStandardMeasurements) ...[
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: reference,
+                        decoration: const InputDecoration(
+                          labelText: 'Référence *',
+                        ),
+                        validator: required,
+                      ),
+                    ],
+                  ],
                 ),
               ),
-              const SizedBox(height: 12),
-              Glass(
-                padding: const EdgeInsets.all(14),
-                child: Text(
-                  'Poids estimé : ${formatWeight(estimatedKilograms)} / pièce',
+            ),
+            if (hasSpecifications) ...[
+              const SizedBox(height: 14),
+              _FormSection(
+                title: 'Caractéristiques',
+                icon: PhosphorIconsRegular.slidersHorizontal,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (isHose) ..._hoseFields(context),
+                    if (usesDimensionFields) ..._dimensionFields(context),
+                    if (isDiameterBased || isManufactured) ...[
+                      if (isManufactured) const SizedBox(height: 12),
+                      TextFormField(
+                        controller: diameter,
+                        decoration: const InputDecoration(
+                          labelText: 'Diamètre (mm) *',
+                          prefixIcon: Icon(
+                            PhosphorIconsRegular.ruler,
+                            size: 19,
+                          ),
+                        ),
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        validator: positive,
+                      ),
+                    ],
+                    if (isOther)
+                      TextFormField(
+                        controller: note,
+                        decoration: const InputDecoration(labelText: 'Note *'),
+                        minLines: 2,
+                        maxLines: 4,
+                        maxLength: 1000,
+                        validator: (value) =>
+                            required(value) ??
+                            (RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]')
+                                    .hasMatch(value ?? '')
+                                ? 'La note contient un caractère invalide.'
+                                : null),
+                      ),
+                  ],
                 ),
               ),
             ],
+            const SizedBox(height: 14),
+            _FormSection(
+              title: 'Stock de départ',
+              icon: _WorkspaceIcons.stock,
+              child: _initialInventory(),
+            ),
+            const SizedBox(height: 18),
+            _FormSubmit(onPressed: save, label: 'Enregistrer le produit'),
           ],
-          if (isDiameterBased || isManufactured) ...[
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: diameter,
-              decoration: const InputDecoration(
-                labelText: 'Diamètre (mm) *',
-                prefixIcon: Icon(PhosphorIconsRegular.ruler, size: 19),
-              ),
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              validator: positive,
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _hoseFields(BuildContext context) => [
+    const Text(
+      'Unité du tuyau *',
+      style: TextStyle(fontWeight: FontWeight.w700),
+    ),
+    const SizedBox(height: 8),
+    Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: SegmentedButton<HoseUnit>(
+        segments: const [
+          ButtonSegment(value: HoseUnit.piece, label: Text('Pièce')),
+          ButtonSegment(value: HoseUnit.meter, label: Text('Mètre')),
+        ],
+        selected: {hoseUnit},
+        onSelectionChanged: (value) => setState(() => hoseUnit = value.first),
+      ),
+    ),
+    if (hoseUnit == HoseUnit.piece) ...[
+      const SizedBox(height: 12),
+      TextFormField(
+        controller: metersPerPiece,
+        decoration: const InputDecoration(
+          labelText: 'Mètres dans chaque pièce *',
+        ),
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        validator: positive,
+      ),
+    ],
+    const SizedBox(height: 10),
+    Text(
+      hoseUnit == HoseUnit.piece
+          ? 'Le stock sera saisi en pièces et le total en mètres sera calculé automatiquement.'
+          : 'Le stock sera saisi directement en mètres.',
+      style: Theme.of(context).textTheme.bodySmall,
+    ),
+  ];
+
+  List<Widget> _dimensionFields(BuildContext context) => [
+    if (widget.catalogType?.fixedMaterial == null) ...[
+      const Text(
+        'Matière du produit *',
+        style: TextStyle(fontWeight: FontWeight.w700),
+      ),
+      const SizedBox(height: 8),
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: SegmentedButton<MaterialType>(
+          segments: [
+            ButtonSegment(
+              value: isManufactured ? MaterialType.trs : MaterialType.steel,
+              label: Text(isManufactured ? 'TRS' : 'Fer / acier'),
             ),
+            const ButtonSegment(value: MaterialType.pvc, label: Text('PVC')),
           ],
-          if (isOther) ...[
-            TextFormField(
-              controller: note,
-              decoration: const InputDecoration(labelText: 'Note *'),
-              minLines: 2,
-              maxLines: 4,
-              maxLength: 1000,
-              validator: (value) => required(value) ??
-                  (RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]').hasMatch(value ?? '')
-                      ? 'La note contient un caractère invalide.'
-                      : null),
-            ),
+          selected: {material},
+          onSelectionChanged: (value) => setState(() {
+            material = value.first;
+            if (isManufactured && material == MaterialType.trs) {
+              productionInput = false;
+            }
+          }),
+        ),
+      ),
+      const SizedBox(height: 8),
+    ],
+    _FormPair(
+      first: SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Matière première'),
+        subtitle: const Text('Peut être consommée par une machine.'),
+        value: productionInput,
+        onChanged: material == MaterialType.trs
+            ? null
+            : (value) => setState(() => productionInput = value),
+      ),
+      second: SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Produit fini'),
+        subtitle: const Text('Peut être choisi comme sortie de production.'),
+        value: productionOutput,
+        onChanged: isManufactured
+            ? null
+            : (value) => setState(() => productionOutput = value),
+      ),
+    ),
+    const SizedBox(height: 12),
+    _FormPair(
+      first: _dimensionInput(
+        controller: width,
+        label: 'Longueur *',
+        unit: widthUnit,
+        units: LengthUnit.values,
+        unitLabel: (value) => value.label,
+        onUnitChanged: (value) => widthUnit = value,
+      ),
+      second: _dimensionInput(
+        controller: length,
+        label: 'Largeur *',
+        unit: lengthUnit,
+        units: LengthUnit.values,
+        unitLabel: (value) => value.label,
+        onUnitChanged: (value) => lengthUnit = value,
+      ),
+    ),
+    if (hasStandardMeasurements) ...[
+      const SizedBox(height: 12),
+      _FormPair(
+        first: _dimensionInput(
+          controller: thickness,
+          label: 'Épaisseur *',
+          unit: thicknessUnit,
+          units: ThicknessUnit.values,
+          unitLabel: (value) => value.label,
+          onUnitChanged: (value) => thicknessUnit = value,
+        ),
+        second: _dimensionSummary(context),
+      ),
+    ],
+  ];
+
+  Widget _dimensionInput<T>({
+    required TextEditingController controller,
+    required String label,
+    required T unit,
+    required List<T> units,
+    required String Function(T) unitLabel,
+    required ValueChanged<T> onUnitChanged,
+  }) => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Expanded(
+        child: TextFormField(
+          controller: controller,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(labelText: label),
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          validator: positive,
+        ),
+      ),
+      const SizedBox(width: 8),
+      SizedBox(
+        width: 92,
+        child: LiquidSelectFormField<T>(
+          initialValue: unit,
+          decoration: const InputDecoration(labelText: 'Unité'),
+          items: [
+            for (final value in units)
+              DropdownMenuItem(value: value, child: Text(unitLabel(value))),
           ],
-          const SizedBox(height: 12),
-          TextFormField(
-            controller: initialStock,
-            keyboardType: TextInputType.number,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            decoration: InputDecoration(
-              labelText: isHose && hoseUnit == HoseUnit.meter
-                  ? 'Stock initial (mètres) *'
-                  : 'Stock initial (pièces) *',
-              helperText: isManufactured
-                  ? 'Quantité déjà disponible avant les nouvelles productions.'
-                  : null,
+          onChanged: (value) {
+            if (value != null) setState(() => onUnitChanged(value));
+          },
+        ),
+      ),
+    ],
+  );
+
+  Widget _dimensionSummary(BuildContext context) {
+    final outside = calculatedOutsideDiameter;
+    final inside = calculatedInsideDiameter;
+    final color = Theme.of(context).colorScheme;
+    final details = outside == null || inside == null
+        ? 'Saisissez les dimensions pour afficher les diamètres et le poids.'
+        : 'Conversions utilisées\n'
+              'Longueur : ${formatNumber(number(width.text))} ${widthUnit.label} = ${formatNumber(enteredLengthCentimetres)} cm\n'
+              'Largeur : ${formatNumber(number(length.text))} ${lengthUnit.label} = ${formatNumber(enteredWidthCentimetres)} cm\n'
+              'Épaisseur : ${formatNumber(number(thickness.text))} ${thicknessUnit.label} = ${formatNumber(enteredThicknessCentimetres)} cm\n\n'
+              'Diamètre extérieur : ${formatNumber(enteredWidthCentimetres)} ÷ π = Ø ${formatNumber(outside)} cm\n'
+              'Diamètre intérieur : ${formatNumber(outside)} − (2 × ${formatNumber(enteredThicknessCentimetres)}) = Ø ${formatNumber(inside)} cm\n\n'
+              'Nom du produit : $productName\n'
+              'Poids estimé : ${formatWeight(estimatedKilograms)} / pièce';
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(PhosphorIconsRegular.info, size: 17, color: color.primary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              details,
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: color.onSurfaceVariant),
             ),
-            validator: (value) {
-              final count = int.tryParse(value ?? '');
-              return count == null || count < 0
-                  ? 'Indiquez une quantité valide.'
-                  : null;
-            },
-          ),
-          const SizedBox(height: 12),
-          LiquidSelectFormField<String>(
-            initialValue: initialDepotId,
-            decoration: const InputDecoration(
-              labelText: 'Dépôt du stock initial *',
-              prefixIcon: Icon(_WorkspaceIcons.stock, size: 19),
-            ),
-            items: widget.depots
-                .map(
-                  (depot) => DropdownMenuItem(
-                    value: depot.id,
-                    child: Text(depot.name),
-                  ),
-                )
-                .toList(),
-            onChanged: (value) => setState(() => initialDepotId = value),
-            validator: (value) => value == null ? 'Choisissez un dépôt.' : null,
-          ),
-          const SizedBox(height: 16),
-          _FormSubmit(
-            onPressed: save,
-            label: 'Enregistrer le produit',
           ),
         ],
       ),
+    );
+  }
+
+  Widget _initialInventory() => _FormPair(
+    first: TextFormField(
+      controller: initialStock,
+      keyboardType: TextInputType.number,
+      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+      decoration: InputDecoration(
+        labelText: isHose && hoseUnit == HoseUnit.meter
+            ? 'Stock initial (mètres) *'
+            : 'Stock initial (pièces) *',
+        helperText: isManufactured
+            ? 'Quantité déjà disponible avant les nouvelles productions.'
+            : null,
+      ),
+      validator: (value) {
+        final count = int.tryParse(value ?? '');
+        return count == null || count < 0
+            ? 'Indiquez une quantité valide.'
+            : null;
+      },
+    ),
+    second: LiquidSelectFormField<String>(
+      initialValue: initialDepotId,
+      decoration: const InputDecoration(
+        labelText: 'Dépôt du stock initial *',
+        prefixIcon: Icon(_WorkspaceIcons.stock, size: 19),
+      ),
+      items: [
+        for (final depot in widget.depots)
+          DropdownMenuItem(value: depot.id, child: Text(depot.name)),
+      ],
+      onChanged: (value) => setState(() => initialDepotId = value),
+      validator: (value) => value == null ? 'Choisissez un dépôt.' : null,
     ),
   );
 
@@ -16522,47 +16546,49 @@ class _ProductFormState extends State<ProductForm> {
     final category = selectedCategory;
     final models = category?.models ?? const <ProductModel>[];
     return [
-      LiquidSelectFormField<String>(
-        key: ValueKey(categoryId),
-        initialValue: categoryId,
-        isExpanded: true,
-        decoration: const InputDecoration(
-          labelText: 'Catégorie *',
-          prefixIcon: Icon(_WorkspaceIcons.categories, size: 19),
+      _FormPair(
+        minWidth: 440,
+        first: LiquidSelectFormField<String>(
+          key: ValueKey(categoryId),
+          initialValue: categoryId,
+          isExpanded: true,
+          decoration: const InputDecoration(
+            labelText: 'Catégorie *',
+            prefixIcon: Icon(_WorkspaceIcons.categories, size: 19),
+          ),
+          items: [
+            for (final item in _categories)
+              DropdownMenuItem(value: item.id, child: Text(item.name)),
+          ],
+          onChanged: _categories.isEmpty
+              ? null
+              : (value) => setState(() {
+                  categoryId = value;
+                  modelId = null;
+                }),
+          validator: (value) => _categories.any((item) => item.id == value)
+              ? null
+              : 'Choisissez une catégorie.',
         ),
-        items: [
-          for (final item in _categories)
-            DropdownMenuItem(value: item.id, child: Text(item.name)),
-        ],
-        onChanged: _categories.isEmpty
-            ? null
-            : (value) => setState(() {
-                categoryId = value;
-                modelId = null;
-              }),
-        validator: (value) => _categories.any((item) => item.id == value)
-            ? null
-            : 'Choisissez une catégorie.',
-      ),
-      const SizedBox(height: 14),
-      LiquidSelectFormField<String>(
-        key: ValueKey((category?.id, modelId)),
-        initialValue: modelId,
-        isExpanded: true,
-        decoration: const InputDecoration(
-          labelText: 'Modèle *',
-          prefixIcon: Icon(PhosphorIconsRegular.stack, size: 19),
+        second: LiquidSelectFormField<String>(
+          key: ValueKey((category?.id, modelId)),
+          initialValue: modelId,
+          isExpanded: true,
+          decoration: const InputDecoration(
+            labelText: 'Modèle *',
+            prefixIcon: Icon(PhosphorIconsRegular.stack, size: 19),
+          ),
+          items: [
+            for (final model in models)
+              DropdownMenuItem(value: model.id, child: Text(model.name)),
+          ],
+          onChanged: models.isEmpty
+              ? null
+              : (value) => setState(() => modelId = value),
+          validator: (value) => models.any((model) => model.id == value)
+              ? null
+              : 'Choisissez un modèle.',
         ),
-        items: [
-          for (final model in models)
-            DropdownMenuItem(value: model.id, child: Text(model.name)),
-        ],
-        onChanged: models.isEmpty
-            ? null
-            : (value) => setState(() => modelId = value),
-        validator: (value) => models.any((model) => model.id == value)
-            ? null
-            : 'Choisissez un modèle.',
       ),
       if (_categories.isEmpty || (category != null && models.isEmpty)) ...[
         const SizedBox(height: 8),
