@@ -18,6 +18,7 @@ import 'package:image/image.dart' as image;
 import 'package:path/path.dart' show join;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
+import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import 'package:printing/printing.dart';
 import 'package:sqflite/sqflite.dart' as sqflite;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -36,6 +37,7 @@ import 'security_activity_page.dart';
 
 part 'catalog_and_filters.dart';
 part 'atelier_glass.dart';
+part 'atelier_dashboard.dart';
 part 'atelier_liquid.dart';
 part 'stock_partners.dart';
 part 'validation_editing.dart';
@@ -1116,6 +1118,8 @@ class Product {
     this.parentProductId,
     this.productionInput,
     this.productionOutput,
+    this.catalogType,
+    this.note,
   });
   final String id;
   final String name;
@@ -1157,6 +1161,8 @@ class Product {
   final String? parentProductId;
   final bool? productionInput;
   final bool? productionOutput;
+  final CatalogProductType? catalogType;
+  final String? note;
 
   double get lengthInChosenUnit => lengthMeters / lengthUnit.metres;
   bool get manufactured => kind == ProductKind.manufactured;
@@ -1171,12 +1177,15 @@ class Product {
   bool get isHose => kind == ProductKind.hose;
   bool get hoseManagedByMeter => isHose && hoseUnit == HoseUnit.meter;
   bool get isDiameterBased => kind == ProductKind.diameter;
-  bool get canBeUsedInMachine => productionInput ?? kind == ProductKind.standard;
+  bool get isOther => catalogType == CatalogProductType.other;
+  bool get canBeUsedInMachine =>
+      !isOther && (productionInput ?? kind == ProductKind.standard);
   bool get canBePurchased => !manufactured || canBeUsedInMachine;
   String get displayReference => reference.isEmpty ? name : reference;
+  String get typeLabel => catalogType?.label ?? kind.label;
 
   bool get hasCalculatedDiameters =>
-      kind == ProductKind.standard ||
+      (kind == ProductKind.standard && !isOther) ||
       (isDiameterBased && diameterCalculatedFromDimensions);
 
   /// The outside diameter is the displayed largeur divided by π. The inside
@@ -1211,13 +1220,13 @@ class Product {
 class ProductCreation {
   const ProductCreation({
     required this.product,
-    this.categoryId,
-    this.modelId,
+    required this.categoryId,
+    required this.modelId,
   });
 
   final Product product;
-  final String? categoryId;
-  final String? modelId;
+  final String categoryId;
+  final String modelId;
 }
 
 class Depot {
@@ -1240,6 +1249,36 @@ extension HoseUnitLabel on HoseUnit {
 
 enum ProductKind { standard, hose, manufactured, diameter }
 
+enum CatalogProductType {
+  sheet,
+  perforatedSheet,
+  trsTube,
+  pvcTube,
+  drillBit,
+  other;
+
+  String get label => switch (this) {
+    sheet => 'Tôles',
+    perforatedSheet => 'Tôles crépinées',
+    trsTube => 'Tube TRS',
+    pvcTube => 'Tube PVC',
+    drillBit => 'Foret',
+    other => 'Autre',
+  };
+
+  ProductKind get kind => switch (this) {
+    sheet || perforatedSheet || other => ProductKind.standard,
+    trsTube || pvcTube => ProductKind.manufactured,
+    drillBit => ProductKind.diameter,
+  };
+
+  MaterialType? get fixedMaterial => switch (this) {
+    trsTube => MaterialType.trs,
+    pvcTube => MaterialType.pvc,
+    _ => null,
+  };
+}
+
 extension ProductKindLabel on ProductKind {
   String get label => switch (this) {
     ProductKind.standard => 'Produit standard',
@@ -1248,15 +1287,6 @@ extension ProductKindLabel on ProductKind {
     ProductKind.diameter => 'Foret / produit par diamètre',
   };
 
-  String get description => switch (this) {
-    ProductKind.standard =>
-      'Produit avec les mesures habituelles, achetable et vendable.',
-    ProductKind.hose =>
-      'Géré par pièce ou par mètre. Il ne passe pas par une machine.',
-    ProductKind.manufactured =>
-      'Produit fabriqué dans l’entreprise à partir d’une machine.',
-    ProductKind.diameter => 'Produit identifié par son diamètre, comme un foret. Il ne passe pas par une machine.',
-  };
 }
 
 enum InventoryUnit { piece, meter, centimeter, kilogram }
@@ -1696,9 +1726,11 @@ abstract final class PdfReports {
     final details = [
       ['Nom', product.name],
       if (product.reference.isNotEmpty) ['Référence', product.reference],
-      ['Type', product.kind.label],
+      ['Type', product.typeLabel],
       ['Catégorie', categoryNames.isEmpty ? 'Aucune' : categoryNames],
-      if (product.isDiameterOnly)
+      if (product.isOther)
+        ['Note', product.note ?? '']
+      else if (product.isDiameterOnly)
         ['Diamètre', 'Ø ${formatNumber(product.diameter ?? 0)} mm']
       else if (product.hasEnteredProductionDiameter) ...[
         ['Matière', product.material.label],
@@ -1745,7 +1777,7 @@ abstract final class PdfReports {
         ['Poids estimé par pièce', formatWeight(product.kilogramsPerPiece)],
       ],
       ['Stock total', productQuantityLabel(product, total)],
-      if (!product.isDiameterBased)
+      if (!product.isDiameterBased && !product.isOther)
         [
           'Longueur totale en stock',
           '${formatNumber(total * product.lengthMeters)} m',
@@ -2121,7 +2153,7 @@ class AppDatabase {
   static const _generalDepotId = 'general-depot';
   static const _backupFormat = 'forage-zouhour-backup';
   static const _encryptedBackupFormat = 'forage-zouhour-encrypted-backup';
-  static const _backupVersion = 7;
+  static const _backupVersion = 8;
   static const _maximumFailedLogins = 5;
   static const _lockoutDuration = Duration(minutes: 15);
   static const _backupTables = [
@@ -2158,7 +2190,7 @@ class AppDatabase {
   Future<Database> _open() async {
     final database = await openDatabase(
       _databasePath ?? join(await getDatabasesPath(), _databaseName),
-      version: 38,
+      version: 39,
       onCreate: (database, version) async {
         await database.execute(
           "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL, full_name TEXT NOT NULL, admin INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'operator', roles TEXT NOT NULL DEFAULT '[\"operator\"]', allowed_pages TEXT NOT NULL DEFAULT '[]', writable_pages TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', leave_until INTEGER, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, is_private_owner INTEGER NOT NULL DEFAULT 0)",
@@ -2190,6 +2222,7 @@ class AppDatabase {
         );
         await _createStockPartnersTables(database);
         await _addProductionRoles(database);
+        await _addCatalogProductMetadata(database);
         await _createPaymentTables(database);
         await _createStockTransfersTable(database);
         await _createSaleReturnsTable(database);
@@ -2520,6 +2553,7 @@ class AppDatabase {
         }
         if (oldVersion < 37) await _createCatalogFamiliesTable(database);
         if (oldVersion < 38) await _addProductionRoles(database);
+        if (oldVersion < 39) await _addCatalogProductMetadata(database);
       },
     );
     await database.insert('depots', const {
@@ -2536,6 +2570,11 @@ class AppDatabase {
   Future<void> _addProductionRoles(Database database) async {
     await database.execute('ALTER TABLE products ADD COLUMN production_input INTEGER');
     await database.execute('ALTER TABLE products ADD COLUMN production_output INTEGER');
+  }
+
+  Future<void> _addCatalogProductMetadata(Database database) async {
+    await database.execute('ALTER TABLE products ADD COLUMN catalog_type TEXT');
+    await database.execute('ALTER TABLE products ADD COLUMN note TEXT');
   }
 
   Future<void> _configureSyncTriggers(Database database) async {
@@ -3037,7 +3076,7 @@ class AppDatabase {
     final result = <String, Object?>{};
     for (final entry in row.entries) {
       if (table == 'products' &&
-          (entry.key == 'production_input' || entry.key == 'production_output') &&
+          const {'production_input', 'production_output', 'catalog_type', 'note'}.contains(entry.key) &&
           entry.value == null) {
         continue;
       }
@@ -3335,14 +3374,12 @@ class AppDatabase {
   Future<void> insertProduct(Product product) async =>
       (await _database).insert('products', _productToRow(product));
 
-  Future<ProductCategory?> insertCatalogProduct(
+  Future<ProductCategory> insertCatalogProduct(
     Product product,
-    String? categoryId,
-    String? modelId,
+    String categoryId,
+    String modelId,
   ) async {
     return (await _database).transaction((transaction) async {
-      await transaction.insert('products', _productToRow(product));
-      if (categoryId == null) return null;
       final rows = await transaction.query(
         'categories',
         where: 'id = ?',
@@ -3350,9 +3387,10 @@ class AppDatabase {
       );
       if (rows.isEmpty) throw StateError('Catégorie introuvable.');
       final category = _categoryFromRow(rows.single);
-      if (modelId != null && !category.models.any((model) => model.id == modelId)) {
+      if (!category.models.any((model) => model.id == modelId)) {
         throw StateError('Modèle introuvable.');
       }
+      await transaction.insert('products', _productToRow(product));
       final updated = category.withProductInModel(product.id, modelId);
       await transaction.update(
         'categories',
@@ -3893,6 +3931,8 @@ class AppDatabase {
     'parent_product_id': product.parentProductId,
     'production_input': product.productionInput == null ? null : (product.productionInput! ? 1 : 0),
     'production_output': product.productionOutput == null ? null : (product.productionOutput! ? 1 : 0),
+    'catalog_type': product.catalogType?.name,
+    'note': product.note,
   };
   Product _productFromRow(Map<String, Object?> row) => Product(
     id: row['id'] as String,
@@ -3924,6 +3964,9 @@ class AppDatabase {
     parentProductId: row['parent_product_id'] as String?,
     productionInput: row['production_input'] == null ? null : row['production_input'] == 1,
     productionOutput: row['production_output'] == null ? null : row['production_output'] == 1,
+    catalogType: CatalogProductType.values
+        .where((type) => type.name == row['catalog_type']).firstOrNull,
+    note: row['note'] as String?,
   );
 
   Map<String, Object?> _depotToRow(Depot depot) => {
@@ -4344,6 +4387,8 @@ class _ForageAppState extends State<ForageApp> {
   var loading = true;
   String? startupError;
   AppUpdate? update;
+  double? updateProgress;
+  String? updateError;
   var appearance = ForageAppearance.light;
 
   @override
@@ -4387,9 +4432,38 @@ class _ForageAppState extends State<ForageApp> {
   }
 
   Future<void> _startUpdate(AppUpdate available) async {
-    if (!Platform.isWindows) {
-      await SecureAppPreferences.dismissUpdateVersion(available.version);
+    if (available is WindowsUpdate) {
+      if (updateProgress != null) return;
+      setState(() {
+        updateProgress = 0;
+        updateError = null;
+      });
+      try {
+        await available.startInstaller(onProgress: (progress) {
+          if (mounted) setState(() => updateProgress = progress);
+        });
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            updateProgress = null;
+            updateError = 'La mise à jour a échoué. Réessayez.';
+          });
+        }
+        return;
+      }
+      try {
+        await database.close().timeout(const Duration(seconds: 5));
+      } finally {
+        // The installer waits for this process to release the installed files.
+        exit(0);
+      }
     }
+    final opened = await launchUrl(
+      Uri.parse(available.downloadUrl),
+      mode: LaunchMode.externalApplication,
+    );
+    if (!opened) return;
+    await SecureAppPreferences.dismissUpdateVersion(available.version);
     if (mounted) setState(() => update = null);
   }
 
@@ -4509,8 +4583,10 @@ class _ForageAppState extends State<ForageApp> {
   Widget build(BuildContext context) => MaterialApp(
     debugShowCheckedModeBanner: false,
     title: 'FORAGE ZOUHOUR',
-    theme: atelierTheme(),
-    darkTheme: atelierDarkTheme(),
+    theme: atelierTheme().copyWith(scaffoldBackgroundColor: Colors.transparent),
+    darkTheme: atelierDarkTheme().copyWith(
+      scaffoldBackgroundColor: Colors.transparent,
+    ),
     themeMode: appearance == ForageAppearance.dark
         ? ThemeMode.dark
         : ThemeMode.light,
@@ -4535,17 +4611,22 @@ class _ForageAppState extends State<ForageApp> {
         ),
         child: AtelierLiquidStage(
           dark: appearance == ForageAppearance.dark,
+          fixedWallpaper: true,
           child: _AppearanceCanvas(
             dark: appearance == ForageAppearance.dark,
             child: Stack(
               children: [
                 child ?? const SizedBox.shrink(),
+                if (updateProgress != null)
+                  const ModalBarrier(color: Colors.black26, dismissible: false),
                 if (update != null)
                   SafeArea(
                     child: Align(
                       alignment: Alignment.topCenter,
                       child: _UpdateBanner(
                         update: update!,
+                        progress: updateProgress,
+                        error: updateError,
                         onDismiss: () => setState(() => update = null),
                         onStartUpdate: _startUpdate,
                       ),
@@ -4655,10 +4736,14 @@ class _StartupFailure extends StatelessWidget {
 class _UpdateBanner extends StatelessWidget {
   const _UpdateBanner({
     required this.update,
+    required this.progress,
+    required this.error,
     required this.onDismiss,
     required this.onStartUpdate,
   });
   final AppUpdate update;
+  final double? progress;
+  final String? error;
   final VoidCallback onDismiss;
   final Future<void> Function(AppUpdate update) onStartUpdate;
 
@@ -4676,13 +4761,7 @@ class _UpdateBanner extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final action = FilledButton(
-            onPressed: () async {
-              final opened = await launchUrl(
-                Uri.parse(update.downloadUrl),
-                mode: LaunchMode.externalApplication,
-              );
-              if (opened) await onStartUpdate(update);
-            },
+            onPressed: progress == null ? () => onStartUpdate(update) : null,
             child: const Text('Mise à jour'),
           );
           final heading = Row(
@@ -4694,26 +4773,34 @@ class _UpdateBanner extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Mise à jour ${update.version} disponible',
+                  progress == null
+                      ? error ?? 'Mise à jour ${update.version} disponible'
+                      : progress! < 1
+                      ? 'Téléchargement… ${(progress! * 100).floor()} %'
+                      : 'Installation et redémarrage…',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              IconButton(
-                tooltip: 'Fermer',
-                onPressed: onDismiss,
-                icon: const Icon(Icons.close_rounded),
-              ),
+              if (progress == null)
+                IconButton(
+                  tooltip: 'Fermer',
+                  onPressed: onDismiss,
+                  icon: const Icon(Icons.close_rounded),
+                ),
             ],
           );
-          if (constraints.maxWidth < 520) {
+          if (progress != null || constraints.maxWidth < 520) {
             return Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 heading,
                 const SizedBox(height: 8),
-                Align(alignment: Alignment.centerRight, child: action),
+                if (progress case final double value)
+                  LinearProgressIndicator(value: value < 1 ? value : null)
+                else
+                  Align(alignment: Alignment.centerRight, child: action),
               ],
             );
           }
@@ -5056,7 +5143,7 @@ class _LoginPageState extends State<LoginPage> {
               autofillHints: const [AutofillHints.username],
               decoration: const InputDecoration(
                 labelText: 'Adresse e-mail',
-                prefixIcon: Icon(Icons.email_outlined),
+                prefixIcon: Icon(PhosphorIconsRegular.envelopeSimple),
               ),
             ),
             SizedBox(height: spaciousDaylight ? 16 : 12),
@@ -5076,7 +5163,7 @@ class _LoginPageState extends State<LoginPage> {
                 segments: const [
                   ButtonSegment(
                     value: false,
-                    icon: Icon(Icons.lock_outline_rounded),
+                    icon: Icon(PhosphorIconsRegular.lockSimple),
                     label: Text('Mot de passe'),
                   ),
                   ButtonSegment(
@@ -5111,7 +5198,7 @@ class _LoginPageState extends State<LoginPage> {
                 onSubmitted: authenticating ? null : (_) => login(),
                 decoration: const InputDecoration(
                   labelText: 'Mot de passe',
-                  prefixIcon: Icon(Icons.lock_outline_rounded),
+                  prefixIcon: Icon(PhosphorIconsRegular.lockSimple),
                 ),
               ),
             if (error != null)
@@ -5832,34 +5919,45 @@ class _ForageHomeState extends State<ForageHome> {
     if (!widget.user.canWritePage(AppPage.products)) {
       return forbidden('Seul l’administrateur peut ajouter un produit.');
     }
-    final kind = await Navigator.push<ProductKind>(
+    final type = await Navigator.push<CatalogProductType>(
       context,
       MaterialPageRoute(builder: (_) => const ProductKindPage()),
     );
-    if (kind == null || !mounted) return;
+    if (type == null || !mounted) return;
     final item = await Navigator.push<ProductCreation>(
       context,
       MaterialPageRoute(
         builder: (_) => ProductForm(
-          kind: kind,
+          kind: type.kind,
+          catalogType: type,
           depots: depots,
           categories: categories,
           catalogFamilies: catalogFamilies,
+          onManageCatalog: () async {
+            await _openCategories(context);
+            return categories;
+          },
         ),
       ),
     );
     if (!mounted || item == null) return;
-    final updatedCategory = await widget.database.insertCatalogProduct(
-      item.product,
-      item.categoryId,
-      item.modelId,
-    );
+    final ProductCategory updatedCategory;
+    try {
+      updatedCategory = await widget.database.insertCatalogProduct(
+        item.product,
+        item.categoryId,
+        item.modelId,
+      );
+    } on StateError catch (error) {
+      if (mounted) message(context, error.message);
+      return;
+    }
     if (!mounted) return;
     setState(() {
       final index = categories.indexWhere(
         (value) => value.id == item.categoryId,
       );
-      if (index >= 0 && updatedCategory != null) {
+      if (index >= 0) {
         categories[index] = updatedCategory;
       }
       products.add(item.product);
@@ -7627,13 +7725,15 @@ class Aura extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => Stack(
-    fit: StackFit.expand,
-    children: [
-      const RepaintBoundary(child: _LiquidWallpaper()),
-      child,
-    ],
-  );
+  Widget build(BuildContext context) {
+    if (_LiquidSceneData.maybeOf(context)?.hasFixedWallpaper == true) {
+      return SizedBox.expand(child: child);
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [const RepaintBoundary(child: _LiquidWallpaper()), child],
+    );
+  }
 }
 
 class _PageAccessDenied extends StatelessWidget {
@@ -7647,7 +7747,7 @@ class _PageAccessDenied extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            Icons.lock_outline_rounded,
+            PhosphorIconsRegular.lockSimple,
             size: 42,
             color: Theme.of(context).colorScheme.primary,
           ),
@@ -8025,10 +8125,10 @@ class _ExcelExportDialogState extends State<ExcelExportDialog> {
                         .nonNulls
                         .toSet()
                         .join(', '),
-                    item.kind.label,
-                    item.material.label,
-                    item.lengthMeters,
-                    item.thickness,
+                    item.typeLabel,
+                    item.isOther ? null : item.material.label,
+                    item.isOther ? null : item.lengthMeters,
+                    item.isOther ? null : item.thickness,
                   ],
                 )
                 .toList(),
@@ -8326,7 +8426,7 @@ class _ExcelExportDialogState extends State<ExcelExportDialog> {
       ),
       FilledButton.icon(
         onPressed: saving || selected.isEmpty ? null : export,
-        icon: const Icon(Icons.table_view_rounded),
+        icon: const Icon(_WorkspaceIcons.excel),
         label: Text(saving ? 'Création…' : 'Créer le fichier Excel'),
       ),
     ],
@@ -8493,7 +8593,7 @@ class AppHeader extends StatelessWidget {
             _DashboardHeaderButton(
               label: 'Analyses',
               onTap: onOpenAnalytics,
-              child: const Icon(Icons.bar_chart_rounded, size: 21),
+              child: const Icon(_WorkspaceIcons.analytics, size: 21),
             ),
             const SizedBox(width: 7),
           ],
@@ -8501,7 +8601,7 @@ class AppHeader extends StatelessWidget {
             _DashboardHeaderButton(
               label: 'Notifications et contrôles',
               onTap: openActivity,
-              child: const Icon(Icons.notifications_none_rounded, size: 21),
+              child: const Icon(_WorkspaceIcons.activity, size: 21),
             ),
             const SizedBox(width: 7),
           ],
@@ -8529,8 +8629,8 @@ class AppHeader extends StatelessWidget {
                 onTap: appearance.toggle,
                 child: Icon(
                   appearance.isDark
-                      ? Icons.light_mode_rounded
-                      : Icons.dark_mode_rounded,
+                      ? _WorkspaceIcons.light
+                      : _WorkspaceIcons.dark,
                   size: 20,
                 ),
               );
@@ -8678,8 +8778,8 @@ class ProfileSheet extends StatelessWidget {
                     tileColor: tileSurface,
                     leading: Icon(
                       appearance.isDark
-                          ? Icons.dark_mode_rounded
-                          : Icons.light_mode_rounded,
+                          ? _WorkspaceIcons.dark
+                          : _WorkspaceIcons.light,
                       color: accent,
                     ),
                     title: const Text(
@@ -8708,7 +8808,7 @@ class ProfileSheet extends StatelessWidget {
                   ),
                   tileColor: tileSurface,
                   leading: Icon(
-                    Icons.groups_rounded,
+                    _WorkspaceIcons.team,
                     color: accent,
                   ),
                   title: const Text(
@@ -8746,7 +8846,7 @@ class ProfileSheet extends StatelessWidget {
                 ListTile(
                   onTap: export,
                   leading: Icon(
-                    Icons.table_view_rounded,
+                    _WorkspaceIcons.excel,
                     color: accent,
                   ),
                   title: const Text('Exporter vers Excel'),
@@ -8766,7 +8866,7 @@ class ProfileSheet extends StatelessWidget {
                   borderRadius: BorderRadius.circular(18),
                 ),
                 leading: const Icon(
-                  Icons.logout_rounded,
+                  PhosphorIconsRegular.signOut,
                   color: AppPalette.coral,
                 ),
                 title: const Text(
@@ -8919,7 +9019,7 @@ class _BackupPageState extends State<BackupPage> {
                       ),
                       child: Icon(
                         hasRecentBackup
-                            ? Icons.verified_user_rounded
+                            ? _WorkspaceIcons.validation
                             : Icons.warning_amber_rounded,
                         color: hasRecentBackup
                             ? const Color(0xFF15803D)
@@ -8955,7 +9055,7 @@ class _BackupPageState extends State<BackupPage> {
                 padding: const EdgeInsets.all(14),
                 child: Row(
                   children: [
-                    Icon(Icons.lock_outline_rounded, color: Theme.of(context).colorScheme.primary),
+                    Icon(PhosphorIconsRegular.lockSimple, color: Theme.of(context).colorScheme.primary),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
@@ -9037,536 +9137,6 @@ class _BackupPageState extends State<BackupPage> {
   );
 }
 
-class DashboardPage extends StatelessWidget {
-  const DashboardPage({
-    super.key,
-    required this.user,
-    required this.productCount,
-    required this.machineCount,
-    required this.pendingReviews,
-    required this.onProducts,
-    required this.onStock,
-    required this.onMachines,
-    required this.onTeam,
-    required this.onValidation,
-    required this.onCategories,
-    required this.onReviews,
-    this.forceDesktopLayout = false,
-  });
-
-  final AppUser user;
-  final int productCount;
-  final int machineCount;
-  final int pendingReviews;
-  final VoidCallback onProducts;
-  final VoidCallback onStock;
-  final VoidCallback onMachines;
-  final VoidCallback onTeam;
-  final VoidCallback onValidation;
-  final VoidCallback onCategories;
-  final VoidCallback onReviews;
-  final bool forceDesktopLayout;
-
-  @override
-  Widget build(BuildContext context) {
-    // Keep one responsive dashboard tree in both appearances. The old
-    // dark-only tree could collapse on phone after changing appearance,
-    // leaving the wallpaper and navigation visible without any Home content.
-    final desktop =
-        forceDesktopLayout ||
-        (_usesWorkspaceRail(context) &&
-            MediaQuery.sizeOf(context).width >= 1380);
-    return Page(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (desktop)
-            _DesktopDashboardWelcome(
-              firstName: user.fullName.trim().split(RegExp(r'\s+')).first,
-            ),
-          if (desktop) const SizedBox(height: 18),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final hero = _AtelierOverview(
-                firstName: user.fullName.trim().split(RegExp(r'\s+')).first,
-                machineCount: machineCount,
-                desktop: desktop,
-              );
-              final products = _DashboardMetric(
-                icon: Icons.view_in_ar_outlined,
-                label: 'Produits',
-                value: productCount,
-                accent: AppPalette.secondary,
-              );
-              final reviews = _DashboardMetric(
-                icon: Icons.schedule_rounded,
-                label: 'Contrôles en attente',
-                value: pendingReviews,
-                accent: pendingReviews > 0
-                    ? AppPalette.amber
-                    : AppPalette.primary,
-              );
-              if (constraints.maxWidth >= (desktop ? 780 : 690)) {
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(flex: 3, child: hero),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      flex: 2,
-                      child: Column(
-                        children: [
-                          products,
-                          const SizedBox(height: 12),
-                          reviews,
-                        ],
-                      ),
-                    ),
-                  ],
-                );
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  hero,
-                  const SizedBox(height: 12),
-                  IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Expanded(child: products),
-                        const SizedBox(width: 10),
-                        Expanded(child: reviews),
-                      ],
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
-          const SizedBox(height: 19),
-          Text(
-            'Accès rapide',
-            style: Theme.of(context).textTheme.titleMedium
-                ?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -.4),
-          ),
-          const SizedBox(height: 12),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final columns = constraints.maxWidth >= (desktop ? 940 : 670)
-                  ? 6
-                  : constraints.maxWidth >= 670
-                  ? 3
-                  : constraints.maxWidth >= 290
-                  ? 2
-                  : 1;
-              const gap = 10.0;
-              final width =
-                  (constraints.maxWidth - gap * (columns - 1)) / columns;
-              final shortcuts = [
-                _DashboardAction(
-                  icon: Icons.inventory_2_outlined,
-                  color: const Color(0xFF1A95E8),
-                  label: 'Produits',
-                  onTap: onProducts,
-                ),
-                _DashboardAction(
-                  icon: Icons.warehouse_outlined,
-                  color: const Color(0xFF2FB9E8),
-                  label: 'Stock',
-                  onTap: onStock,
-                ),
-                _DashboardAction(
-                  icon: Icons.precision_manufacturing_outlined,
-                  color: const Color(0xFF4A7EEA),
-                  label: 'Machines',
-                  onTap: onMachines,
-                ),
-                _DashboardAction(
-                  icon: Icons.folder_outlined,
-                  color: const Color(0xFF258DD8),
-                  label: 'Catégories',
-                  onTap: onCategories,
-                ),
-                _DashboardAction(
-                  icon: user.canValidate
-                      ? Icons.verified_user_outlined
-                      : Icons.fact_check_outlined,
-                  color: const Color(0xFF38A8E6),
-                  label: user.canValidate ? 'Validations' : 'Contrôles',
-                  onTap: user.canValidate ? onValidation : onReviews,
-                ),
-                if (user.isAdmin)
-                  _DashboardAction(
-                    icon: Icons.groups_outlined,
-                    color: const Color(0xFF668AEF),
-                    label: 'Équipe',
-                    onTap: onTeam,
-                  ),
-              ];
-              return Wrap(
-                spacing: gap,
-                runSpacing: gap,
-                children: [
-                  for (final shortcut in shortcuts)
-                    SizedBox(
-                      width: width,
-                      child: _DashboardAction(
-                        icon: shortcut.icon,
-                        color: shortcut.color,
-                        label: shortcut.label,
-                        onTap: shortcut.onTap,
-                        desktop: desktop,
-                      ),
-                    ),
-                ],
-              );
-            },
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Purpose-built midnight presentation.  This is not a colour-filtered copy
-/// of the light dashboard: the panels, typography and reflections are drawn
-/// for the dark material itself.
-// ignore: unused_element
-class _DarkDashboardPage extends StatelessWidget {
-  const _DarkDashboardPage({
-    required this.user,
-    required this.productCount,
-    required this.machineCount,
-    required this.pendingReviews,
-    required this.onProducts,
-    required this.onStock,
-    required this.onMachines,
-    required this.onTeam,
-    required this.onValidation,
-    required this.onCategories,
-    required this.onReviews,
-    required this.forceDesktopLayout,
-  });
-
-  final AppUser user;
-  final int productCount;
-  final int machineCount;
-  final int pendingReviews;
-  final VoidCallback onProducts;
-  final VoidCallback onStock;
-  final VoidCallback onMachines;
-  final VoidCallback onTeam;
-  final VoidCallback onValidation;
-  final VoidCallback onCategories;
-  final VoidCallback onReviews;
-  final bool forceDesktopLayout;
-
-  @override
-  Widget build(BuildContext context) {
-    final desktop = forceDesktopLayout ||
-        (_usesWorkspaceRail(context) && MediaQuery.sizeOf(context).width >= 1100);
-    final name = user.fullName.trim().split(RegExp(r'\s+')).first;
-    final actions = <({IconData icon, String label, Color accent, VoidCallback tap})>[
-      (icon: Icons.inventory_2_outlined, label: 'Produits', accent: const Color(0xFFE65CFF), tap: onProducts),
-      (icon: Icons.warehouse_outlined, label: 'Stock', accent: const Color(0xFFCBADFF), tap: onStock),
-      (icon: Icons.precision_manufacturing_outlined, label: 'Machines', accent: const Color(0xFFF2A4FF), tap: onMachines),
-      (icon: Icons.category_outlined, label: 'Catégories', accent: const Color(0xFFFFC18F), tap: onCategories),
-      (icon: user.canValidate ? Icons.verified_user_outlined : Icons.fact_check_outlined, label: user.canValidate ? 'Validations' : 'Contrôles', accent: const Color(0xFFF3D3FF), tap: user.canValidate ? onValidation : onReviews),
-      if (user.isAdmin) (icon: Icons.groups_outlined, label: 'Équipe', accent: const Color(0xFFFF80EC), tap: onTeam),
-    ];
-    return Page(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final wide = desktop && constraints.maxWidth >= 820;
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (desktop) _DarkDashboardIntro(firstName: name),
-              if (desktop) const SizedBox(height: 15),
-              if (wide)
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(flex: 13, child: _DarkOverviewCard(firstName: name, machines: machineCount)),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      flex: 9,
-                      child: Column(
-                        children: [
-                          _DarkMetric(icon: Icons.view_in_ar_outlined, value: productCount, label: 'Produits', accent: const Color(0xFFE95CFF)),
-                          const SizedBox(height: 12),
-                          _DarkMetric(icon: Icons.schedule_rounded, value: pendingReviews, label: 'Contrôles en attente', accent: const Color(0xFFFF9D68)),
-                        ],
-                      ),
-                    ),
-                  ],
-                )
-              else ...[
-                _DarkOverviewCard(firstName: name, machines: machineCount),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(child: _DarkMetric(icon: Icons.view_in_ar_outlined, value: productCount, label: 'Produits', accent: const Color(0xFFE95CFF))),
-                    const SizedBox(width: 10),
-                    Expanded(child: _DarkMetric(icon: Icons.schedule_rounded, value: pendingReviews, label: 'Contrôles en attente', accent: const Color(0xFFFF9D68))),
-                  ],
-                ),
-              ],
-              const SizedBox(height: 21),
-              const Text('Accès rapide', style: TextStyle(color: Color(0xFFFFF5FF), fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -.5)),
-              const SizedBox(height: 11),
-              LayoutBuilder(
-                builder: (context, quick) {
-                  final columns = wide ? min(6, actions.length) : 2;
-                  const gap = 10.0;
-                  final width = (quick.maxWidth - (columns - 1) * gap) / columns;
-                  return Wrap(
-                    spacing: gap,
-                    runSpacing: gap,
-                    children: [
-                      for (final action in actions)
-                        SizedBox(
-                          width: width,
-                          child: _DarkQuickAction(
-                            icon: action.icon,
-                            label: action.label,
-                            accent: action.accent,
-                            onTap: action.tap,
-                            desktop: wide,
-                          ),
-                        ),
-                    ],
-                  );
-                },
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _DarkGlassPanel extends StatelessWidget {
-  const _DarkGlassPanel({
-    super.key,
-    required this.child,
-    this.radius = 26,
-    this.accent = const Color(0xFFE9B1FF),
-    this.padding,
-    this.onTap,
-  });
-
-  final Widget child;
-  final double radius;
-  final Color accent;
-  final EdgeInsetsGeometry? padding;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final panel = Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: const Color(0xFFF4C8FF).withValues(alpha: .58), width: 1.1),
-        boxShadow: [
-          BoxShadow(color: accent.withValues(alpha: .23), blurRadius: 24, spreadRadius: -5, offset: const Offset(0, 10)),
-          const BoxShadow(color: Color(0xA8000010), blurRadius: 19, offset: Offset(0, 12)),
-        ],
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Color.lerp(const Color(0xFF6A2788), accent, .15)!.withValues(alpha: .78),
-            const Color(0xD01C062A),
-            const Color(0xE4380B51),
-          ],
-          stops: const [0, .44, 1],
-        ),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius - 1),
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: const Alignment(-.9, -1),
-                      end: const Alignment(.55, .2),
-                      colors: [Colors.white.withValues(alpha: .27), Colors.white.withValues(alpha: .035), Colors.transparent],
-                      stops: const [0, .18, .58],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            // The content must be a normal Stack child.  When it is wrapped
-            // in Positioned.fill it no longer participates in layout; a
-            // panel made only of positioned children receives a zero size on
-            // Windows. That was why Accueil looked completely empty.
-            child,
-          ],
-        ),
-      ),
-    );
-    if (onTap == null) return panel;
-    return Material(color: Colors.transparent, child: InkWell(borderRadius: BorderRadius.circular(radius), onTap: onTap, splashFactory: NoSplash.splashFactory, child: panel));
-  }
-}
-
-class _DarkDashboardIntro extends StatelessWidget {
-  const _DarkDashboardIntro({required this.firstName});
-  final String firstName;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(8, 3, 8, 2),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text('VUE D’ENSEMBLE', style: TextStyle(color: Color(0xFFE78BFF), fontSize: 11, fontWeight: FontWeight.w900, letterSpacing: 2.2)),
-        const SizedBox(height: 6),
-        Text(firstName.isEmpty ? 'Bonjour' : 'Bonjour, $firstName 👋', style: const TextStyle(color: Color(0xFFFFF7FF), fontSize: 31, height: 1, fontWeight: FontWeight.w800, letterSpacing: -1.1)),
-        const SizedBox(height: 7),
-        const Text('Voici un aperçu de votre atelier aujourd’hui.', style: TextStyle(color: Color(0xFFD8B6E5), fontSize: 14, fontWeight: FontWeight.w600)),
-      ],
-    ),
-  );
-}
-
-class _DarkOverviewCard extends StatelessWidget {
-  const _DarkOverviewCard({required this.firstName, required this.machines});
-  final String firstName;
-  final int machines;
-
-  @override
-  Widget build(BuildContext context) => _DarkGlassPanel(
-    key: const ValueKey('dark-dashboard-overview'),
-    radius: 31,
-    accent: const Color(0xFFD94CFF),
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 211),
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Positioned(right: -28, bottom: -53, child: _DarkOrbitalGear()),
-          Positioned(left: 20, top: 16, child: _DarkGlassLabel()),
-          Positioned(
-            left: 21,
-            bottom: 20,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (MediaQuery.sizeOf(context).width < 620) ...[
-                  Text(firstName.isEmpty ? 'Bonjour' : 'Bonjour, $firstName', style: const TextStyle(color: Colors.white, fontSize: 25, fontWeight: FontWeight.w800, letterSpacing: -.8)),
-                  const SizedBox(height: 15),
-                ],
-                ShaderMask(
-                  shaderCallback: (rect) => const LinearGradient(colors: [Color(0xFFF5C9FF), Color(0xFFC253FF), Color(0xFFEF6CFF)]).createShader(rect),
-                  child: Text('$machines', style: const TextStyle(color: Colors.white, fontSize: 57, height: .9, fontWeight: FontWeight.w800, letterSpacing: -3)),
-                ),
-                const SizedBox(height: 7),
-                const Text('Machines de l’atelier', style: TextStyle(color: Color(0xFFF1DDF7), fontSize: 13, fontWeight: FontWeight.w600)),
-              ],
-            ),
-          ),
-        ],
-      ),
-    ),
-  );
-}
-
-class _DarkGlassLabel extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(14),
-      border: Border.all(color: Colors.white.withValues(alpha: .32)),
-      gradient: LinearGradient(colors: [const Color(0xD9C65DFF), const Color(0x803D1459)]),
-    ),
-    child: const Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.grid_view_rounded, color: Colors.white, size: 13), SizedBox(width: 6), Text('VUE D’ENSEMBLE', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 1.05))]),
-  );
-}
-
-class _DarkOrbitalGear extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) => SizedBox(
-    width: 186,
-    height: 186,
-    child: Stack(alignment: Alignment.center, children: [
-      Transform.rotate(angle: -.48, child: Container(width: 176, height: 112, decoration: BoxDecoration(borderRadius: BorderRadius.circular(70), border: Border.all(color: const Color(0xFFD99CFF).withValues(alpha: .54), width: 1.2), gradient: RadialGradient(colors: [const Color(0x559D2FE4), Colors.transparent])))),
-      Transform.rotate(angle: .42, child: Container(width: 102, height: 102, decoration: BoxDecoration(borderRadius: BorderRadius.circular(34), border: Border.all(color: const Color(0xFFF6D8FF).withValues(alpha: .7), width: 1.2), boxShadow: [BoxShadow(color: const Color(0xFFDF54FF).withValues(alpha: .36), blurRadius: 24)], gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFFB34BE1), Color(0xFF4D126F), Color(0xFF9C3FD3)])), child: Transform.rotate(angle: -.42, child: const Icon(Icons.settings_outlined, color: Colors.white, size: 42)))),
-    ]),
-  );
-}
-
-class _DarkMetric extends StatelessWidget {
-  const _DarkMetric({required this.icon, required this.value, required this.label, required this.accent});
-  final IconData icon;
-  final int value;
-  final String label;
-  final Color accent;
-
-  @override
-  Widget build(BuildContext context) => _DarkGlassPanel(
-    radius: 25,
-    accent: accent,
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-    child: SizedBox(
-      height: 64,
-      child: Row(children: [
-        _DarkIcon(icon: icon, color: accent),
-        const SizedBox(width: 10),
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
-          Text('$value', style: const TextStyle(color: Colors.white, fontSize: 26, height: .96, fontWeight: FontWeight.w800, fontFeatures: [FontFeature.tabularFigures()])),
-          const SizedBox(height: 4),
-          Text(label, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xFFF0DDF5), fontSize: 11, height: 1.05, fontWeight: FontWeight.w600)),
-        ])),
-      ]),
-    ),
-  );
-}
-
-class _DarkQuickAction extends StatelessWidget {
-  const _DarkQuickAction({required this.icon, required this.label, required this.accent, required this.onTap, required this.desktop});
-  final IconData icon;
-  final String label;
-  final Color accent;
-  final VoidCallback onTap;
-  final bool desktop;
-
-  @override
-  Widget build(BuildContext context) => _DarkGlassPanel(
-    radius: desktop ? 25 : 23,
-    accent: accent,
-    onTap: onTap,
-    padding: EdgeInsets.symmetric(horizontal: desktop ? 11 : 12, vertical: desktop ? 16 : 9),
-    child: desktop
-        ? SizedBox(height: 108, child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [_DarkIcon(icon: icon, color: accent, size: 44), const SizedBox(height: 10), Text(label, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w800)), const SizedBox(height: 7), const Icon(Icons.arrow_forward_rounded, color: Color(0xFFEEDCFA), size: 16)]))
-        : SizedBox(height: 56, child: Row(children: [_DarkIcon(icon: icon, color: accent, size: 36), const SizedBox(width: 10), Expanded(child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w800))), const Icon(Icons.chevron_right_rounded, color: Color(0xFFF2DDFC), size: 18)])),
-  );
-}
-
-class _DarkIcon extends StatelessWidget {
-  const _DarkIcon({required this.icon, required this.color, this.size = 40});
-  final IconData icon;
-  final Color color;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    decoration: BoxDecoration(borderRadius: BorderRadius.circular(size * .31), border: Border.all(color: Colors.white.withValues(alpha: .38)), boxShadow: [BoxShadow(color: color.withValues(alpha: .44), blurRadius: 14)], gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color.lerp(color, Colors.white, .33)!, color.withValues(alpha: .76), const Color(0xFF42105C)])),
-    child: Icon(icon, size: size * .55, color: Colors.white, shadows: const [Shadow(color: Color(0x990E0018), blurRadius: 4, offset: Offset(0, 2))]),
-  );
-}
-
 class MobileGlassNavigation extends StatelessWidget {
   const MobileGlassNavigation({
     super.key,
@@ -9579,11 +9149,11 @@ class MobileGlassNavigation extends StatelessWidget {
   final bool showTeam;
   static const _labels = ['Accueil', 'Produits', 'Stock', 'Machines', 'Équipe'];
   static const _icons = [
-    Icons.home_rounded,
-    Icons.grid_view_outlined,
-    Icons.inventory_2_outlined,
-    Icons.precision_manufacturing_outlined,
-    Icons.people_outline,
+    _WorkspaceIcons.home,
+    _WorkspaceIcons.products,
+    _WorkspaceIcons.stock,
+    _WorkspaceIcons.machines,
+    _WorkspaceIcons.team,
   ];
   @override
   Widget build(BuildContext context) {
@@ -9866,7 +9436,7 @@ class _WindowsTopBarState extends State<_WindowsTopBar> {
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
                         ),
-                        prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                        prefixIcon: const Icon(_WorkspaceIcons.search, size: 20),
                         suffixIcon: SizedBox(
                           width: 58,
                           child: Container(
@@ -9912,14 +9482,14 @@ class _WindowsTopBarState extends State<_WindowsTopBar> {
               _DashboardHeaderButton(
                 label: 'Exporter vers Excel',
                 onTap: widget.onOpenExport,
-                child: const Icon(Icons.table_view_rounded, size: 21),
+                child: const Icon(_WorkspaceIcons.excel, size: 21),
               ),
             if (widget.canAccessAnalytics) ...[
               const SizedBox(width: 7),
               _DashboardHeaderButton(
                 label: 'Analyses',
                 onTap: widget.onOpenAnalytics,
-                child: const Icon(Icons.bar_chart_rounded, size: 21),
+                child: const Icon(_WorkspaceIcons.analytics, size: 21),
               ),
             ],
             const SizedBox(width: 7),
@@ -9931,8 +9501,8 @@ class _WindowsTopBarState extends State<_WindowsTopBar> {
                   onTap: appearance.toggle,
                   child: Icon(
                     appearance.isDark
-                        ? Icons.light_mode_rounded
-                        : Icons.dark_mode_rounded,
+                        ? _WorkspaceIcons.light
+                        : _WorkspaceIcons.dark,
                     size: 20,
                   ),
                 );
@@ -9976,12 +9546,12 @@ class _WindowsNavigationRail extends StatelessWidget {
   final VoidCallback onLogout;
 
   static const _entries = <_DesktopNavigationEntry>[
-    _DesktopNavigationEntry('Vue générale', Icons.grid_view_rounded),
-    _DesktopNavigationEntry('Produits', Icons.view_in_ar_outlined),
-    _DesktopNavigationEntry('Stock', Icons.inventory_2_rounded),
-    _DesktopNavigationEntry('Machines', Icons.precision_manufacturing_rounded),
-    _DesktopNavigationEntry('Équipe', Icons.groups_outlined),
-    _DesktopNavigationEntry('Validations', Icons.verified_user_outlined),
+    _DesktopNavigationEntry('Vue générale', _WorkspaceIcons.dashboard),
+    _DesktopNavigationEntry('Produits', _WorkspaceIcons.products),
+    _DesktopNavigationEntry('Stock', _WorkspaceIcons.stock),
+    _DesktopNavigationEntry('Machines', _WorkspaceIcons.machines),
+    _DesktopNavigationEntry('Équipe', _WorkspaceIcons.team),
+    _DesktopNavigationEntry('Validations', _WorkspaceIcons.validation),
   ];
 
   @override
@@ -10067,7 +9637,7 @@ class _WindowsNavigationRail extends StatelessWidget {
                         IconButton(
                           tooltip: 'Déconnexion',
                           onPressed: onLogout,
-                          icon: const Icon(Icons.logout_rounded, size: 18),
+                          icon: const Icon(PhosphorIconsRegular.signOut, size: 18),
                           color: muted,
                         ),
                       ],
@@ -10119,7 +9689,7 @@ class _WindowsNavigationRail extends StatelessWidget {
                         IconButton(
                           tooltip: 'Déconnexion',
                           onPressed: onLogout,
-                          icon: const Icon(Icons.logout_rounded, size: 18),
+                          icon: const Icon(PhosphorIconsRegular.signOut, size: 18),
                           color: muted,
                         ),
                       ],
@@ -10139,15 +9709,30 @@ class _DesktopBrand extends StatelessWidget {
 
   Widget _mark(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final logo = Image.asset(
+      'assets/app_logo.png',
+      fit: BoxFit.contain,
+      excludeFromSemantics: true,
+    );
     return Glass(
       radius: 13,
       accent: scheme.primary,
       depth: 1.44,
       child: SizedBox.square(
         dimension: 40,
-        child: Icon(
-          Icons.precision_manufacturing_rounded,
-          color: scheme.onSurface,
+        child: Padding(
+          padding: const EdgeInsets.all(5),
+          child: scheme.brightness == Brightness.dark
+              ? ColorFiltered(
+                  colorFilter: const ColorFilter.matrix([
+                    .38, .62, .28, 0, 0,
+                    .17, .38, .14, 0, 0,
+                    .33, .69, .39, 0, 0,
+                    0, 0, 0, 1, 0,
+                  ]),
+                  child: logo,
+                )
+              : logo,
         ),
       ),
     );
@@ -10635,7 +10220,7 @@ class _ProductsPageState extends State<ProductsPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SectionHero(
-          icon: Icons.inventory_2_rounded,
+          icon: _WorkspaceIcons.products,
           title: 'Catalogue des produits',
           subtitle:
               '${widget.products.where((product) => !product.isManufacturedVariant).length} produits principaux organisés pour votre atelier.',
@@ -10659,7 +10244,7 @@ class _ProductsPageState extends State<ProductsPage> {
             const SizedBox(width: 8),
             OutlinedButton.icon(
               onPressed: widget.onOpenCategories,
-              icon: const Icon(Icons.category_outlined),
+              icon: const Icon(_WorkspaceIcons.categories),
               label: const Text('Catégories'),
             ),
             if (widget.canEdit)
@@ -10685,7 +10270,7 @@ class _ProductsPageState extends State<ProductsPage> {
                           onChanged: (_) => setState(() {}),
                           decoration: const InputDecoration(
                             labelText: 'Filtrer par nom de produit',
-                            prefixIcon: Icon(Icons.search_rounded),
+                            prefixIcon: Icon(_WorkspaceIcons.search),
                           ),
                         ),
                         const SizedBox(height: 10),
@@ -10693,7 +10278,7 @@ class _ProductsPageState extends State<ProductsPage> {
                           initialValue: categoryId,
                           decoration: const InputDecoration(
                             labelText: 'Filtrer par catégorie',
-                            prefixIcon: Icon(Icons.category_outlined),
+                            prefixIcon: Icon(_WorkspaceIcons.categories),
                           ),
                           items: [
                             const DropdownMenuItem<String>(
@@ -10719,7 +10304,7 @@ class _ProductsPageState extends State<ProductsPage> {
         const SizedBox(height: 16),
         if (widget.products.isEmpty && widget.categories.isEmpty)
           const Empty(
-            icon: Icons.photo_library_outlined,
+            icon: PhosphorIconsRegular.images,
             title: 'Aucun produit',
             detail: 'Ajoutez votre premier produit.',
           )
@@ -10896,7 +10481,7 @@ class CategoryImage extends StatelessWidget {
       width: size,
       height: size,
       child: category.image.isEmpty
-          ? _AtelierIcon(Icons.category_rounded, size: size)
+          ? _AtelierIcon(_WorkspaceIcons.categories, size: size)
           : Image.memory(category.image, fit: BoxFit.cover),
     ),
   );
@@ -11021,7 +10606,7 @@ class ProductDetailsPage extends StatelessWidget {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              product.kind.label,
+                              product.typeLabel,
                               style: TextStyle(color: _atelierMuted(context)),
                             ),
                             if (product.reference.isNotEmpty) ...[
@@ -11033,7 +10618,7 @@ class ProductDetailsPage extends StatelessWidget {
                               ),
                             ],
                             const SizedBox(height: 10),
-                            if (!product.isDiameterBased && !product.isHose)
+                            if (!product.isDiameterBased && !product.isHose && !product.isOther)
                               _InfoRow(
                                 icon: Icons.science_outlined,
                                 label: 'Matière',
@@ -11043,7 +10628,10 @@ class ProductDetailsPage extends StatelessWidget {
                                         : '${product.material.label} · ${formatNumber(product.material.density)} kg/m³',
                               ),
                             const SizedBox(height: 20),
-                            if (product.isDiameterOnly || product.hasEnteredProductionDiameter) ...[
+                            if (product.isOther) ...[
+                              if (product.note case final note?)
+                                _InfoRow(icon: Icons.notes_rounded, label: 'Note', value: note),
+                            ] else if (product.isDiameterOnly || product.hasEnteredProductionDiameter) ...[
                               if (product.hasEnteredProductionDiameter) ...[
                                 _InfoRow(icon: Icons.straighten_rounded, label: 'Longueur', value: '${formatNumber(product.width)} m'),
                                 _InfoRow(icon: Icons.open_in_full_rounded, label: 'Largeur', value: '${formatNumber(product.lengthInChosenUnit)} ${product.lengthUnit.label}'),
@@ -11121,14 +10709,14 @@ class ProductDetailsPage extends StatelessWidget {
                             ),
                             const SizedBox(height: 10),
                             _InfoRow(
-                              icon: Icons.inventory_2_outlined,
+                              icon: _WorkspaceIcons.products,
                               label: 'Quantité',
                               value: productQuantityLabel(
                                 product,
                                 displayedStock,
                               ),
                             ),
-                            if (!product.isDiameterBased) ...[
+                            if (!product.isDiameterBased && !product.isOther) ...[
                               _InfoRow(
                                 icon: Icons.route_outlined,
                                 label: 'Longueur totale',
@@ -11159,7 +10747,7 @@ class ProductDetailsPage extends StatelessWidget {
                                           total + depotStock(item.id, depot.id),
                                     );
                               return _InfoRow(
-                                icon: Icons.warehouse_outlined,
+                                icon: _WorkspaceIcons.stock,
                                 label: depot.name,
                                 value: productQuantityLabel(product, pieces),
                               );
@@ -11465,21 +11053,21 @@ class AnalyticsPage extends StatelessWidget {
                             children: [
                               _AnalyticsMetric(
                                 width: metricWidth,
-                                icon: Icons.inventory_2_rounded,
+                                icon: _WorkspaceIcons.products,
                                 value: '$totalPieces',
                                 label: 'Unités en stock',
                                 color: Theme.of(context).colorScheme.primary,
                               ),
                               _AnalyticsMetric(
                                 width: metricWidth,
-                                icon: Icons.precision_manufacturing_rounded,
+                                icon: _WorkspaceIcons.machines,
                                 value: '$produced',
                                 label: 'Unités produites',
                                 color: AppPalette.mint,
                               ),
                               _AnalyticsMetric(
                                 width: metricWidth,
-                                icon: Icons.point_of_sale_rounded,
+                                icon: _WorkspaceIcons.sale,
                                 value: '$sold',
                                 label: 'Unités vendues',
                                 color: AppPalette.coral,
@@ -11508,7 +11096,7 @@ class AnalyticsPage extends StatelessWidget {
                       const SizedBox(height: 10),
                       if (topProducts.isEmpty)
                         const Empty(
-                          icon: Icons.bar_chart_rounded,
+                          icon: _WorkspaceIcons.analytics,
                           title: 'Pas encore de données',
                           detail: 'Ajoutez des produits et du stock pour voir les analyses.',
                         )
@@ -11535,7 +11123,7 @@ class AnalyticsPage extends StatelessWidget {
                                     fontWeight: FontWeight.w900,
                                   ),
                                 ),
-                                subtitle: Text(product.kind.label),
+                                subtitle: Text(product.typeLabel),
                                 trailing: Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 10,
@@ -11975,7 +11563,7 @@ class StockPage extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    const _AtelierIcon(Icons.inventory_2_outlined, size: 42),
+                    const _AtelierIcon(_WorkspaceIcons.stock, size: 42),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -12027,7 +11615,7 @@ class StockPage extends StatelessWidget {
               children: [
                 Expanded(
                   child: _StockActionButton(
-                    icon: Icons.add_shopping_cart_rounded,
+                    icon: _WorkspaceIcons.purchase,
                     title: 'Nouvel achat',
                     subtitle: 'Entrée de stock',
                     accent: AppPalette.primary,
@@ -12037,7 +11625,7 @@ class StockPage extends StatelessWidget {
                 const SizedBox(width: 12),
                 Expanded(
                   child: _StockActionButton(
-                    icon: Icons.point_of_sale_rounded,
+                    icon: _WorkspaceIcons.sale,
                     title: 'Nouvelle vente',
                     subtitle: 'Sortie de stock',
                     accent: AppPalette.secondary,
@@ -12052,7 +11640,7 @@ class StockPage extends StatelessWidget {
             children: [
               Expanded(
                 child: _StockSecondaryAction(
-                  icon: Icons.warehouse_rounded,
+                  icon: _WorkspaceIcons.stock,
                   label: 'Dépôts',
                   color: AppPalette.mint,
                   onTap: onOpenDepots,
@@ -12061,7 +11649,7 @@ class StockPage extends StatelessWidget {
               const SizedBox(width: 12),
               Expanded(
                 child: _StockSecondaryAction(
-                  icon: Icons.receipt_long_rounded,
+                  icon: _WorkspaceIcons.registers,
                   label: 'Registres',
                   color: Theme.of(context).colorScheme.secondary,
                   onTap: onOpenRecords,
@@ -12071,7 +11659,7 @@ class StockPage extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           _StockSecondaryAction(
-            icon: Icons.account_balance_wallet_rounded,
+            icon: _WorkspaceIcons.payments,
             label: 'Paiements',
             color: Theme.of(context).colorScheme.primary,
             onTap: onOpenPayments,
@@ -12079,7 +11667,7 @@ class StockPage extends StatelessWidget {
           if (onOpenPartners case final openPartners?) ...[
             const SizedBox(height: 12),
             _StockSecondaryAction(
-              icon: Icons.contacts_outlined,
+              icon: PhosphorIconsRegular.addressBook,
               label: 'Fournisseurs et clients',
               color: Theme.of(context).colorScheme.primary,
               onTap: openPartners,
@@ -12312,7 +11900,7 @@ class _TransactionPaymentsPageState extends State<TransactionPaymentsPage> {
                     sale?.id ?? purchase?.id?.toString(),
                     sale?.images ?? purchase?.images ?? const [],
                   ),
-                  icon: const Icon(Icons.photo_library_outlined),
+                  icon: const Icon(PhosphorIconsRegular.images),
                   label: const Text('Photos jointes'),
                 ),
               _PaymentDetail(
@@ -12388,7 +11976,7 @@ class _TransactionPaymentsPageState extends State<TransactionPaymentsPage> {
               child: Row(
                 children: [
                   Icon(
-                    Icons.account_balance_wallet_rounded,
+                    _WorkspaceIcons.payments,
                     color: Theme.of(context).colorScheme.primary,
                   ),
                   const SizedBox(width: 12),
@@ -12409,12 +11997,12 @@ class _TransactionPaymentsPageState extends State<TransactionPaymentsPage> {
               segments: const [
                 ButtonSegment(
                   value: true,
-                  icon: Icon(Icons.point_of_sale_rounded),
+                  icon: Icon(_WorkspaceIcons.sale),
                   label: Text('Ventes'),
                 ),
                 ButtonSegment(
                   value: false,
-                  icon: Icon(Icons.add_shopping_cart_rounded),
+                  icon: Icon(_WorkspaceIcons.purchase),
                   label: Text('Achats'),
                 ),
               ],
@@ -12449,8 +12037,8 @@ class _TransactionPaymentsPageState extends State<TransactionPaymentsPage> {
                           children: [
                             Icon(
                               sale != null
-                                  ? Icons.point_of_sale_rounded
-                                  : Icons.add_shopping_cart_rounded,
+                                  ? _WorkspaceIcons.sale
+                                  : _WorkspaceIcons.purchase,
                               color: Theme.of(context).colorScheme.primary,
                             ),
                             const SizedBox(width: 12),
@@ -12725,9 +12313,7 @@ class _StockProductTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isEmpty = pieces <= 0;
-    final subtitle = product.isHose
-        ? productSpecification(product)
-        : product.isDiameterBased
+    final subtitle = product.isHose || product.isDiameterBased || product.isOther
         ? productSpecification(product)
         : '${formatNumber(pieces * product.lengthMeters)} m · ${formatWeight(pieces * product.kilogramsPerPiece)}';
 
@@ -12917,7 +12503,7 @@ class _StockRecordsPageState extends State<StockRecordsPage> {
         IconButton(
           tooltip: 'Voir les photos jointes',
           onPressed: () => open(context, sale, id, images),
-          icon: const Icon(Icons.photo_library_outlined),
+          icon: const Icon(PhosphorIconsRegular.images),
         ),
         ?returnAction,
       ],
@@ -13130,7 +12716,7 @@ class _StockRecordsPageState extends State<StockRecordsPage> {
                       const SizedBox(height: 12),
                       if (records.isEmpty)
                         const Empty(
-                          icon: Icons.receipt_long_outlined,
+                          icon: _WorkspaceIcons.registers,
                           title: 'Aucun enregistrement',
                           detail: 'Les enregistrements correspondant à cette section apparaîtront ici.',
                         )
@@ -13320,7 +12906,7 @@ class DepotsPage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SectionHero(
-          icon: Icons.warehouse_rounded,
+          icon: _WorkspaceIcons.stock,
           title: 'Dépôts',
           subtitle: 'Consultez les emplacements et le stock disponible.',
           trailing: Row(
@@ -13345,7 +12931,7 @@ class DepotsPage extends StatelessWidget {
         const SizedBox(height: 16),
         if (depots.isEmpty)
           const Empty(
-            icon: Icons.warehouse_outlined,
+            icon: _WorkspaceIcons.stock,
             title: 'Aucun dépôt',
             detail: 'Ajoutez un dépôt avant de répartir le stock.',
           )
@@ -13486,7 +13072,7 @@ class DepotDetailsPage extends StatelessWidget {
                 const SizedBox(height: 8),
                 if (stored.isEmpty)
                   const Empty(
-                    icon: Icons.inventory_2_outlined,
+                    icon: _WorkspaceIcons.products,
                     title: 'Aucun produit',
                     detail:
                         'Aucun stock n’est actuellement attribué à ce dépôt.',
@@ -13555,7 +13141,7 @@ class DepotImage extends StatelessWidget {
                   colors: [Color(0xFFDDD6FE), Color(0xFF6B21A8)],
                 ),
               ),
-              child: Icon(Icons.warehouse_rounded, color: Colors.white),
+              child: Icon(_WorkspaceIcons.stock, color: Colors.white),
             )
           : Image.memory(depot.image!, fit: BoxFit.cover),
     ),
@@ -13600,7 +13186,7 @@ class MachinesPage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SectionHero(
-          icon: Icons.precision_manufacturing_rounded,
+          icon: _WorkspaceIcons.machines,
           title: 'Machines',
           subtitle:
               '${machines.where((machine) => !machine.temporary).fold<int>(0, (total, machine) => total + machine.copies)} exemplaire(s) · ${machines.where((machine) => machine.temporary).length} travail(s) externe(s) · ${operations.where((operation) => operation.active).length} opération(s) en cours',
@@ -13619,7 +13205,7 @@ class MachinesPage extends StatelessWidget {
                       : '$pendingReviews contrôle(s) à vérifier',
                   child: OutlinedButton.icon(
                     onPressed: onOpenReviews,
-                    icon: const Icon(Icons.fact_check_outlined),
+                    icon: const Icon(_WorkspaceIcons.checks),
                     label: const Text('Contrôles'),
                   ),
                 ),
@@ -13655,7 +13241,7 @@ class MachinesPage extends StatelessWidget {
         const SizedBox(height: 14),
         if (machines.isEmpty)
           const Empty(
-            icon: Icons.precision_manufacturing_outlined,
+            icon: _WorkspaceIcons.machines,
             title: 'Aucune machine',
             detail: 'Ajoutez une machine et son opérateur responsable.',
           )
@@ -13697,7 +13283,7 @@ class MachinesPage extends StatelessWidget {
                                   borderRadius: BorderRadius.circular(17),
                                 ),
                                 child: Icon(
-                                  m.temporary ? Icons.local_shipping_outlined : Icons.precision_manufacturing_outlined,
+                                  m.temporary ? PhosphorIconsRegular.truck : _WorkspaceIcons.machines,
                                   size: 48,
                                   color: m.temporary
                                       ? Theme.of(context).colorScheme.onTertiaryContainer
@@ -13990,7 +13576,7 @@ class _MachineUnitsPageState extends State<MachineUnitsPage> {
             ),
             ListTile(
               leading: const Icon(
-                Icons.schedule_outlined,
+                _WorkspaceIcons.pending,
                 color: Color(0xFFB45309),
               ),
               title: const Text('Panne temporaire (24 h)'),
@@ -14107,7 +13693,7 @@ class _MachineUnitsPageState extends State<MachineUnitsPage> {
                           style: const TextStyle(fontWeight: FontWeight.w900),
                         ),
                         subtitle: Text(text),
-                        trailing: const Icon(Icons.edit_outlined),
+                        trailing: const Icon(PhosphorIconsRegular.pencilSimple),
                         onTap: () => changeState(unit),
                       ),
                     ),
@@ -14189,7 +13775,7 @@ class _ReviewsPageState extends State<ReviewsPage> {
           SectionHero(
             icon: pendingOperations.isEmpty
                 ? Icons.verified_rounded
-                : Icons.fact_check_rounded,
+                : _WorkspaceIcons.checks,
             title: 'Contrôles',
             subtitle: pendingOperations.isEmpty
                 ? 'Tout est vérifié. Aucune action n’est nécessaire.'
@@ -14440,7 +14026,7 @@ class ValidationPage extends StatelessWidget {
             if (onEdit != null)
               OutlinedButton.icon(
                 onPressed: onEdit,
-                icon: const Icon(Icons.edit_outlined, size: 18),
+                icon: const Icon(PhosphorIconsRegular.pencilSimple, size: 18),
                 label: const Text('Modifier'),
               ),
             FilledButton.icon(
@@ -14467,7 +14053,7 @@ class ValidationPage extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SectionHero(
-            icon: Icons.verified_user_rounded,
+            icon: _WorkspaceIcons.validation,
             title: 'Validations',
             subtitle: total == 0
                 ? 'Toutes les opérations sont à jour.'
@@ -14514,7 +14100,7 @@ class ValidationPage extends StatelessWidget {
                 padding: const EdgeInsets.only(bottom: 10),
                 child: _draftCard(
                   context,
-                  icon: Icons.point_of_sale_rounded,
+                  icon: _WorkspaceIcons.sale,
                   title:
                       'Vente · ${_product(item.productId)?.displayReference ?? 'Produit'}',
                   detail: formatQuantity(item.quantity, item.unit),
@@ -14550,8 +14136,8 @@ class ValidationPage extends StatelessWidget {
                 child: _draftCard(
                   context,
                   icon: item.externalProduction
-                      ? Icons.local_shipping_outlined
-                      : Icons.precision_manufacturing_rounded,
+                      ? PhosphorIconsRegular.truck
+                      : _WorkspaceIcons.machines,
                   title: item.externalProduction
                       ? 'Travail externe · ${_product(item.outputProductId ?? item.productId)?.displayReference ?? 'Produit'}'
                       : 'Production · ${_product(item.productId)?.displayReference ?? 'Produit'}',
@@ -14701,7 +14287,7 @@ class _PayrollPageState extends State<PayrollPage> {
                 'Seules les opérations validées comptent · ${formatNumber(meterRate)} DH par mètre.',
             trailing: OutlinedButton.icon(
               onPressed: _changeRate,
-              icon: const Icon(Icons.edit_outlined),
+              icon: const Icon(PhosphorIconsRegular.pencilSimple),
               label: const Text('Prix'),
             ),
           ),
@@ -15199,6 +14785,8 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
         parentProductId: item.parentProductId,
         productionInput: item.productionInput,
         productionOutput: item.productionOutput,
+        catalogType: item.catalogType,
+        note: item.note,
       ),
     );
     await _finish('Produit modifié.');
@@ -15554,7 +15142,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                     const Divider(),
                     ListTile(
                       leading: Icon(
-                        Icons.edit_outlined,
+                        PhosphorIconsRegular.pencilSimple,
                         color: Theme.of(context).colorScheme.primary,
                       ),
                       title: const Text('Modifier un produit'),
@@ -15590,7 +15178,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                     const Divider(),
                     ListTile(
                       leading: Icon(
-                        Icons.edit_outlined,
+                        PhosphorIconsRegular.pencilSimple,
                         color: Theme.of(context).colorScheme.primary,
                       ),
                       title: const Text('Modifier une catégorie'),
@@ -15599,7 +15187,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                     const Divider(),
                     ListTile(
                       leading: const Icon(
-                        Icons.category_outlined,
+                        _WorkspaceIcons.categories,
                         color: Color(0xFFB91C1C),
                       ),
                       title: const Text('Supprimer une catégorie'),
@@ -15607,7 +15195,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                     ),
                     const Divider(),
                     ListTile(
-                      leading: const Icon(Icons.edit_outlined),
+                      leading: const Icon(PhosphorIconsRegular.pencilSimple),
                       title: const Text('Modifier un modèle'),
                       onTap: _editModel,
                     ),
@@ -15630,7 +15218,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                     const Divider(),
                     ListTile(
                       leading: Icon(
-                        Icons.edit_outlined,
+                        PhosphorIconsRegular.pencilSimple,
                         color: Theme.of(context).colorScheme.primary,
                       ),
                       title: const Text('Modifier un achat'),
@@ -15639,7 +15227,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                     const Divider(),
                     ListTile(
                       leading: const Icon(
-                        Icons.point_of_sale_rounded,
+                        _WorkspaceIcons.sale,
                         color: Color(0xFFB91C1C),
                       ),
                       title: const Text('Supprimer une vente'),
@@ -15648,7 +15236,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                     const Divider(),
                     ListTile(
                       leading: Icon(
-                        Icons.edit_outlined,
+                        PhosphorIconsRegular.pencilSimple,
                         color: Theme.of(context).colorScheme.primary,
                       ),
                       title: const Text('Modifier une vente'),
@@ -15657,7 +15245,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                     const Divider(),
                     ListTile(
                       leading: const Icon(
-                        Icons.precision_manufacturing_outlined,
+                        _WorkspaceIcons.machines,
                         color: Color(0xFFB91C1C),
                       ),
                       title: const Text('Supprimer une machine'),
@@ -15666,7 +15254,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                     const Divider(),
                     ListTile(
                       leading: Icon(
-                        Icons.edit_outlined,
+                        PhosphorIconsRegular.pencilSimple,
                         color: Theme.of(context).colorScheme.primary,
                       ),
                       title: const Text('Modifier une machine'),
@@ -15684,7 +15272,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                     const Divider(),
                     ListTile(
                       leading: Icon(
-                        Icons.edit_outlined,
+                        PhosphorIconsRegular.pencilSimple,
                         color: Theme.of(context).colorScheme.primary,
                       ),
                       title: const Text('Modifier une opération'),
@@ -15702,7 +15290,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                     const Divider(),
                     ListTile(
                       leading: Icon(
-                        Icons.edit_outlined,
+                        PhosphorIconsRegular.pencilSimple,
                         color: Theme.of(context).colorScheme.primary,
                       ),
                       title: const Text('Modifier un transfert'),
@@ -15720,7 +15308,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                     const Divider(),
                     ListTile(
                       leading: Icon(
-                        Icons.edit_outlined,
+                        PhosphorIconsRegular.pencilSimple,
                         color: Theme.of(context).colorScheme.primary,
                       ),
                       title: const Text('Modifier un retour client'),
@@ -16021,7 +15609,7 @@ class _UsersPageState extends State<UsersPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SectionHero(
-            icon: Icons.groups_rounded,
+            icon: _WorkspaceIcons.team,
             title: 'Équipe',
             subtitle: '${visibleUsers.length} membre(s) de l’atelier.',
           ),
@@ -16346,44 +15934,30 @@ class ProductKindPage extends StatelessWidget {
     subtitle: 'Choisissez le type avant de renseigner le produit.',
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: ProductKind.values
+      children: CatalogProductType.values
           .map(
-            (kind) => Padding(
+            (type) => Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: InkWell(
                 borderRadius: BorderRadius.circular(18),
-                onTap: () => Navigator.pop(context, kind),
+                onTap: () => Navigator.pop(context, type),
                 child: Glass(
                   padding: const EdgeInsets.all(16),
                   child: Row(
                     children: [
-                      Icon(switch (kind) {
-                        ProductKind.standard => Icons.inventory_2_outlined,
-                        ProductKind.hose => Icons.water_drop_outlined,
-                        ProductKind.manufactured =>
-                          Icons.precision_manufacturing_outlined,
-                        ProductKind.diameter => Icons.architecture_outlined,
+                      Icon(switch (type) {
+                        CatalogProductType.sheet => Icons.layers_outlined,
+                        CatalogProductType.perforatedSheet => Icons.grid_on,
+                        CatalogProductType.trsTube || CatalogProductType.pvcTube =>
+                          _WorkspaceIcons.products,
+                        CatalogProductType.drillBit => Icons.architecture_outlined,
+                        CatalogProductType.other => _WorkspaceIcons.products,
                       }, color: Theme.of(context).colorScheme.primary),
                       const SizedBox(width: 12),
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              kind.label,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w900,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              kind.description,
-                              style: TextStyle(
-                                color: _atelierMuted(context),
-                                fontSize: 12,
-                              ),
-                            ),
-                          ],
+                        child: Text(
+                          type.label,
+                          style: const TextStyle(fontWeight: FontWeight.w900),
                         ),
                       ),
                       const Icon(Icons.chevron_right_rounded),
@@ -16405,11 +15979,15 @@ class ProductForm extends StatefulWidget {
     required this.depots,
     required this.categories,
     this.catalogFamilies = const [],
+    this.catalogType,
+    this.onManageCatalog,
   });
   final ProductKind kind;
   final List<Depot> depots;
   final List<ProductCategory> categories;
   final List<CatalogFamily> catalogFamilies;
+  final CatalogProductType? catalogType;
+  final Future<List<ProductCategory>> Function()? onManageCatalog;
 
   @override
   State<ProductForm> createState() => _ProductFormState();
@@ -16424,14 +16002,17 @@ class _ProductFormState extends State<ProductForm> {
   final metersPerPiece = TextEditingController();
   final thickness = TextEditingController();
   final diameter = TextEditingController();
+  final note = TextEditingController();
   final initialStock = TextEditingController(text: '0');
   Uint8List? image;
   String? initialDepotId;
   String? categoryId;
   String? modelId;
-  late MaterialType material = isManufactured ? MaterialType.pvc : MaterialType.steel;
-  late bool productionInput = hasStandardMeasurements;
-  late bool productionOutput = isManufactured;
+  late var _categories = widget.categories;
+  late MaterialType material = widget.catalogType?.fixedMaterial ??
+      (isManufactured ? MaterialType.pvc : MaterialType.steel);
+  late bool productionInput = hasStandardMeasurements && !isPerforatedSheet;
+  late bool productionOutput = isManufactured || isPerforatedSheet;
   LengthUnit lengthUnit = LengthUnit.meter;
   LengthUnit widthUnit = LengthUnit.meter;
   ThicknessUnit thicknessUnit = ThicknessUnit.millimeter;
@@ -16446,12 +16027,15 @@ class _ProductFormState extends State<ProductForm> {
     metersPerPiece.dispose();
     thickness.dispose();
     diameter.dispose();
+    note.dispose();
     initialStock.dispose();
     super.dispose();
   }
 
   bool get isManufactured => widget.kind == ProductKind.manufactured;
-  bool get hasStandardMeasurements => widget.kind == ProductKind.standard;
+  bool get isOther => widget.catalogType == CatalogProductType.other;
+  bool get isPerforatedSheet => widget.catalogType == CatalogProductType.perforatedSheet;
+  bool get hasStandardMeasurements => widget.kind == ProductKind.standard && !isOther;
   bool get isHose => widget.kind == ProductKind.hose;
   bool get isDiameterBased => widget.kind == ProductKind.diameter;
   bool get usesDimensionFields => hasStandardMeasurements || isManufactured;
@@ -16479,9 +16063,22 @@ class _ProductFormState extends State<ProductForm> {
   double? get calculatedInsideDiameter => calculatedOutsideDiameter == null
       ? null
       : calculatedOutsideDiameter! - (2 * enteredThicknessCentimetres);
-  ProductCategory? get selectedCategory => widget.categories
+  ProductCategory? get selectedCategory => _categories
       .where((category) => category.id == categoryId)
       .firstOrNull;
+
+  Future<void> _manageCatalog() async {
+    final refreshed = await widget.onManageCatalog!();
+    if (!mounted) return;
+    setState(() {
+      _categories = refreshed;
+      final category = selectedCategory;
+      if (category == null) categoryId = null;
+      if (category?.models.any((model) => model.id == modelId) != true) {
+        modelId = null;
+      }
+    });
+  }
 
   String get productName => productNameInput.text.trim();
 
@@ -16492,12 +16089,12 @@ class _ProductFormState extends State<ProductForm> {
         child: Wrap(
           children: [
             ListTile(
-              leading: const Icon(Icons.camera_alt_outlined),
+              leading: const Icon(PhosphorIconsRegular.camera),
               title: const Text('Prendre une photo'),
               onTap: () => Navigator.pop(sheetContext, ImageSource.camera),
             ),
             ListTile(
-              leading: const Icon(Icons.photo_library_outlined),
+              leading: const Icon(PhosphorIconsRegular.images),
               title: const Text('Choisir depuis le téléphone'),
               onTap: () => Navigator.pop(sheetContext, ImageSource.gallery),
             ),
@@ -16525,7 +16122,10 @@ class _ProductFormState extends State<ProductForm> {
   }
 
   void save() {
-    if (!(form.currentState?.validate() ?? false) || image == null) {
+    final validFields = form.currentState?.validate() ?? false;
+    final category = selectedCategory;
+    final model = category?.models.where((item) => item.id == modelId).firstOrNull;
+    if (!validFields || image == null || category == null || model == null) {
       message(
         context,
         'Ajoutez une photo et remplissez les champs obligatoires.',
@@ -16535,12 +16135,14 @@ class _ProductFormState extends State<ProductForm> {
     Navigator.pop(
       context,
       ProductCreation(
-        categoryId: categoryId,
-        modelId: modelId == '' ? null : modelId,
+        categoryId: category.id,
+        modelId: model.id,
         product: Product(
           id: DateTime.now().microsecondsSinceEpoch.toString(),
           name: productName,
-          reference: reference.text.trim().isEmpty
+          reference: widget.catalogType != null
+              ? ''
+              : reference.text.trim().isEmpty
               ? productName
               : reference.text.trim(),
           width: usesDimensionFields ? widthMeters : 0,
@@ -16557,8 +16159,10 @@ class _ProductFormState extends State<ProductForm> {
           initialStock: int.parse(initialStock.text),
           initialDepotId: initialDepotId ?? 'general-depot',
           material: isHose ? MaterialType.pvc : material,
-          productionInput: usesDimensionFields ? productionInput : null,
-          productionOutput: usesDimensionFields ? productionOutput : null,
+          productionInput: isOther ? false : (usesDimensionFields ? productionInput : null),
+          productionOutput: isOther ? false : (usesDimensionFields ? productionOutput : null),
+          catalogType: widget.catalogType,
+          note: isOther ? note.text.trim() : null,
           image: image,
         ),
       ),
@@ -16568,7 +16172,7 @@ class _ProductFormState extends State<ProductForm> {
   @override
   Widget build(BuildContext context) => FormShell(
     title: 'Ajouter un produit',
-    subtitle: widget.kind.label,
+    subtitle: widget.catalogType?.label ?? widget.kind.label,
     child: Form(
       key: form,
       child: Column(
@@ -16583,43 +16187,9 @@ class _ProductFormState extends State<ProductForm> {
             validator: required,
           ),
           const SizedBox(height: 14),
-          if (widget.categories.isNotEmpty) ...[
-            LiquidSelectFormField<String>(
-              initialValue: categoryId,
-              isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Catégorie *'),
-              items: [
-                for (final category in widget.categories)
-                  DropdownMenuItem(
-                    value: category.id,
-                    child: Text(category.name),
-                  ),
-              ],
-              onChanged: (value) => setState(() {
-                categoryId = value;
-                modelId = null;
-              }),
-              validator: (value) =>
-                  value == null ? 'Choisissez une catégorie.' : null,
-            ),
-            if (selectedCategory case final category?) ...[
-              const SizedBox(height: 14),
-              LiquidSelectFormField<String>(
-                key: ValueKey(category.id),
-                initialValue: modelId ?? '',
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Modèle'),
-                items: [
-                  const DropdownMenuItem(value: '', child: Text('Sans modèle')),
-                  for (final model in category.models)
-                    DropdownMenuItem(value: model.id, child: Text(model.name)),
-                ],
-                onChanged: (value) => setState(() => modelId = value),
-              ),
-            ],
-            const SizedBox(height: 14),
-          ],
-          if (!hasStandardMeasurements) ...[
+          ..._classificationFields(),
+          const SizedBox(height: 14),
+          if (widget.catalogType == null && !hasStandardMeasurements) ...[
             TextFormField(
               controller: reference,
               decoration: const InputDecoration(labelText: 'Référence *'),
@@ -16669,31 +16239,33 @@ class _ProductFormState extends State<ProductForm> {
               ),
             ),
           ] else if (usesDimensionFields) ...[
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'Matière du produit *',
-                style: TextStyle(fontWeight: FontWeight.w900),
-              ),
-            ),
-            const SizedBox(height: 8),
-            SegmentedButton<MaterialType>(
-              segments: [
-                ButtonSegment(
-                  value: isManufactured ? MaterialType.trs : MaterialType.steel,
-                  label: Text(isManufactured ? 'TRS' : 'Fer / acier'),
+            if (widget.catalogType?.fixedMaterial == null) ...[
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Matière du produit *',
+                  style: TextStyle(fontWeight: FontWeight.w900),
                 ),
-                const ButtonSegment(value: MaterialType.pvc, label: Text('PVC')),
-              ],
-              selected: {material},
-              onSelectionChanged: (value) => setState(() {
-                material = value.first;
-                if (isManufactured && material == MaterialType.trs) {
-                  productionInput = false;
-                }
-              }),
-            ),
-            const SizedBox(height: 12),
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<MaterialType>(
+                segments: [
+                  ButtonSegment(
+                    value: isManufactured ? MaterialType.trs : MaterialType.steel,
+                    label: Text(isManufactured ? 'TRS' : 'Fer / acier'),
+                  ),
+                  const ButtonSegment(value: MaterialType.pvc, label: Text('PVC')),
+                ],
+                selected: {material},
+                onSelectionChanged: (value) => setState(() {
+                  material = value.first;
+                  if (isManufactured && material == MaterialType.trs) {
+                    productionInput = false;
+                  }
+                }),
+              ),
+              const SizedBox(height: 12),
+            ],
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Matière première'),
@@ -16844,6 +16416,19 @@ class _ProductFormState extends State<ProductForm> {
               validator: positive,
             ),
           ],
+          if (isOther) ...[
+            TextFormField(
+              controller: note,
+              decoration: const InputDecoration(labelText: 'Note *'),
+              minLines: 2,
+              maxLines: 4,
+              maxLength: 1000,
+              validator: (value) => required(value) ??
+                  (RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]').hasMatch(value ?? '')
+                      ? 'La note contient un caractère invalide.'
+                      : null),
+            ),
+          ],
           const SizedBox(height: 12),
           TextFormField(
             controller: initialStock,
@@ -16893,6 +16478,62 @@ class _ProductFormState extends State<ProductForm> {
       ),
     ),
   );
+
+  List<Widget> _classificationFields() {
+    final category = selectedCategory;
+    final models = category?.models ?? const <ProductModel>[];
+    return [
+      LiquidSelectFormField<String>(
+        key: ValueKey(categoryId),
+        initialValue: categoryId,
+        isExpanded: true,
+        decoration: const InputDecoration(labelText: 'Catégorie *'),
+        items: [
+          for (final item in _categories)
+            DropdownMenuItem(value: item.id, child: Text(item.name)),
+        ],
+        onChanged: _categories.isEmpty
+            ? null
+            : (value) => setState(() {
+                categoryId = value;
+                modelId = null;
+              }),
+        validator: (value) => _categories.any((item) => item.id == value)
+            ? null
+            : 'Choisissez une catégorie.',
+      ),
+      const SizedBox(height: 14),
+      LiquidSelectFormField<String>(
+        key: ValueKey((category?.id, modelId)),
+        initialValue: modelId,
+        isExpanded: true,
+        decoration: const InputDecoration(labelText: 'Modèle *'),
+        items: [
+          for (final model in models)
+            DropdownMenuItem(value: model.id, child: Text(model.name)),
+        ],
+        onChanged: models.isEmpty
+            ? null
+            : (value) => setState(() => modelId = value),
+        validator: (value) => models.any((model) => model.id == value)
+            ? null
+            : 'Choisissez un modèle.',
+      ),
+      if (_categories.isEmpty || (category != null && models.isEmpty)) ...[
+        const SizedBox(height: 8),
+        Text(
+          _categories.isEmpty
+              ? 'Créez une catégorie et son modèle pour ajouter un produit.'
+              : 'Créez un modèle dans cette catégorie pour continuer.',
+        ),
+        if (widget.onManageCatalog != null)
+          TextButton(
+            onPressed: _manageCatalog,
+            child: const Text('Gérer les catégories'),
+          ),
+      ],
+    ];
+  }
 }
 
 class StockForm extends StatefulWidget {
@@ -17283,6 +16924,9 @@ class _SaleFormState extends State<SaleForm> {
 
   List<InventoryUnit> get availableUnits {
     final product = selectedProduct;
+    if (product?.isOther == true || product?.catalogType == CatalogProductType.drillBit) {
+      return const [InventoryUnit.piece];
+    }
     if (product?.isHose != true) return InventoryUnit.values;
     return product!.hoseManagedByMeter
         ? const [InventoryUnit.meter]
@@ -17551,7 +17195,7 @@ class _SaleFormState extends State<SaleForm> {
           width: double.infinity,
           child: FilledButton.icon(
             onPressed: save,
-            icon: const Icon(Icons.point_of_sale_rounded),
+            icon: const Icon(_WorkspaceIcons.sale),
             label: Text(widget.initialDraft == null ? 'Enregistrer la vente' : 'Enregistrer les modifications'),
           ),
         ),
@@ -17594,6 +17238,9 @@ class _StockFormState extends State<StockForm> {
 
   List<InventoryUnit> get availableUnits {
     final product = selectedProduct;
+    if (product?.isOther == true || product?.catalogType == CatalogProductType.drillBit) {
+      return const [InventoryUnit.piece];
+    }
     if (product?.isHose != true) return InventoryUnit.values;
     return product!.hoseManagedByMeter
         ? const [InventoryUnit.meter]
@@ -18893,7 +18540,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
                     item.productIds.any(availableIds.contains))
                   _CatalogGroupCard(
                     name: item.name,
-                    icon: Icons.view_in_ar_outlined,
+                    icon: _WorkspaceIcons.products,
                     image: item.image,
                     onTap: () => setState(() => modelId = item.id),
                   ),
@@ -18938,7 +18585,7 @@ class _CatalogGroupCard extends StatelessWidget {
   const _CatalogGroupCard({
     required this.name,
     required this.onTap,
-    this.icon = Icons.folder_outlined,
+    this.icon = _WorkspaceIcons.categories,
     this.image,
   });
 
@@ -19135,7 +18782,7 @@ class _StartOperationState extends State<StartOperation> {
           padding: const EdgeInsets.all(12),
           child: Row(
             children: [
-              const Icon(Icons.inventory_2_outlined, color: Color(0xFF15803D)),
+              const Icon(_WorkspaceIcons.products, color: Color(0xFF15803D)),
               const SizedBox(width: 9),
               Expanded(
                 child: Text(
@@ -19203,7 +18850,7 @@ class _StartOperationState extends State<StartOperation> {
           padding: const EdgeInsets.all(10),
           child: Row(
             children: [
-              const Icon(Icons.precision_manufacturing_outlined),
+              const Icon(_WorkspaceIcons.machines),
               const SizedBox(width: 8),
               Text(
                 'Exemplaire n°${widget.unitNumber}',
@@ -19653,7 +19300,7 @@ class Receipt extends StatelessWidget {
   Widget build(BuildContext context) => AlertDialog(
     title: Row(
       children: [
-        Icon(Icons.receipt_long_rounded, color: Theme.of(context).colorScheme.primary),
+        Icon(_WorkspaceIcons.registers, color: Theme.of(context).colorScheme.primary),
         const SizedBox(width: 8),
         const Text('Bon de production'),
       ],
@@ -19974,7 +19621,7 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
       icon: Icon(
         writablePages.contains(page)
             ? Icons.edit_rounded
-            : Icons.visibility_outlined,
+            : PhosphorIconsRegular.eye,
       ),
     ),
   );
@@ -20085,12 +19732,12 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
               children: [
                 OutlinedButton.icon(
                   onPressed: () => setLoginTime(true),
-                  icon: const Icon(Icons.schedule_rounded),
+                  icon: const Icon(_WorkspaceIcons.pending),
                   label: Text('Début ${displayTime(loginStartTime)}'),
                 ),
                 OutlinedButton.icon(
                   onPressed: () => setLoginTime(false),
-                  icon: const Icon(Icons.schedule_rounded),
+                  icon: const Icon(_WorkspaceIcons.pending),
                   label: Text('Fin ${displayTime(loginEndTime)}'),
                 ),
                 TextButton(
@@ -20767,6 +20414,7 @@ String productQuantityLabel(Product product, int quantity) {
 }
 
 String productSpecification(Product product) {
+  if (product.isOther) return product.typeLabel;
   if (product.isHose) {
     return product.hoseManagedByMeter
         ? 'Tuyau au mètre'

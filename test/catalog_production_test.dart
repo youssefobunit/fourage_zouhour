@@ -70,6 +70,7 @@ void main() {
         name: 'Atelier',
         productIds: [],
         image: Uint8List(0),
+        models: const [forage.ProductModel(id: 'tubes', name: 'Tubes')],
       ),
     );
     const product = forage.Product(
@@ -87,7 +88,7 @@ void main() {
       productionInput: true,
       productionOutput: true,
     );
-    await database.insertCatalogProduct(product, 'workshop', null);
+    await database.insertCatalogProduct(product, 'workshop', 'tubes');
     final photo = Uint8List.fromList([1, 2, 3]);
     await database.saveCatalogModel(
       'workshop',

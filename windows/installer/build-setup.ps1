@@ -21,6 +21,13 @@ if (!$Compiler) {
 }
 if (!(Test-Path -LiteralPath $Compiler -PathType Leaf)) { throw 'Inno Setup compiler not found.' }
 
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+$visualStudio = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Redist.14.Latest -property installationPath
+if (!$visualStudio) { throw 'Visual C++ redistributable files were not found.' }
+$runtime = Get-ChildItem -Path (Join-Path $visualStudio 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT') -Directory |
+    Sort-Object { [version] $_.Parent.Parent.Name } -Descending | Select-Object -First 1
+if (!$runtime) { throw 'The Visual C++ x64 runtime was not found.' }
+
 Push-Location -LiteralPath $projectPath
 try {
     flutter build windows --release --build-name=$appVersion --build-number=$BuildNumber "--dart-define=FORAGE_WINDOWS_VERSION=$fullVersion"
@@ -36,6 +43,7 @@ try {
             throw "Incomplete Windows bundle: $requiredFile"
         }
     }
+    Copy-Item -Path (Join-Path $runtime.FullName '*.dll') -Destination $bundlePath -Force
 
     & $Compiler '/Qp' "/DMyAppVersion=$fullVersion" "/DMyFileVersion=$appVersion.$BuildNumber" (Join-Path $PSScriptRoot 'forage.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Windows installer build failed.' }

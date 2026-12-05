@@ -62,7 +62,7 @@ class _CatalogFamiliesPageState extends State<CatalogFamiliesPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SectionHero(
-            icon: Icons.category_outlined,
+            icon: _WorkspaceIcons.categories,
             title: 'Catégories',
             subtitle: 'Gérez les modèles et les produits par catégorie.',
             trailing: widget.admin
@@ -97,7 +97,7 @@ class _CatalogFamiliesPageState extends State<CatalogFamiliesPage> {
                               onPressed: () => editModel(category),
                             ),
                           TextButton.icon(
-                            icon: const Icon(Icons.edit_outlined),
+                            icon: const Icon(PhosphorIconsRegular.pencilSimple),
                             label: const Text('Modifier la catégorie'),
                             onPressed: () => refreshAfter(
                               widget.onEditCategory(category),
@@ -114,14 +114,14 @@ class _CatalogFamiliesPageState extends State<CatalogFamiliesPage> {
                         children: [
                           if (widget.admin && widget.onSaveModel != null)
                             TextButton.icon(
-                              icon: const Icon(Icons.edit_outlined),
+                              icon: const Icon(PhosphorIconsRegular.pencilSimple),
                               label: const Text('Modifier le modèle'),
                               onPressed: () => editModel(category, model),
                             ),
                           for (final id in model.productIds)
                             if (products[id] case final product?)
                               ListTile(
-                                leading: const Icon(Icons.inventory_2_outlined),
+                                leading: const Icon(_WorkspaceIcons.products),
                                 title: Text(product.displayReference),
                               ),
                         ],
@@ -285,9 +285,9 @@ class _CatalogModelImage extends StatelessWidget {
     child: SizedBox.square(
       dimension: size,
       child: bytes == null
-          ? const Icon(Icons.view_in_ar_outlined)
+          ? const Icon(_WorkspaceIcons.products)
           : Image.memory(bytes!, fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => const Icon(Icons.view_in_ar_outlined)),
+              errorBuilder: (_, _, _) => const Icon(_WorkspaceIcons.products)),
     ),
   );
 }
@@ -544,7 +544,7 @@ class SearchChoiceField extends StatelessWidget {
         isEmpty: summary.isEmpty,
         decoration: InputDecoration(
           labelText: label,
-          prefixIcon: const Icon(Icons.search_rounded),
+          prefixIcon: const Icon(_WorkspaceIcons.search),
           suffixIcon: const Icon(Icons.keyboard_arrow_down_rounded),
         ),
         child: Text(summary, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -594,7 +594,7 @@ class _SearchChoiceDialogState extends State<_SearchChoiceDialog> {
               autofocus: true,
               decoration: const InputDecoration(
                 labelText: 'Rechercher par nom',
-                prefixIcon: Icon(Icons.search),
+                prefixIcon: Icon(_WorkspaceIcons.search),
               ),
               onChanged: (value) => setState(() => query = _searchKey(value)),
             ),
@@ -635,7 +635,7 @@ class _SearchChoiceDialogState extends State<_SearchChoiceDialog> {
                                 child: Row(
                                   children: [
                                     Icon(
-                                      Icons.inventory_2_outlined,
+                                      _WorkspaceIcons.products,
                                       color: selectedItem
                                           ? scheme.primary
                                           : scheme.onSurfaceVariant,

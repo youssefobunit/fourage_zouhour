@@ -39,7 +39,8 @@ jobs:
           $install = Start-Process -FilePath $setupCompiler -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru -WindowStyle Hidden
           if ($install.ExitCode -ne 0) { throw 'Inno Setup installation failed.' }
 
-          $buildNumber = 100 + [int] $env:GITHUB_RUN_NUMBER
+          # Published installers must be newer than the local bootstrap build 103.
+          $buildNumber = 103 + [int] $env:GITHUB_RUN_NUMBER
           ./windows/installer/build-setup.ps1 -BuildNumber $buildNumber
 
       - name: Name the release asset

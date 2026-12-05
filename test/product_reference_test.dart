@@ -29,13 +29,9 @@ void main() {
       final referenceField = find.widgetWithText(TextFormField, 'Référence *');
       if (kind == ProductKind.standard) {
         expect(referenceField, findsNothing);
-        await tester.tap(find.text('Famille *'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
-        await tester.tap(find.text('Sans famille').last);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
-        await tester.tap(find.text('Catégorie *'));
+        await tester.tap(
+          find.widgetWithText(LiquidSelectFormField<String>, 'Catégorie *'),
+        );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
         await tester.tap(find.text('Acier').last);
@@ -43,6 +39,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 400));
 
         for (final (label, value) in [
+          ('Nom du produit *', 'Tôle de l’atelier'),
           ('Longueur *', '2'),
           ('Largeur *', '1.5'),
           ('Épaisseur *', '3'),
@@ -53,7 +50,10 @@ void main() {
           );
         }
         await tester.pump();
-        expect(find.textContaining('Référence : Acier 2000*1500*3'), findsOne);
+        expect(
+          find.textContaining('Nom du produit : Tôle de l’atelier'),
+          findsOne,
+        );
         return;
       }
 

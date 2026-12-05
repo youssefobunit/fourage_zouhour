@@ -273,11 +273,18 @@ void main() {
     expect(find.text('Catégorie *'), findsOne);
     await choose('Catégorie *', 'Forets');
     expect(find.text('Forets'), findsOne);
-    await choose('Modèle', 'Série 1');
+    await choose('Modèle *', 'Série 1');
     expect(find.text('Série 1'), findsOne);
     await choose('Catégorie *', 'Raccords');
     expect(find.text('Série 1'), findsNothing);
     expect(find.text('Raccords'), findsOne);
+    expect(
+      find.text('Créez un modèle dans cette catégorie pour continuer.'),
+      findsOneWidget,
+    );
+    expect(tester.state<FormState>(find.byType(Form)).validate(), isFalse);
+    await tester.pump();
+    expect(find.text('Choisissez un modèle.'), findsOneWidget);
   });
 
   testWidgets('creates a model and assigns an existing category product', (

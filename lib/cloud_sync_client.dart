@@ -103,10 +103,22 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
       'p_include_families': true,
       'p_include_catalog_families': true,
     };
+    const productionOptions = {
+      ...catalogOptions,
+      'p_include_production_roles': true,
+    };
     try {
       return await _client.rpc(
         'get_forage_workshop',
-        params: {...catalogOptions, 'p_include_production_roles': true},
+        params: {...productionOptions, 'p_include_catalog_types': true},
+      );
+    } on PostgrestException catch (error) {
+      if (error.code != 'PGRST202') rethrow;
+    }
+    try {
+      return await _client.rpc(
+        'get_forage_workshop',
+        params: productionOptions,
       );
     } on PostgrestException catch (error) {
       if (error.code != 'PGRST202') rethrow;

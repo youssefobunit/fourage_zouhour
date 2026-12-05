@@ -36,7 +36,7 @@ String _encodeSupplierContact(Supplier supplier) {
 }
 
 enum _StockPartnerKind {
-  supplier('Fournisseurs', 'Fournisseur', Icons.local_shipping_outlined),
+  supplier('Fournisseurs', 'Fournisseur', PhosphorIconsRegular.truck),
   client('Clients', 'Client', Icons.person_outline_rounded);
 
   const _StockPartnerKind(this.plural, this.label, this.icon);
@@ -122,7 +122,7 @@ class _StockPartnersPageState extends State<_StockPartnersPage> {
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               labelText: 'Rechercher par nom ou société',
-              prefixIcon: const Icon(Icons.search_rounded),
+              prefixIcon: const Icon(_WorkspaceIcons.search),
               suffixIcon: _search.text.isEmpty
                   ? null
                   : IconButton(
@@ -235,7 +235,7 @@ class _StockPartnerDetails extends StatelessWidget {
           ? ListView(
               children: const [
                 Empty(
-                  icon: Icons.contacts_outlined,
+                  icon: PhosphorIconsRegular.addressBook,
                   title: 'Fiche indisponible',
                   detail: 'Cette fiche est introuvable dans l’annuaire.',
                 ),
@@ -260,7 +260,7 @@ class _StockPartnerDetails extends StatelessWidget {
                                   subtitle: SelectableText(value),
                                 ),
                             ListTile(
-                              leading: const Icon(Icons.photo_library_outlined),
+                              leading: const Icon(PhosphorIconsRegular.images),
                               title: Text(
                                 'Photos de la fiche (${photos.length})',
                               ),
@@ -290,7 +290,7 @@ class _StockPartnerDetails extends StatelessWidget {
                       const SizedBox(height: 10),
                       if (historyCount == 0)
                         Empty(
-                          icon: Icons.receipt_long_outlined,
+                          icon: _WorkspaceIcons.registers,
                           title: isSupplier ? 'Aucun achat' : 'Aucune vente',
                           detail: 'Les opérations liées à cette fiche apparaîtront ici.',
                         ),
@@ -395,7 +395,7 @@ class _StockPartnerHistoryTile extends StatelessWidget {
               : IconButton(
                   onPressed: onOpenPhotos,
                   tooltip: 'Voir les photos jointes',
-                  icon: const Icon(Icons.photo_library_outlined),
+                  icon: const Icon(PhosphorIconsRegular.images),
                 ),
         ),
       ),

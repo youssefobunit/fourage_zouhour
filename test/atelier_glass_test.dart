@@ -11,12 +11,104 @@ const previewDirectory = String.fromEnvironment('ATELIER_PREVIEW_DIRECTORY');
 const previewFont = String.fromEnvironment('ATELIER_PREVIEW_FONT');
 
 void main() {
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+    for (final dark in [false, true]) {
+      testWidgets(
+        'wallpaper stays in place on ${platform.name} (dark: $dark)',
+        (tester) async {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = const Size(390, 784);
+          addTearDown(tester.view.resetDevicePixelRatio);
+          addTearDown(tester.view.resetPhysicalSize);
+          final frameKey = GlobalKey();
+          final navigator = GlobalKey<NavigatorState>();
+          final theme = dark ? atelierDarkTheme() : atelierTheme();
+          await tester.pumpWidget(
+            RepaintBoundary(
+              key: frameKey,
+              child: MaterialApp(
+                navigatorKey: navigator,
+                theme: theme.copyWith(
+                  platform: platform,
+                  scaffoldBackgroundColor: Colors.transparent,
+                ),
+                builder: (_, child) => AtelierLiquidStage(
+                  dark: dark,
+                  fixedWallpaper: true,
+                  child: child!,
+                ),
+                home: const Scaffold(body: Aura(child: SizedBox.expand())),
+              ),
+            ),
+          );
+          final stage = tester.element(find.byType(AtelierLiquidStage));
+          await tester.runAsync(() async {
+            await precacheImage(
+              AssetImage(
+                'assets/atelier-wallpaper-${dark ? 'dark' : 'light'}.png',
+              ),
+              stage,
+            );
+          });
+          await tester.pumpAndSettle();
+
+          Future<List<int>> sampleEdges() async {
+            final frame =
+                frameKey.currentContext!.findRenderObject()!
+                    as RenderRepaintBoundary;
+            return (await tester.runAsync(() async {
+              final image = await frame.toImage();
+              try {
+                final pixels = (await image.toByteData())!;
+                return [
+                  for (final y in [180, image.height - 9])
+                    for (final x in [8, image.width - 9])
+                      pixels.getUint32((y * image.width + x) * 4),
+                ];
+              } finally {
+                image.dispose();
+              }
+            }))!;
+          }
+
+          final wallpaper = await sampleEdges();
+          expect(wallpaper.toSet().length, greaterThan(1));
+          for (final page in [
+            const FormShell(
+              title: 'Ajouter un produit',
+              child: SizedBox(height: 72),
+            ),
+            const ManagementScreen(
+              title: 'Registres',
+              child: SizedBox.expand(),
+            ),
+          ]) {
+            navigator.currentState!.push<void>(
+              MaterialPageRoute(builder: (_) => page),
+            );
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(
+              await sampleEdges(),
+              everyElement(predicate<int>((pixel) => (pixel & 0xff) == 0xff)),
+            );
+            await tester.pumpAndSettle();
+            expect(await sampleEdges(), wallpaper);
+            navigator.currentState!.pop();
+            await tester.pumpAndSettle();
+            expect(await sampleEdges(), wallpaper);
+          }
+        },
+      );
+    }
+  }
+
   testWidgets('glass dashboard and mobile navigation work on a compact phone', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(320, 670));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    var openedFamilies = false;
+    var openedCategories = false;
     var page = 0;
     await tester.pumpWidget(
       MaterialApp(
@@ -27,22 +119,22 @@ void main() {
           child: testLiquidStage(context, child),
         ),
         home: dashboard(
-          onFamilies: () => openedFamilies = true,
+          onCategories: () => openedCategories = true,
           onNavigate: (value) => page = value,
         ),
       ),
     );
     await tester.pumpAndSettle();
     expect(find.text('Machines de l’atelier'), findsOneWidget);
-    final families = find.text('Familles');
-    await tester.ensureVisible(families);
+    final categories = find.text('Catégories');
+    await tester.ensureVisible(categories);
     await tester.pumpAndSettle();
-    final press = await tester.startGesture(tester.getCenter(families));
+    final press = await tester.startGesture(tester.getCenter(categories));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(openedFamilies, isFalse);
+    expect(openedCategories, isFalse);
     await press.up();
     await tester.pumpAndSettle();
-    expect(openedFamilies, isTrue);
+    expect(openedCategories, isTrue);
     await tester.tap(
       find.descendant(
         of: find.byType(MobileGlassNavigation),
@@ -175,10 +267,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(
-      find.text('Voici un aperçu de votre atelier aujourd’hui.'),
-      findsOneWidget,
-    );
+    expect(find.text('Bonjour, Youssef'), findsOneWidget);
     expect(find.text('Rechercher un produit, une machine, …'), findsOneWidget);
     expect(find.text('Accès rapide'), findsOneWidget);
     await tester.tap(find.byTooltip('Réduire le menu'));
@@ -342,6 +431,14 @@ void main() {
         final icons = FontLoader('MaterialIcons')
           ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
         await icons.load();
+        final workspaceIcons =
+            FontLoader('packages/phosphoricons_flutter/PhosphorRegular')
+              ..addFont(
+                rootBundle.load(
+                  'packages/phosphoricons_flutter/lib/fonts/Phosphor.ttf',
+                ),
+              );
+        await workspaceIcons.load();
         if (previewFont.isNotEmpty) {
           final loader = FontLoader('AtelierPreview')
             ..addFont(
@@ -358,6 +455,12 @@ void main() {
       );
 
       await capture(tester, theme, dashboard(), 'forage-ios-dashboard.png');
+      await capture(
+        tester,
+        darkTheme,
+        dashboard(),
+        'forage-ios-dashboard-dark.png',
+      );
       tester.view.physicalSize = const Size(1678, 896);
       await capture(
         tester,
@@ -408,7 +511,7 @@ Widget testLiquidStage(BuildContext context, Widget? child) {
 }
 
 Widget dashboard({
-  VoidCallback? onFamilies,
+  VoidCallback? onCategories,
   VoidCallback? onAnalytics,
   VoidCallback? onActivity,
   VoidCallback? onExport,
@@ -432,7 +535,7 @@ Widget dashboard({
     onMachines: () {},
     onTeam: () {},
     onValidation: () {},
-    onCategories: onFamilies ?? () {},
+    onCategories: onCategories ?? () {},
     onReviews: () {},
     forceDesktopLayout: desktop,
   );

@@ -2,9 +2,15 @@ part of 'main.dart';
 
 /// The lenses share the backdrop's coordinates and drawing resources.
 class AtelierLiquidStage extends StatefulWidget {
-  const AtelierLiquidStage({super.key, required this.child, this.dark = false});
+  const AtelierLiquidStage({
+    super.key,
+    required this.child,
+    this.dark = false,
+    this.fixedWallpaper = false,
+  });
   final Widget child;
   final bool dark;
+  final bool fixedWallpaper;
 
   @override
   State<AtelierLiquidStage> createState() => _AtelierLiquidStageState();
@@ -110,7 +116,20 @@ class _AtelierLiquidStageState extends State<AtelierLiquidStage> {
           reflection: opticsReady ? null : _reflectionAt(size),
           size: size,
           dark: widget.dark,
-          child: widget.child,
+          hasFixedWallpaper: widget.fixedWallpaper,
+          child: widget.fixedWallpaper
+              ? Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // Keep the wallpaper in stage coordinates, outside the
+                    // Navigator's animated route layers.
+                    const IgnorePointer(
+                      child: RepaintBoundary(child: _LiquidWallpaper()),
+                    ),
+                    widget.child,
+                  ],
+                )
+              : widget.child,
         ),
       );
     },
@@ -125,6 +144,7 @@ class _LiquidSceneData extends InheritedWidget {
     required this.reflection,
     required this.size,
     required this.dark,
+    this.hasFixedWallpaper = false,
     required super.child,
   });
 
@@ -134,6 +154,7 @@ class _LiquidSceneData extends InheritedWidget {
   final ui.Picture? reflection;
   final Size size;
   final bool dark;
+  final bool hasFixedWallpaper;
 
   static _LiquidSceneData? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<_LiquidSceneData>();
@@ -153,7 +174,8 @@ class _LiquidSceneData extends InheritedWidget {
       oldWidget.wallpaper != wallpaper ||
       oldWidget.reflection != reflection ||
       oldWidget.size != size ||
-      oldWidget.dark != dark;
+      oldWidget.dark != dark ||
+      oldWidget.hasFixedWallpaper != hasFixedWallpaper;
 }
 
 class _LiquidWallpaper extends StatelessWidget {
@@ -357,7 +379,7 @@ class _RenderLiquidLayer extends RenderProxyBox {
       ..setFloat(11, style.press)
       ..setFloat(12, style.opacity)
       ..setFloat(13, style.dark ? 1 : 0)
-      ..setImageSampler(0, texture);
+      ..setImageSampler(0, texture, filterQuality: FilterQuality.low);
     canvas.drawRect(bounds, Paint()..shader = shader);
   }
 

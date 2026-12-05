@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:cryptography/cryptography.dart';
+import 'package:path/path.dart' as path;
+
 import 'security_config.dart';
 
 class AppUpdate {
@@ -9,6 +12,113 @@ class AppUpdate {
 
   final String version;
   final String downloadUrl;
+}
+
+final class WindowsUpdate extends AppUpdate {
+  const WindowsUpdate._({
+    required super.version,
+    required super.downloadUrl,
+    required this.size,
+    required this.sha256,
+  });
+
+  final int size;
+  final String sha256;
+  static const _downloadTimeout = Duration(seconds: 30);
+
+  Future<void> startInstaller({
+    required void Function(double) onProgress,
+  }) async {
+    final temp = await Directory.systemTemp.createTemp('forage-update-');
+    final installer = File(path.join(temp.path, 'Forage-Zouhour-Setup.exe'));
+    final client = HttpClient()..connectionTimeout = _downloadTimeout;
+    try {
+      final response = await _download(client);
+      await saveVerifiedInstaller(
+        response.timeout(_downloadTimeout),
+        installer,
+        onProgress: onProgress,
+      );
+      await Process.start(installer.path, [
+        '/VERYSILENT',
+        '/NORESTART',
+        '/NORESTARTAPPLICATIONS',
+        '/SP-',
+        '/FORAGEPID=$pid',
+        '/FORAGEEXE=${Platform.resolvedExecutable}',
+        '/FORAGECWD=${Directory.current.path}',
+      ], mode: ProcessStartMode.detached);
+    } catch (_) {
+      await _discardInstaller(installer);
+      rethrow;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<HttpClientResponse> _download(HttpClient client) async {
+    var uri = Uri.parse(downloadUrl);
+    for (var attempt = 0; attempt < 4; attempt++) {
+      final request = await client.getUrl(uri).timeout(_downloadTimeout);
+      request.followRedirects = false;
+      final response = await request.close().timeout(_downloadTimeout);
+      if (response.statusCode == HttpStatus.ok) return response;
+      final location = response.headers.value(HttpHeaders.locationHeader);
+      if (!response.isRedirect || location == null) break;
+      final redirect = uri.resolve(location);
+      if (redirect.scheme != 'https' ||
+          redirect.port != 443 ||
+          redirect.userInfo.isNotEmpty ||
+          !const {
+            'release-assets.githubusercontent.com',
+            'objects.githubusercontent.com',
+          }.contains(redirect.host)) {
+        break;
+      }
+      await response.drain<void>().timeout(_downloadTimeout);
+      uri = redirect;
+    }
+    throw const HttpException('Téléchargement de la mise à jour indisponible.');
+  }
+
+  Future<void> saveVerifiedInstaller(
+    Stream<List<int>> bytes,
+    File installer, {
+    required void Function(double) onProgress,
+  }) async {
+    final hash = Sha256().toSync().newHashSink();
+    var received = 0;
+    final file = await installer.open(mode: FileMode.write);
+    try {
+      await for (final chunk in bytes) {
+        received += chunk.length;
+        if (received > size) throw const FormatException('Taille incorrecte.');
+        hash.add(chunk);
+        await file.writeFrom(chunk);
+        onProgress(received / size);
+      }
+      hash.close();
+      final digest = (await hash.hash()).bytes
+          .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+          .join();
+      if (received != size || digest != sha256) {
+        throw const FormatException(
+          'Le fichier téléchargé est incomplet ou altéré.',
+        );
+      }
+    } finally {
+      await file.close();
+    }
+  }
+
+  Future<void> _discardInstaller(File installer) async {
+    try {
+      if (await installer.exists()) await installer.delete();
+      await installer.parent.delete();
+    } on FileSystemException {
+      // Cleanup must not hide the download or installation error.
+    }
+  }
 }
 
 abstract final class GitHubUpdates {
@@ -27,6 +137,7 @@ abstract final class GitHubUpdates {
   static final _installerPattern = RegExp(
     r'^Forage-Zouhour-Setup-(\d{1,5}\.\d{1,5}\.\d{1,5})-(\d{1,5})\.exe$',
   );
+  static final _sha256Pattern = RegExp(r'^sha256:[a-fA-F0-9]{64}$');
 
   static Future<AppUpdate?> check() async {
     final windows = Platform.isWindows;
@@ -58,7 +169,10 @@ abstract final class GitHubUpdates {
     }
   }
 
-  static AppUpdate? windowsUpdateFrom(Object? release, String currentVersion) {
+  static WindowsUpdate? windowsUpdateFrom(
+    Object? release,
+    String currentVersion,
+  ) {
     if (release is! Map ||
         release['tag_name'] != _windowsTag ||
         release['draft'] != false ||
@@ -68,18 +182,32 @@ abstract final class GitHubUpdates {
     }
     final assets = release['assets'];
     if (assets is! List) return null;
-    AppUpdate? latest;
+    WindowsUpdate? latest;
     for (final asset in assets.whereType<Map>()) {
       final name = asset['name'];
       final url = asset['browser_download_url'];
-      if (name is! String || url is! String || asset['state'] != 'uploaded') {
+      final size = asset['size'];
+      final digest = asset['digest'];
+      if (name is! String ||
+          url is! String ||
+          asset['state'] != 'uploaded' ||
+          size is! int ||
+          size <= 0 ||
+          size > 256 * 1024 * 1024 ||
+          digest is! String ||
+          !_sha256Pattern.hasMatch(digest)) {
         continue;
       }
       final match = _installerPattern.firstMatch(name);
       if (match == null || !_isWindowsInstallerUrl(url, name)) continue;
       final version = '${match[1]}+${match[2]}';
       if (_isNewer(version, latest?.version ?? currentVersion)) {
-        latest = AppUpdate(version: version, downloadUrl: url);
+        latest = WindowsUpdate._(
+          version: version,
+          downloadUrl: url,
+          size: size,
+          sha256: digest.substring('sha256:'.length).toLowerCase(),
+        );
       }
     }
     return latest;
