@@ -25,11 +25,7 @@ ThemeData atelierTheme({String? fontFamily}) {
   final base = ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
-    fontFamily: fontFamily,
-  );
-  final outline = OutlineInputBorder(
-    borderRadius: BorderRadius.circular(16),
-    borderSide: const BorderSide(color: AppPalette.line),
+    fontFamily: fontFamily ?? 'Manrope',
   );
   return base.copyWith(
     scaffoldBackgroundColor: AppPalette.background,
@@ -38,18 +34,7 @@ ThemeData atelierTheme({String? fontFamily}) {
       bodyColor: AppPalette.text,
       displayColor: AppPalette.text,
     ),
-    inputDecorationTheme: InputDecorationTheme(
-      filled: true,
-      fillColor: const Color(0xE8E8F8FF),
-      labelStyle: const TextStyle(color: AppPalette.muted),
-      hintStyle: const TextStyle(color: AppPalette.muted),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-      border: outline,
-      enabledBorder: outline,
-      focusedBorder: outline.copyWith(
-        borderSide: const BorderSide(color: AppPalette.primary, width: 1.6),
-      ),
-    ),
+    inputDecorationTheme: _atelierInputTheme(scheme),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: SegmentedButton.styleFrom(
         foregroundColor: AppPalette.text,
@@ -168,11 +153,7 @@ ThemeData atelierDarkTheme({String? fontFamily}) {
     useMaterial3: true,
     brightness: Brightness.dark,
     colorScheme: scheme,
-    fontFamily: fontFamily,
-  );
-  final outline = OutlineInputBorder(
-    borderRadius: BorderRadius.circular(16),
-    borderSide: const BorderSide(color: line),
+    fontFamily: fontFamily ?? 'Manrope',
   );
   return base.copyWith(
     scaffoldBackgroundColor: canvas,
@@ -180,18 +161,7 @@ ThemeData atelierDarkTheme({String? fontFamily}) {
     dividerColor: line.withValues(alpha: .55),
     textTheme: base.textTheme.apply(bodyColor: text, displayColor: text),
     iconTheme: const IconThemeData(color: muted),
-    inputDecorationTheme: InputDecorationTheme(
-      filled: true,
-      fillColor: const Color(0xC9280A39),
-      labelStyle: const TextStyle(color: muted),
-      hintStyle: const TextStyle(color: muted),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-      border: outline,
-      enabledBorder: outline,
-      focusedBorder: outline.copyWith(
-        borderSide: const BorderSide(color: violet, width: 1.6),
-      ),
-    ),
+    inputDecorationTheme: _atelierInputTheme(scheme),
     dialogTheme: DialogThemeData(
       backgroundColor: const Color(0xFF210022),
       surfaceTintColor: Colors.transparent,
@@ -333,7 +303,7 @@ class _LiquidSelectField<T> extends StatelessWidget {
     return Opacity(
       opacity: enabled ? 1 : .56,
       child: InkWell(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(17),
         onTap: !enabled
             ? null
             : () async {
@@ -359,9 +329,10 @@ class _LiquidSelectField<T> extends StatelessWidget {
                 enabled: enabled,
                 isDense: compact ? true : decoration.isDense,
                 prefixIcon: decoration.prefixIcon ??
-                    (compact ? null : Icon(Icons.sell_outlined, color: scheme.primary)),
+                    (compact ? null : const Icon(PhosphorIconsRegular.listBullets, size: 19)),
                 suffixIcon: Icon(
-                  Icons.keyboard_arrow_down_rounded,
+                  PhosphorIconsRegular.caretDown,
+                  size: 16,
                   color: scheme.primary,
                 ),
                 suffixIconConstraints: compact
@@ -369,7 +340,10 @@ class _LiquidSelectField<T> extends StatelessWidget {
                     : null,
               ),
               child: selected == null
-                  ? const Text('Sélectionner…')
+                  ? Text(
+                      'Sélectionner…',
+                      style: TextStyle(color: scheme.onSurfaceVariant),
+                    )
                   : DefaultTextStyle.merge(
                       maxLines: isExpanded ? 2 : 1,
                       overflow: TextOverflow.ellipsis,
@@ -440,24 +414,18 @@ Future<DropdownMenuItem<T>?> _showLiquidSelectMenu<T>(
                 ),
                 child: Row(
                   children: [
-                    Icon(
-                      isSelected
-                          ? Icons.sell_rounded
-                          : _WorkspaceIcons.products,
-                      size: 19,
-                      color: isSelected ? scheme.primary : scheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 10),
                     Expanded(
                       child: DefaultTextStyle.merge(
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontWeight: FontWeight.w700),
                         child: item.child,
                       ),
                     ),
-                    if (isSelected)
-                      Icon(Icons.check_rounded, color: scheme.primary),
+                    if (isSelected) ...[
+                      const SizedBox(width: 10),
+                      Icon(PhosphorIconsRegular.check, size: 19, color: scheme.primary),
+                    ],
                   ],
                 ),
               );
@@ -1369,12 +1337,10 @@ class _LoginIdentity extends StatelessWidget {
     if (!dark) return _LoginDaylightIdentity(wide: wide);
     final accent = dark ? const Color(0xFFE46AFF) : AppPalette.primary;
     final logo = Image.asset(
-      'assets/app_logo.png',
+      'assets/app_logo_dark.png',
       width: wide ? 54 : 36,
       height: wide ? 54 : 36,
       excludeFromSemantics: true,
-      color: dark ? const Color(0xFFF4CEFF) : null,
-      colorBlendMode: BlendMode.srcIn,
     );
     final mark = _LoginGlassPanel(
       radius: wide ? 24 : 15,

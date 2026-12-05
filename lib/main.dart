@@ -7,6 +7,7 @@ import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show compute, listEquals, setEquals;
+import 'package:flutter/gestures.dart' show EagerGestureRecognizer;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
@@ -26,7 +27,6 @@ import 'package:cryptography/cryptography.dart';
 import 'package:excel_plus/excel_plus.dart' as xlsx;
 import 'package:file_saver/file_saver.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'app_updates.dart';
 import 'cloud_sync_client.dart';
@@ -38,6 +38,7 @@ import 'security_activity_page.dart';
 part 'catalog_and_filters.dart';
 part 'atelier_glass.dart';
 part 'atelier_dashboard.dart';
+part 'atelier_forms.dart';
 part 'atelier_liquid.dart';
 part 'stock_partners.dart';
 part 'validation_editing.dart';
@@ -4424,47 +4425,53 @@ class _ForageAppState extends State<ForageApp> {
   Future<void> _checkForUpdate() async {
     final available = await GitHubUpdates.check();
     if (!mounted || available == null) return;
-    final dismissed = Platform.isWindows
-        ? null
-        : await SecureAppPreferences.dismissedUpdateVersion();
-    if (!mounted || dismissed == available.version) return;
     setState(() => update = available);
   }
 
   Future<void> _startUpdate(AppUpdate available) async {
-    if (available is WindowsUpdate) {
-      if (updateProgress != null) return;
-      setState(() {
-        updateProgress = 0;
-        updateError = null;
-      });
-      try {
-        await available.startInstaller(onProgress: (progress) {
-          if (mounted) setState(() => updateProgress = progress);
-        });
-      } catch (_) {
-        if (mounted) {
-          setState(() {
-            updateProgress = null;
-            updateError = 'La mise à jour a échoué. Réessayez.';
-          });
-        }
-        return;
+    if (updateProgress != null) return;
+    setState(() {
+      updateProgress = 0;
+      updateError = null;
+    });
+    void onProgress(double progress) {
+      if (mounted) setState(() => updateProgress = progress);
+    }
+
+    String? error;
+    try {
+      switch (available) {
+        case WindowsUpdate():
+          await available.startInstaller(onProgress: onProgress);
+        case AndroidUpdate():
+          if (!await available.startInstaller(onProgress: onProgress)) {
+            error = 'Autorisez Forage Zouhour à installer cette mise à jour.';
+          }
       }
+    } on PlatformException catch (failure) {
+      error = switch (failure.code) {
+        'signature' => 'La signature de la mise à jour diffère de celle de votre application.',
+        'version' => 'Cette version Android est incompatible avec votre application.',
+        'permission' => 'Autorisez Forage Zouhour à installer cette mise à jour.',
+        _ => 'La mise à jour a échoué. Réessayez.',
+      };
+    } catch (_) {
+      error = 'La mise à jour a échoué. Réessayez.';
+    }
+    if (error == null && available is WindowsUpdate) {
       try {
         await database.close().timeout(const Duration(seconds: 5));
       } finally {
-        // The installer waits for this process to release the installed files.
+        // The Windows installer waits for this process to release its files.
         exit(0);
       }
     }
-    final opened = await launchUrl(
-      Uri.parse(available.downloadUrl),
-      mode: LaunchMode.externalApplication,
-    );
-    if (!opened) return;
-    await SecureAppPreferences.dismissUpdateVersion(available.version);
-    if (mounted) setState(() => update = null);
+    if (mounted) {
+      setState(() {
+        updateProgress = null;
+        updateError = error;
+      });
+    }
   }
 
   Future<void> loadUsers() async {
@@ -4662,6 +4669,7 @@ class _ForageAppState extends State<ForageApp> {
               : LoginPage(
                   onLogin: login,
                   onApprovedDeviceLogin: acceptApprovedDeviceLogin,
+                  signInWithEmail: false,
                 )
         : ForageHome(
             user: current!,
@@ -4670,6 +4678,7 @@ class _ForageAppState extends State<ForageApp> {
             onUserAdded: addUser,
             onUserUpdated: updateUser,
             onLogout: logout,
+            signInWithEmail: _usesCloud,
           ),
   );
 }
@@ -4777,6 +4786,8 @@ class _UpdateBanner extends StatelessWidget {
                       ? error ?? 'Mise à jour ${update.version} disponible'
                       : progress! < 1
                       ? 'Téléchargement… ${(progress! * 100).floor()} %'
+                      : update is AndroidUpdate
+                      ? 'Vérification du fichier…'
                       : 'Installation et redémarrage…',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
@@ -4821,9 +4832,11 @@ class LoginPage extends StatefulWidget {
     super.key,
     required this.onLogin,
     required this.onApprovedDeviceLogin,
+    this.signInWithEmail = true,
   });
   final Future<LoginResult> Function(String username, String password) onLogin;
   final Future<void> Function(LoginResult result) onApprovedDeviceLogin;
+  final bool signInWithEmail;
   @override
   State<LoginPage> createState() => _LoginPageState();
 }
@@ -5139,11 +5152,19 @@ class _LoginPageState extends State<LoginPage> {
               controller: email,
               enabled: !authenticating && !awaitingApproval,
               textInputAction: TextInputAction.next,
-              keyboardType: TextInputType.emailAddress,
+              keyboardType: widget.signInWithEmail
+                  ? TextInputType.emailAddress
+                  : TextInputType.text,
               autofillHints: const [AutofillHints.username],
-              decoration: const InputDecoration(
-                labelText: 'Adresse e-mail',
-                prefixIcon: Icon(PhosphorIconsRegular.envelopeSimple),
+              decoration: InputDecoration(
+                labelText: widget.signInWithEmail
+                    ? 'Adresse e-mail'
+                    : 'Nom d’utilisateur',
+                prefixIcon: Icon(
+                  widget.signInWithEmail
+                      ? PhosphorIconsRegular.envelopeSimple
+                      : PhosphorIconsRegular.identificationCard,
+                ),
               ),
             ),
             SizedBox(height: spaciousDaylight ? 16 : 12),
@@ -5360,6 +5381,7 @@ class ForageHome extends StatefulWidget {
     required this.onUserAdded,
     required this.onUserUpdated,
     required this.onLogout,
+    this.signInWithEmail = true,
   });
   final AppUser user;
   final List<AppUser> users;
@@ -5367,6 +5389,7 @@ class ForageHome extends StatefulWidget {
   final Future<AppUser> Function(AppUser) onUserAdded;
   final Future<void> Function(AppUser) onUserUpdated;
   final VoidCallback onLogout;
+  final bool signInWithEmail;
   @override
   State<ForageHome> createState() => _ForageHomeState();
 }
@@ -6450,6 +6473,7 @@ class _ForageHomeState extends State<ForageHome> {
       MaterialPageRoute(
         builder: (_) => MachineForm(
           categories: categories,
+          signInWithEmail: widget.signInWithEmail,
           products: products,
           users: widget.users,
           onUserAdded: widget.onUserAdded,
@@ -6991,6 +7015,7 @@ class _ForageHomeState extends State<ForageHome> {
           if (factory == null || output == null || initial.finishedAt == null) {
             return const FormShell(
               title: 'Production indisponible',
+              icon: _WorkspaceIcons.machines,
               child: Text('Une machine ou un produit lié à cette production est introuvable.'),
             );
           }
@@ -7482,6 +7507,7 @@ class _ForageHomeState extends State<ForageHome> {
       ),
       UsersPage(
         users: widget.user.isAdmin ? widget.users : [widget.user],
+        signInWithEmail: widget.signInWithEmail,
         admin: widget.user.isAdmin,
         onAdd: widget.onUserAdded,
         onUpdate: widget.onUserUpdated,
@@ -8993,6 +9019,7 @@ class _BackupPageState extends State<BackupPage> {
   @override
   Widget build(BuildContext context) => FormShell(
     title: 'Sauvegardes',
+    icon: PhosphorIconsRegular.database,
     subtitle: 'Protection des données de FORAGE ZOUHOUR',
     child: loading
         ? const Center(
@@ -9710,7 +9737,9 @@ class _DesktopBrand extends StatelessWidget {
   Widget _mark(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final logo = Image.asset(
-      'assets/app_logo.png',
+      scheme.brightness == Brightness.dark
+          ? 'assets/app_logo_dark.png'
+          : 'assets/app_logo.png',
       fit: BoxFit.contain,
       excludeFromSemantics: true,
     );
@@ -9722,17 +9751,7 @@ class _DesktopBrand extends StatelessWidget {
         dimension: 40,
         child: Padding(
           padding: const EdgeInsets.all(5),
-          child: scheme.brightness == Brightness.dark
-              ? ColorFiltered(
-                  colorFilter: const ColorFilter.matrix([
-                    .38, .62, .28, 0, 0,
-                    .17, .38, .14, 0, 0,
-                    .33, .69, .39, 0, 0,
-                    0, 0, 0, 1, 0,
-                  ]),
-                  child: logo,
-                )
-              : logo,
+          child: logo,
         ),
       ),
     );
@@ -11945,6 +11964,7 @@ class _TransactionPaymentsPageState extends State<TransactionPaymentsPage> {
               .toList();
     return FormShell(
       title: selectedSource == null ? 'Paiements' : selectedSource!.label,
+      icon: _WorkspaceIcons.payments,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -13517,12 +13537,16 @@ class _CategoryFormState extends State<CategoryForm> {
     title: widget.initial == null
         ? 'Ajouter une catégorie'
         : 'Modifier la catégorie',
+    icon: _WorkspaceIcons.categories,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         TextField(
           controller: name,
-          decoration: const InputDecoration(labelText: 'Nom de la catégorie *'),
+          decoration: const InputDecoration(
+            labelText: 'Nom de la catégorie *',
+            prefixIcon: Icon(_WorkspaceIcons.categories, size: 19),
+          ),
         ),
         const SizedBox(height: 14),
         ImageInput(
@@ -15547,6 +15571,7 @@ class UsersPage extends StatefulWidget {
     required this.onLoadSessions,
     required this.onOpenPayroll,
     required this.onOpenDeviceRequests,
+    this.signInWithEmail = true,
     this.loadLocalSecurityEvents,
   });
   final List<AppUser> users;
@@ -15556,6 +15581,7 @@ class UsersPage extends StatefulWidget {
   final Future<List<UserSession>> Function(String) onLoadSessions;
   final VoidCallback onOpenPayroll;
   final VoidCallback onOpenDeviceRequests;
+  final bool signInWithEmail;
   final Future<List<Map<String, dynamic>>> Function()? loadLocalSecurityEvents;
   @override
   State<UsersPage> createState() => _UsersPageState();
@@ -15565,7 +15591,9 @@ class _UsersPageState extends State<UsersPage> {
   Future<void> add() async {
     final user = await Navigator.push<AppUser>(
       context,
-      MaterialPageRoute(builder: (_) => const UserForm()),
+      MaterialPageRoute(
+        builder: (_) => UserForm(signInWithEmail: widget.signInWithEmail),
+      ),
     );
     if (user != null) {
       try {
@@ -15770,6 +15798,7 @@ class _StockTransferFormState extends State<StockTransferForm> {
   @override
   Widget build(BuildContext context) => FormShell(
     title: widget.initialDraft == null ? 'Transférer le stock' : 'Modifier le transfert',
+    icon: PhosphorIconsRegular.arrowsLeftRight,
     subtitle: 'Le transfert reste en brouillon jusqu’à sa validation.',
     child: Form(
       key: form,
@@ -15894,13 +15923,17 @@ class _DepotFormState extends State<DepotForm> {
   @override
   Widget build(BuildContext context) => FormShell(
     title: 'Ajouter un dépôt',
+    icon: _WorkspaceIcons.stock,
     child: Form(
       key: form,
       child: Column(
         children: [
           TextFormField(
             controller: name,
-            decoration: const InputDecoration(labelText: 'Nom du dépôt *'),
+            decoration: const InputDecoration(
+              labelText: 'Nom du dépôt *',
+              prefixIcon: Icon(_WorkspaceIcons.stock, size: 19),
+            ),
             validator: required,
           ),
           const SizedBox(height: 14),
@@ -15931,6 +15964,7 @@ class ProductKindPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => FormShell(
     title: 'Type de produit',
+    icon: _WorkspaceIcons.products,
     subtitle: 'Choisissez le type avant de renseigner le produit.',
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -16172,6 +16206,7 @@ class _ProductFormState extends State<ProductForm> {
   @override
   Widget build(BuildContext context) => FormShell(
     title: 'Ajouter un produit',
+    icon: _WorkspaceIcons.products,
     subtitle: widget.catalogType?.label ?? widget.kind.label,
     child: Form(
       key: form,
@@ -16183,7 +16218,10 @@ class _ProductFormState extends State<ProductForm> {
             controller: productNameInput,
             maxLength: 120,
             textCapitalization: TextCapitalization.words,
-            decoration: const InputDecoration(labelText: 'Nom du produit *'),
+            decoration: const InputDecoration(
+              labelText: 'Nom du produit *',
+              prefixIcon: Icon(_WorkspaceIcons.products, size: 19),
+            ),
             validator: required,
           ),
           const SizedBox(height: 14),
@@ -16411,7 +16449,10 @@ class _ProductFormState extends State<ProductForm> {
             const SizedBox(height: 12),
             TextFormField(
               controller: diameter,
-              decoration: const InputDecoration(labelText: 'Diamètre (mm) *'),
+              decoration: const InputDecoration(
+                labelText: 'Diamètre (mm) *',
+                prefixIcon: Icon(PhosphorIconsRegular.ruler, size: 19),
+              ),
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
               validator: positive,
             ),
@@ -16454,6 +16495,7 @@ class _ProductFormState extends State<ProductForm> {
             initialValue: initialDepotId,
             decoration: const InputDecoration(
               labelText: 'Dépôt du stock initial *',
+              prefixIcon: Icon(_WorkspaceIcons.stock, size: 19),
             ),
             items: widget.depots
                 .map(
@@ -16487,7 +16529,10 @@ class _ProductFormState extends State<ProductForm> {
         key: ValueKey(categoryId),
         initialValue: categoryId,
         isExpanded: true,
-        decoration: const InputDecoration(labelText: 'Catégorie *'),
+        decoration: const InputDecoration(
+          labelText: 'Catégorie *',
+          prefixIcon: Icon(_WorkspaceIcons.categories, size: 19),
+        ),
         items: [
           for (final item in _categories)
             DropdownMenuItem(value: item.id, child: Text(item.name)),
@@ -16507,7 +16552,10 @@ class _ProductFormState extends State<ProductForm> {
         key: ValueKey((category?.id, modelId)),
         initialValue: modelId,
         isExpanded: true,
-        decoration: const InputDecoration(labelText: 'Modèle *'),
+        decoration: const InputDecoration(
+          labelText: 'Modèle *',
+          prefixIcon: Icon(PhosphorIconsRegular.stack, size: 19),
+        ),
         items: [
           for (final model in models)
             DropdownMenuItem(value: model.id, child: Text(model.name)),
@@ -16639,12 +16687,16 @@ class _SupplierFormState extends State<SupplierForm> {
   @override
   Widget build(BuildContext context) => FormShell(
     title: 'Ajouter un fournisseur',
+    icon: PhosphorIconsRegular.truck,
     child: Column(
       children: [
         TextField(
           controller: name,
           onChanged: (_) => setState(() {}),
-          decoration: const InputDecoration(labelText: 'Nom'),
+          decoration: const InputDecoration(
+            labelText: 'Nom',
+            prefixIcon: Icon(PhosphorIconsRegular.identificationCard, size: 19),
+          ),
         ),
         if (name.text.trim().isNotEmpty) ...[
           const SizedBox(height: 12),
@@ -16653,6 +16705,7 @@ class _SupplierFormState extends State<SupplierForm> {
             keyboardType: TextInputType.phone,
             decoration: const InputDecoration(
               labelText: 'N° de téléphone (facultatif)',
+              prefixIcon: Icon(PhosphorIconsRegular.phone, size: 19),
             ),
           ),
         ],
@@ -16660,20 +16713,29 @@ class _SupplierFormState extends State<SupplierForm> {
         TextField(
           controller: company,
           onChanged: (_) => setState(() {}),
-          decoration: const InputDecoration(labelText: 'Nom de société'),
+          decoration: const InputDecoration(
+            labelText: 'Nom de société',
+            prefixIcon: Icon(PhosphorIconsRegular.buildings, size: 19),
+          ),
         ),
         if (company.text.trim().isNotEmpty) ...[
           const SizedBox(height: 12),
           TextField(
             controller: fax,
             keyboardType: TextInputType.phone,
-            decoration: const InputDecoration(labelText: 'Fax (facultatif)'),
+            decoration: const InputDecoration(
+              labelText: 'Fax (facultatif)',
+              prefixIcon: Icon(PhosphorIconsRegular.phone, size: 19),
+            ),
           ),
           const SizedBox(height: 12),
           TextField(
             controller: ice,
             keyboardType: TextInputType.number,
-            decoration: const InputDecoration(labelText: 'ICE (facultatif)'),
+            decoration: const InputDecoration(
+              labelText: 'ICE (facultatif)',
+              prefixIcon: Icon(PhosphorIconsRegular.identificationCard, size: 19),
+            ),
           ),
         ],
         const SizedBox(height: 12),
@@ -16753,6 +16815,7 @@ class _ClientFormState extends State<ClientForm> {
   @override
   Widget build(BuildContext context) => FormShell(
     title: 'Ajouter un client',
+    icon: PhosphorIconsRegular.identificationCard,
     child: Form(
       key: form,
       child: Column(
@@ -16760,7 +16823,10 @@ class _ClientFormState extends State<ClientForm> {
           TextFormField(
             controller: name,
             onChanged: (_) => setState(() {}),
-            decoration: const InputDecoration(labelText: 'Nom'),
+            decoration: const InputDecoration(
+              labelText: 'Nom',
+              prefixIcon: Icon(PhosphorIconsRegular.identificationCard, size: 19),
+            ),
           ),
           if (name.text.trim().isNotEmpty) ...[
             const SizedBox(height: 12),
@@ -16769,6 +16835,7 @@ class _ClientFormState extends State<ClientForm> {
               keyboardType: TextInputType.phone,
               decoration: const InputDecoration(
                 labelText: 'N° de téléphone (facultatif)',
+                prefixIcon: Icon(PhosphorIconsRegular.phone, size: 19),
               ),
             ),
           ],
@@ -16779,6 +16846,7 @@ class _ClientFormState extends State<ClientForm> {
             decoration: const InputDecoration(
               hintText: 'Société',
               labelText: 'Nom de société',
+              prefixIcon: Icon(PhosphorIconsRegular.buildings, size: 19),
             ),
           ),
           if (company.text.trim().isNotEmpty) ...[
@@ -16786,7 +16854,10 @@ class _ClientFormState extends State<ClientForm> {
             TextField(
               controller: ice,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'ICE (facultatif)'),
+              decoration: const InputDecoration(
+                labelText: 'ICE (facultatif)',
+                prefixIcon: Icon(PhosphorIconsRegular.identificationCard, size: 19),
+              ),
             ),
           ],
           const SizedBox(height: 12),
@@ -17006,6 +17077,7 @@ class _SaleFormState extends State<SaleForm> {
   @override
   Widget build(BuildContext context) => FormShell(
     title: widget.initialDraft == null ? 'Vente' : 'Modifier la vente',
+    icon: _WorkspaceIcons.sale,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -17345,6 +17417,7 @@ class _StockFormState extends State<StockForm> {
   @override
   Widget build(BuildContext context) => FormShell(
     title: widget.initialDraft == null ? 'Achat · Ajouter au stock' : 'Modifier l’achat',
+    icon: _WorkspaceIcons.purchase,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -17611,12 +17684,16 @@ class _PaymentFormState extends State<PaymentForm> {
     final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
+        icon: const Icon(PhosphorIconsRegular.buildings),
         title: const Text('Ajouter un compétiteur'),
         content: TextField(
           controller: name,
           autofocus: true,
           textCapitalization: TextCapitalization.words,
-          decoration: const InputDecoration(labelText: 'Nom du compétiteur *'),
+          decoration: const InputDecoration(
+            labelText: 'Nom du compétiteur *',
+            prefixIcon: Icon(PhosphorIconsRegular.buildings, size: 19),
+          ),
           onSubmitted: (value) => Navigator.pop(context, value.trim()),
         ),
         actions: [
@@ -17741,6 +17818,7 @@ class _PaymentFormState extends State<PaymentForm> {
   @override
   Widget build(BuildContext context) => FormShell(
     title: 'Paiement',
+    icon: _WorkspaceIcons.payments,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -17882,6 +17960,7 @@ class MachineForm extends StatefulWidget {
     required this.allowGallery,
     required this.depots,
     required this.available,
+    this.signInWithEmail = true,
   });
   final List<ProductCategory> categories;
   final List<Product> products;
@@ -17892,6 +17971,7 @@ class MachineForm extends StatefulWidget {
   final bool allowGallery;
   final List<Depot> depots;
   final int Function(String, String) available;
+  final bool signInWithEmail;
   @override
   State<MachineForm> createState() => _MachineFormState();
 }
@@ -17980,7 +18060,9 @@ class _MachineFormState extends State<MachineForm> {
     if (!widget.canManageUsers) return;
     final user = await Navigator.push<AppUser>(
       context,
-      MaterialPageRoute(builder: (_) => const UserForm()),
+      MaterialPageRoute(
+        builder: (_) => UserForm(signInWithEmail: widget.signInWithEmail),
+      ),
     );
     if (user != null && mounted) {
       final created = await widget.onUserAdded(user);
@@ -18071,6 +18153,7 @@ class _MachineFormState extends State<MachineForm> {
   Widget build(BuildContext context) {
     return FormShell(
       title: 'Ajouter une machine',
+      icon: _WorkspaceIcons.machines,
       child: Form(
         key: form,
         child: Column(
@@ -18094,6 +18177,7 @@ class _MachineFormState extends State<MachineForm> {
               controller: name,
               decoration: const InputDecoration(
                 labelText: 'Nom de la machine *',
+                prefixIcon: Icon(_WorkspaceIcons.machines, size: 19),
               ),
               validator: required,
             ),
@@ -18751,6 +18835,7 @@ class _StartOperationState extends State<StartOperation> {
   @override
   Widget build(BuildContext context) => FormShell(
     title: 'Démarrer une opération',
+    icon: PhosphorIconsRegular.playCircle,
     subtitle: widget.machine.name,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -19238,6 +19323,7 @@ class _FinishOperationState extends State<FinishOperation> {
       ),
     };
     return FormShell(
+      icon: _WorkspaceIcons.machines,
       title: external
           ? 'Modifier le travail externe'
           : '${widget.editing ? 'Modifier la production' : 'Terminer l’opération'} · ${step + 1}/3',
@@ -19846,37 +19932,66 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
 }
 
 class UserForm extends StatefulWidget {
-  const UserForm({super.key});
+  const UserForm({super.key, this.signInWithEmail = true});
+
+  final bool signInWithEmail;
   @override
   State<UserForm> createState() => _UserFormState();
 }
 
 class _UserFormState extends State<UserForm> {
   final form = GlobalKey<FormState>();
+  final patternField = GlobalKey<FormFieldState<List<int>>>();
   final full = TextEditingController();
   final email = TextEditingController();
   final user = TextEditingController();
   final password = TextEditingController();
   UserRole role = UserRole.operator;
+  var usesPattern = false;
+  var saving = false;
+
+  @override
+  void dispose() {
+    full.dispose();
+    email.dispose();
+    user.dispose();
+    password.dispose();
+    super.dispose();
+  }
+
   Future<void> save() async {
-    if (!(form.currentState?.validate() ?? false)) return;
-    if (!mounted) return;
-    Navigator.pop(
-      context,
-      AppUser(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
-        username: user.text.trim(),
-        password: password.text,
-        fullName: full.text.trim(),
-        email: email.text.trim().toLowerCase(),
-        role: role,
-      ),
+    if (saving || !(form.currentState?.validate() ?? false)) return;
+    final draft = AppUser(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      username: user.text.trim(),
+      password: usesPattern ? '' : password.text,
+      fullName: full.text.trim(),
+      email: email.text.trim().toLowerCase(),
+      role: role,
     );
+    if (!usesPattern) {
+      Navigator.pop(context, draft);
+      return;
+    }
+    final pattern = List<int>.of(patternField.currentState!.value!);
+    setState(() => saving = true);
+    try {
+      final identifier = widget.signInWithEmail ? draft.email : draft.username;
+      final secret = await passwordFromPattern(identifier, pattern);
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context, draft.copyWith(password: secret));
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => saving = false);
+      message(context, 'Impossible de préparer le schéma. Réessayez.');
+    }
   }
 
   @override
   Widget build(BuildContext context) => FormShell(
     title: 'Ajouter un utilisateur',
+    icon: PhosphorIconsRegular.userPlus,
     child: Form(
       key: form,
       child: Column(
@@ -19896,15 +20011,61 @@ class _UserFormState extends State<UserForm> {
           TextFormField(
             controller: email,
             keyboardType: TextInputType.emailAddress,
-            decoration: const InputDecoration(labelText: 'Adresse e-mail *'),
+            decoration: const InputDecoration(
+              labelText: 'Adresse e-mail *',
+              prefixIcon: Icon(PhosphorIconsRegular.envelopeSimple, size: 19),
+            ),
             validator: emailValidator,
           ),
-          const SizedBox(height: 12),
-          _GlassPasswordField(
-            controller: password,
-            decoration: const InputDecoration(labelText: 'Mot de passe *'),
-            validator: securePasswordValidator,
+          const SizedBox(height: 18),
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'Méthode de connexion *',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
           ),
+          const SizedBox(height: 8),
+          SegmentedButton<bool>(
+            expandedInsets: EdgeInsets.zero,
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(value: false, label: Text('Mot de passe')),
+              ButtonSegment(value: true, label: Text('Schéma')),
+            ],
+            selected: {usesPattern},
+            onSelectionChanged: saving
+                ? null
+                : (value) => setState(() => usesPattern = value.first),
+          ),
+          const SizedBox(height: 12),
+          if (usesPattern) ...[
+            _patternInput(
+              key: patternField,
+              instruction:
+                  'Dessinez un schéma de connexion (4 points minimum).',
+              validator: (value) =>
+                  (value?.length ?? 0) < 4 ? 'Reliez au moins 4 points.' : null,
+            ),
+            const SizedBox(height: 12),
+            _patternInput(
+              instruction: 'Redessinez le même schéma pour le confirmer.',
+              validator: (value) =>
+                  listEquals(value, patternField.currentState?.value) &&
+                      value != null &&
+                      value.length >= 4
+                  ? null
+                  : 'Les deux schémas doivent être identiques.',
+            ),
+          ] else
+            _GlassPasswordField(
+              controller: password,
+              decoration: const InputDecoration(
+                labelText: 'Mot de passe *',
+                prefixIcon: Icon(PhosphorIconsRegular.lockSimple, size: 19),
+              ),
+              validator: securePasswordValidator,
+            ),
           const SizedBox(height: 18),
           const Align(
             alignment: Alignment.centerLeft,
@@ -19925,13 +20086,15 @@ class _UserFormState extends State<UserForm> {
               ),
             ],
             selected: {role},
-            onSelectionChanged: (value) => setState(() => role = value.first),
+            onSelectionChanged: saving
+                ? null
+                : (value) => setState(() => role = value.first),
           ),
           const SizedBox(height: 18),
           SizedBox(
             width: double.infinity,
             child: FilledButton(
-              onPressed: save,
+              onPressed: saving ? null : save,
               child: const Text('Créer l’utilisateur'),
             ),
           ),
@@ -19939,13 +20102,65 @@ class _UserFormState extends State<UserForm> {
       ),
     ),
   );
+
+  Widget _patternInput({
+    Key? key,
+    required String instruction,
+    required FormFieldValidator<List<int>> validator,
+  }) => FormField<List<int>>(
+    key: key,
+    validator: validator,
+    builder: (field) => Glass(
+      radius: 20,
+      padding: const EdgeInsets.fromLTRB(12, 14, 12, 5),
+      child: Column(
+        children: [
+          PatternPad(
+            pattern: field.value ?? const [],
+            onChanged: saving ? null : field.didChange,
+            instruction: instruction,
+            size: 180,
+          ),
+          if (field.errorText case final error?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                  error,
+                  style: TextStyle(
+                    color: Theme.of(field.context).colorScheme.error,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
 }
 
 /// Nine-point pattern input drawn with one continuous finger gesture.
-class PatternPad extends StatelessWidget {
-  const PatternPad({super.key, required this.pattern, required this.onChanged});
+class PatternPad extends StatefulWidget {
+  const PatternPad({
+    super.key,
+    required this.pattern,
+    required this.onChanged,
+    this.instruction = 'Glissez le doigt entre les points (4 minimum).',
+    this.size = 230,
+  });
   final List<int> pattern;
   final ValueChanged<List<int>>? onChanged;
+  final String instruction;
+  final double size;
+
+  @override
+  State<PatternPad> createState() => _PatternPadState();
+}
+
+class _PatternPadState extends State<PatternPad> {
+  final trace = <int>[];
+  int? pointer;
 
   int? _pointAt(Offset offset, double side) {
     const count = 3;
@@ -19960,51 +20175,77 @@ class PatternPad extends StatelessWidget {
     return null;
   }
 
-  void _add(Offset offset, double side, {bool reset = false}) {
-    if (onChanged == null) return;
+  void _add(Offset offset, double side) {
     final point = _pointAt(offset, side);
-    if (point == null) return;
-    final next = reset ? <int>[] : List<int>.of(pattern);
-    if (!next.contains(point)) next.add(point);
-    onChanged!(next);
+    if (point == null || trace.contains(point)) return;
+    trace.add(point);
+    widget.onChanged?.call(List<int>.of(trace));
+  }
+
+  void _finish(int completedPointer) {
+    if (pointer == completedPointer) pointer = null;
   }
 
   @override
   Widget build(BuildContext context) {
     final dark = ForageAppearanceScope.of(context).isDark;
+    final enabled = widget.onChanged != null;
     return Column(
       children: [
         Text(
-          'Glissez le doigt entre les points (4 minimum).',
+          widget.instruction,
+          textAlign: TextAlign.center,
           style: TextStyle(color: dark ? const Color(0xFFE4C7EE) : null),
         ),
         const SizedBox(height: 10),
-        SizedBox(
-          width: 230,
-          height: 230,
-          child: LayoutBuilder(
-            builder: (context, constraints) => GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onPanStart: onChanged == null
-                  ? null
-                  : (details) => _add(
-                      details.localPosition,
-                      constraints.maxWidth,
-                      reset: true,
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final side = min(widget.size, constraints.maxWidth);
+            return SizedBox.square(
+              dimension: side,
+              child: RawGestureDetector(
+                // A pattern can begin vertically inside the scrolling form.
+                gestures: {
+                  if (enabled)
+                    EagerGestureRecognizer:
+                        GestureRecognizerFactoryWithHandlers<
+                          EagerGestureRecognizer
+                        >(EagerGestureRecognizer.new, (_) {}),
+                },
+                child: Listener(
+                  behavior: HitTestBehavior.opaque,
+                  onPointerDown: enabled
+                      ? (event) {
+                          if (pointer != null) return;
+                          pointer = event.pointer;
+                          trace.clear();
+                          _add(event.localPosition, side);
+                          if (trace.isEmpty) widget.onChanged?.call(const []);
+                        }
+                      : null,
+                  onPointerMove: enabled
+                      ? (event) {
+                          if (pointer == event.pointer) {
+                            _add(event.localPosition, side);
+                          }
+                        }
+                      : null,
+                  onPointerUp: (event) => _finish(event.pointer),
+                  onPointerCancel: (event) => _finish(event.pointer),
+                  child: CustomPaint(
+                    painter: _PatternPadPainter(
+                      List<int>.of(widget.pattern),
+                      dark: dark,
                     ),
-              onPanUpdate: onChanged == null
-                  ? null
-                  : (details) =>
-                        _add(details.localPosition, constraints.maxWidth),
-              child: CustomPaint(
-                painter: _PatternPadPainter(pattern, dark: dark),
-                child: const SizedBox.expand(),
+                    child: const SizedBox.expand(),
+                  ),
+                ),
               ),
-            ),
-          ),
+            );
+          },
         ),
         TextButton.icon(
-          onPressed: onChanged == null ? null : () => onChanged!(const []),
+          onPressed: enabled ? () => widget.onChanged?.call(const []) : null,
           icon: const Icon(Icons.refresh_rounded),
           label: const Text('Effacer le schéma'),
         ),
@@ -20083,23 +20324,27 @@ class ImageInput extends StatelessWidget {
       label: image == null ? null : label,
       child: _LiquidTapTarget(
         onTap: onTap,
-        radius: 18,
+        radius: 20,
         accent: scheme.primary,
+        idleOpacity: .86,
         child: AnimatedSize(
           duration: MediaQuery.disableAnimationsOf(context)
               ? Duration.zero
               : const Duration(milliseconds: 220),
           child: image == null
               ? Container(
-                  constraints: const BoxConstraints(minHeight: 118),
+                  constraints: const BoxConstraints(minHeight: 105),
                   alignment: Alignment.center,
-                  padding: const EdgeInsets.all(14),
+                  padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 14),
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const _AtelierIcon(Icons.add_a_photo_outlined, size: 46),
+                      _DashboardGlassIcon(
+                        PhosphorIconsRegular.imageSquare,
+                        scheme.primary,
+                        size: 49,
+                      ),
                       const SizedBox(width: 14),
-                      Flexible(
+                      Expanded(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -20108,7 +20353,8 @@ class ImageInput extends StatelessWidget {
                               label,
                               style: TextStyle(
                                 color: scheme.onSurface,
-                                fontWeight: FontWeight.w800,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
                               ),
                             ),
                             const SizedBox(height: 4),
@@ -20122,6 +20368,8 @@ class ImageInput extends StatelessWidget {
                           ],
                         ),
                       ),
+                      const SizedBox(width: 9),
+                      Icon(PhosphorIconsRegular.plus, size: 19, color: scheme.primary),
                     ],
                   ),
                 )
@@ -20131,7 +20379,7 @@ class ImageInput extends StatelessWidget {
                     height: 168,
                     width: double.infinity,
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(15),
+                      borderRadius: BorderRadius.circular(17),
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
@@ -20143,7 +20391,7 @@ class ImageInput extends StatelessWidget {
                           const Positioned(
                             right: 10,
                             bottom: 10,
-                            child: _AtelierIcon(Icons.edit_rounded, size: 36),
+                            child: _AtelierIcon(PhosphorIconsRegular.pencilSimple, size: 36),
                           ),
                         ],
                       ),
@@ -20177,10 +20425,17 @@ class MultiImageInput extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      OutlinedButton.icon(
-        onPressed: onTap,
-        icon: const Icon(Icons.add_photo_alternate_outlined),
-        label: Text(label),
+      SizedBox(
+        width: double.infinity,
+        child: OutlinedButton.icon(
+          onPressed: onTap,
+          icon: const Icon(PhosphorIconsRegular.paperclip, size: 19),
+          label: Text(label),
+          style: OutlinedButton.styleFrom(
+            alignment: AlignmentDirectional.centerStart,
+            minimumSize: const Size(0, 49),
+          ),
+        ),
       ),
       if (images.isNotEmpty && !showPreviews)
         Padding(
@@ -20222,20 +20477,13 @@ class MultiImageInput extends StatelessWidget {
                 Positioned(
                   top: 2,
                   right: 2,
-                  child: Material(
-                    color: Colors.white,
-                    shape: const CircleBorder(),
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: () => onRemove(index),
-                      child: const Padding(
-                        padding: EdgeInsets.all(3),
-                        child: Icon(
-                          Icons.close_rounded,
-                          size: 17,
-                          color: Color(0xFFB91C1C),
-                        ),
-                      ),
+                  child: IconButton(
+                    tooltip: 'Retirer la photo ${index + 1}',
+                    onPressed: () => onRemove(index),
+                    icon: const Icon(PhosphorIconsRegular.x, size: 17),
+                    style: IconButton.styleFrom(
+                      foregroundColor: Theme.of(context).colorScheme.error,
+                      minimumSize: const Size.square(36),
                     ),
                   ),
                 ),
@@ -20245,81 +20493,6 @@ class MultiImageInput extends StatelessWidget {
         ),
       ],
     ],
-  );
-}
-
-class FormShell extends StatelessWidget {
-  const FormShell({
-    super.key,
-    required this.title,
-    required this.child,
-    this.subtitle,
-  });
-  final String title;
-  final String? subtitle;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: Colors.transparent,
-    body: Aura(
-      child: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: Glass(
-                radius: 22,
-                depth: 1.65,
-                opacity: .81,
-                padding: const EdgeInsets.fromLTRB(6, 6, 12, 6),
-                child: Row(
-                  children: [
-                    const _AtelierBackButton(),
-                    const SizedBox(width: 11),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            title,
-                            style: const TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          if (subtitle case final description?) ...[
-                            const SizedBox(height: 3),
-                            Text(
-                              description,
-                              style: TextStyle(color: _atelierMuted(context)),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 30),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 620),
-                    child: Glass(
-                      padding: const EdgeInsets.all(18),
-                      child: child,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    ),
   );
 }
 

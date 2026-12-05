@@ -228,6 +228,111 @@ void main() {
     },
   );
 
+  testWidgets('a confirmed account pattern can be used on the login screen', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    AppUser? draft;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: atelierDarkTheme(),
+        builder: testLiquidStage,
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                draft = await Navigator.of(context).push<AppUser>(
+                  MaterialPageRoute(builder: (_) => const UserForm()),
+                );
+              },
+              child: const Text('Ouvrir le formulaire'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Ouvrir le formulaire'));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), 'Test opérateur');
+    await tester.enterText(fields.at(1), 'test.operateur');
+    await tester.enterText(fields.at(2), ' Test@Example.com ');
+    expect(find.text('Mot de passe *'), findsOneWidget);
+    await tester.tap(find.text('Schéma'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mot de passe *'), findsNothing);
+
+    Future<void> draw(Finder pad, List<int> points) async {
+      final board = find
+          .descendant(of: pad, matching: find.byType(CustomPaint))
+          .first;
+      await tester.ensureVisible(board);
+      await tester.pumpAndSettle();
+      final bounds = tester.getRect(board);
+      Offset point(int index) =>
+          bounds.topLeft +
+          Offset(
+            (index % 3 + .5) * bounds.width / 3,
+            (index ~/ 3 + .5) * bounds.height / 3,
+          );
+      final gesture = await tester.startGesture(point(points.first));
+      for (final index in points.skip(1)) {
+        await gesture.moveTo(point(index));
+      }
+      await gesture.up();
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> save() async {
+      final button = find.widgetWithText(FilledButton, 'Créer l’utilisateur');
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+
+    const pattern = [0, 3, 6, 7];
+    final pads = find.byType(PatternPad);
+    await draw(pads.first, pattern);
+    await draw(pads.last, [0, 1, 2, 5]);
+    await save();
+    expect(
+      find.text('Les deux schémas doivent être identiques.'),
+      findsOneWidget,
+    );
+    expect(draft, isNull);
+    await draw(pads.last, pattern);
+    await save();
+    expect(draft?.email, 'test@example.com');
+    expect(securePasswordValidator(draft?.password), isNull);
+
+    String? submitted;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: atelierDarkTheme(),
+        builder: testLiquidStage,
+        home: LoginPage(
+          onLogin: (_, secret) async {
+            submitted = secret;
+            return const LoginResult.failure(LoginFailure.invalidCredentials);
+          },
+          onApprovedDeviceLogin: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'Test@example.com');
+    await tester.tap(find.text('Schéma'));
+    await tester.pumpAndSettle();
+    await draw(find.byType(PatternPad), pattern);
+    final login = find.widgetWithText(FilledButton, 'Connexion');
+    await tester.ensureVisible(login);
+    await tester.tap(login);
+    await tester.pumpAndSettle();
+    expect(submitted, draft!.password);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('glass login gives the brand and form separate desktop space', (
     tester,
   ) async {
@@ -439,6 +544,9 @@ void main() {
                 ),
               );
         await workspaceIcons.load();
+        final manrope = FontLoader('Manrope')
+          ..addFont(rootBundle.load('assets/fonts/Manrope.ttf'));
+        await manrope.load();
         if (previewFont.isNotEmpty) {
           final loader = FontLoader('AtelierPreview')
             ..addFont(
@@ -497,6 +605,28 @@ void main() {
         ),
         'forage-photo-field-dark.png',
       );
+      final productForm = ProductForm(
+        kind: ProductKind.diameter,
+        catalogType: CatalogProductType.drillBit,
+        depots: const [],
+        categories: [
+          ProductCategory(
+            id: 'forets',
+            name: 'Forets',
+            productIds: const [],
+            image: Uint8List(0),
+            models: const [ProductModel(id: 'dth', name: 'DTH')],
+          ),
+        ],
+      );
+      await capture(
+        tester,
+        darkTheme,
+        productForm,
+        'ajouter-produit-windows.png',
+      );
+      tester.view.physicalSize = const Size(390, 844);
+      await capture(tester, theme, productForm, 'ajouter-produit-mobile.png');
     });
   }
 }

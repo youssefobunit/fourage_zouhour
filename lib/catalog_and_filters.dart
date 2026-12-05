@@ -205,6 +205,7 @@ class _CatalogModelEditorState extends State<_CatalogModelEditor> {
         if (members.contains(product.id)) product.id: product.displayReference,
     };
     return FormShell(
+      icon: PhosphorIconsRegular.stack,
       title: widget.initial == null
           ? 'Ajouter un modèle'
           : 'Modifier le modèle',
@@ -217,7 +218,10 @@ class _CatalogModelEditorState extends State<_CatalogModelEditor> {
             TextFormField(
               controller: _name,
               maxLength: 120,
-              decoration: const InputDecoration(labelText: 'Nom du modèle *'),
+              decoration: const InputDecoration(
+                labelText: 'Nom du modèle *',
+                prefixIcon: Icon(PhosphorIconsRegular.stack, size: 19),
+              ),
               validator: (text) {
                 final name = text?.trim() ?? '';
                 if (name.isEmpty ||
@@ -340,6 +344,7 @@ class _CatalogFamilyEditorState extends State<_CatalogFamilyEditor> {
 
   @override
   Widget build(BuildContext context) => FormShell(
+    icon: _WorkspaceIcons.categories,
     title: widget.initial == null
         ? 'Ajouter une famille'
         : 'Modifier la famille',

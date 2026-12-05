@@ -2,15 +2,22 @@ name: Android APK release
 
 on:
   push:
+    branches:
+      - ios-testflight
     tags:
       - 'v*'
   workflow_dispatch:
+
+concurrency:
+  group: forage-android-release
+  cancel-in-progress: false
 
 permissions:
   contents: write
 
 jobs:
   release:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.repository == 'youssefobunit/fourage_zouhour' && github.ref == 'refs/heads/ios-testflight')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,12 +45,38 @@ jobs:
           EOF
 
       - name: Build Android APK
+        id: build
         env:
           FORAGE_SIGNING_PROPERTIES: ${{ runner.temp }}/forage-signing.properties
-        run: flutter build apk --release
+        run: |
+          version=$(awk '/^version:/ { sub(/\+.*/, "", $2); print $2; exit }' pubspec.yaml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # Published Android builds use version codes above the local bootstrap build 20.
+          build_code=$((20 + GITHUB_RUN_NUMBER))
+          flutter build apk --release --build-name="$version" --build-number="$build_code"
+          apk="build/app/outputs/flutter-apk/Forage-Zouhour-Android-$version-$build_code.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$apk"
+          printf 'apk=%s\n' "$apk" >> "$GITHUB_OUTPUT"
 
       - name: Publish APK
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Publish to the Android in-app update channel
+        if: github.repository == 'youssefobunit/fourage_zouhour'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APK: ${{ steps.build.outputs.apk }}
+        run: |
+          tag=android-updates
+          if gh release view "$tag" --json assets > release.json; then
+            if ! jq -e --arg name "$(basename "$APK")" '.assets | any(.name == $name and .state == "uploaded")' release.json > /dev/null; then
+              gh release upload "$tag" "$APK"
+            fi
+          else
+            gh release create "$tag" "$APK" --title 'FORAGE ZOUHOUR · Android' --notes 'APK signés pour les mises à jour dans l’application.' --latest=false
+          fi

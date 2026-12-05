@@ -320,6 +320,7 @@ class _ReturnQuantityFormState extends State<_ReturnQuantityForm> {
 
   @override
   Widget build(BuildContext context) => FormShell(
+    icon: PhosphorIconsRegular.arrowsLeftRight,
     title: widget.title,
     subtitle: widget.summary,
     child: Form(
