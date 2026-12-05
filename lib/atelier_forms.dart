@@ -159,7 +159,32 @@ class FormShell extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
     final buttonStyle = theme.filledButtonTheme.style ?? const ButtonStyle();
+    final formTheme = theme.copyWith(
+      inputDecorationTheme: theme.inputDecorationTheme.copyWith(
+        fillColor: dark ? const Color(0xBF1A0929) : const Color(0xECFFFFFF),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 18,
+          vertical: 16,
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: buttonStyle.copyWith(
+          minimumSize: const WidgetStatePropertyAll(Size(0, 50)),
+          padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+          ),
+          foregroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.disabled)) {
+              return scheme.onSurfaceVariant;
+            }
+            return dark ? const Color(0xFFFFF6FF) : const Color(0xFF103D61);
+          }),
+          backgroundBuilder: _formActionButton,
+        ),
+      ),
+    );
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -167,82 +192,58 @@ class FormShell extends StatelessWidget {
         child: SafeArea(
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final wide = constraints.maxWidth >= 950;
-              final heading = _FormHeading(
-                title: title,
-                subtitle: subtitle,
-                icon: icon,
-                wide: wide,
-              );
-              final body = SingleChildScrollView(
+              final wide = constraints.maxWidth >= 720;
+              return SingleChildScrollView(
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
-                padding: EdgeInsets.only(bottom: wide ? 30 : 22),
-                child: Glass(
-                  radius: wide ? 32 : 24,
-                  depth: 1.03,
-                  opacity: .95,
-                  frosted: true,
-                  accent: scheme.primary,
-                  padding: EdgeInsets.all(wide ? 26 : 15),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: Theme(
-                      data: theme.copyWith(
-                        filledButtonTheme: FilledButtonThemeData(
-                          style: buttonStyle.copyWith(
-                            minimumSize: const WidgetStatePropertyAll(
-                              Size(0, 51),
-                            ),
-                            foregroundColor: WidgetStateProperty.resolveWith(
-                              (states) => states.contains(WidgetState.disabled)
-                                  ? scheme.onSurfaceVariant
-                                  : const Color(0xFFFDF8FF),
-                            ),
-                            backgroundBuilder: _formActionButton,
+                padding: EdgeInsets.symmetric(
+                  horizontal: wide ? 32 : 12,
+                  vertical: wide ? 36 : 12,
+                ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 720),
+                    child: Glass(
+                      radius: wide ? 30 : 23,
+                      depth: 1.02,
+                      accent: scheme.primary,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: dark
+                                ? const [Color(0xD3251434), Color(0xBB220A31)]
+                                : const [Color(0xF4FFFFFF), Color(0xD8ECF8FF)],
+                          ),
+                        ),
+                        child: Padding(
+                          padding: EdgeInsets.all(wide ? 27 : 15),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              _FormHeading(
+                                title: title,
+                                subtitle: subtitle,
+                                icon: icon,
+                                wide: wide,
+                              ),
+                              Padding(
+                                padding: EdgeInsets.only(
+                                  top: wide ? 22 : 16,
+                                  bottom: wide ? 24 : 17,
+                                ),
+                                child: Divider(
+                                  height: 1,
+                                  color: scheme.outline.withValues(alpha: .40),
+                                ),
+                              ),
+                              Theme(data: formTheme, child: child),
+                            ],
                           ),
                         ),
                       ),
-                      child: child,
                     ),
-                  ),
-                ),
-              );
-
-              return Align(
-                alignment: Alignment.topCenter,
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    wide ? 28 : 14,
-                    wide ? 30 : 9,
-                    wide ? 28 : 14,
-                    0,
-                  ),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: wide ? 1060 : 660),
-                    child: wide
-                        ? Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              SizedBox(
-                                width: 284,
-                                child: SingleChildScrollView(
-                                  padding: const EdgeInsets.only(bottom: 20),
-                                  child: heading,
-                                ),
-                              ),
-                              const SizedBox(width: 20),
-                              Expanded(child: body),
-                            ],
-                          )
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              heading,
-                              const SizedBox(height: 12),
-                              Expanded(child: body),
-                            ],
-                          ),
                   ),
                 ),
               );
@@ -271,11 +272,12 @@ class _FormHeading extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final radius = wide ? 30.0 : 22.0;
     final emblem = _DashboardGlassIcon(
       icon,
-      scheme.primary,
-      size: wide ? 72 : 41,
+      scheme.brightness == Brightness.dark
+          ? scheme.primary
+          : const Color(0xFF126593),
+      size: wide ? 50 : 38,
     );
     final labels = Column(
       mainAxisSize: MainAxisSize.min,
@@ -287,7 +289,7 @@ class _FormHeading extends StatelessWidget {
             title,
             style: theme.textTheme.headlineSmall?.copyWith(
               color: scheme.onSurface,
-              fontSize: wide ? 29 : 19,
+              fontSize: wide ? 29 : 20,
               fontWeight: FontWeight.w800,
               letterSpacing: wide ? -.88 : -.45,
               height: 1.14,
@@ -308,46 +310,35 @@ class _FormHeading extends StatelessWidget {
         ],
       ],
     );
-    return Glass(
-      radius: radius,
-      frosted: true,
-      accent: scheme.primary,
-      depth: 1.36,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(radius),
-          gradient: RadialGradient(
-            center: const Alignment(.88, -.9),
-            radius: .88,
-            colors: [scheme.primary.withValues(alpha: .19), Colors.transparent],
-          ),
-        ),
-        child: Padding(
-          padding: wide
-              ? const EdgeInsets.fromLTRB(21, 17, 21, 25)
-              : const EdgeInsets.fromLTRB(8, 9, 11, 9),
-          child: wide
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const _AtelierBackButton(),
-                    const SizedBox(height: 29),
-                    emblem,
-                    const SizedBox(height: 20),
-                    labels,
-                  ],
-                )
-              : Row(
-                  children: [
-                    const _AtelierBackButton(),
-                    const SizedBox(width: 10),
-                    Expanded(child: labels),
-                    const SizedBox(width: 9),
-                    emblem,
-                  ],
-                ),
-        ),
-      ),
+    return Row(
+      children: [
+        const _AtelierBackButton(),
+        const SizedBox(width: 12),
+        Expanded(child: labels),
+        const SizedBox(width: 12),
+        emblem,
+      ],
+    );
+  }
+}
+
+class _FormSubmit extends StatelessWidget {
+  const _FormSubmit({required this.label, required this.onPressed});
+
+  final String label;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final button = FilledButton.icon(
+      onPressed: onPressed,
+      icon: const Icon(PhosphorIconsRegular.check, size: 19),
+      label: Text(label, textAlign: TextAlign.center),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) => constraints.maxWidth < 470
+          ? SizedBox(width: double.infinity, child: button)
+          : Align(alignment: AlignmentDirectional.centerEnd, child: button),
     );
   }
 }
@@ -384,24 +375,30 @@ Widget _formActionButton(
                         Color(0xD36A2A8B),
                       ]
                     : const [
-                        Color(0xF2176AA4),
-                        Color(0xF313518B),
-                        Color(0xED1A689E),
+                        Color(0xF4ECFAFF),
+                        Color(0xF4B5DFF7),
+                        Color(0xF4D2F1FF),
                       ],
               ),
             ),
             child: DecoratedBox(
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(16),
-                gradient: const LinearGradient(
+                gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: [
-                    Color(0x42FFFFFF),
-                    Color(0x00FFFFFF),
-                    Color(0x15FFFFFF),
-                  ],
-                  stops: [0, .40, 1],
+                  colors: dark
+                      ? const [
+                          Color(0x42FFFFFF),
+                          Colors.transparent,
+                          Color(0x15FFFFFF),
+                        ]
+                      : const [
+                          Color(0x99FFFFFF),
+                          Colors.transparent,
+                          Color(0x3DFFFFFF),
+                        ],
+                  stops: const [0, .46, 1],
                 ),
               ),
               child: child,

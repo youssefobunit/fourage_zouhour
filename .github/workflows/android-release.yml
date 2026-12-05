@@ -58,6 +58,18 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk "$apk"
           printf 'apk=%s\n' "$apk" >> "$GITHUB_OUTPUT"
 
+      - name: Verify the update uses the original Forage signing certificate
+        env:
+          APK: ${{ steps.build.outputs.apk }}
+        run: |
+          apksigner=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -type f -name apksigner | sort -V | tail -n 1)
+          report=$("$apksigner" verify --print-certs "$APK")
+          signer=$(sed -En 's/^Signer #[0-9]+ certificate SHA-256 digest: //p' <<< "$report")
+          if [[ "$signer" != '675366284f45464408f276b3635e8eba6664eaf42d854002c2b393065aea8444' ]]; then
+            echo '::error::The signing key configured in GitHub does not match the original Forage Android release certificate.'
+            exit 1
+          fi
+
       - name: Publish APK
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2

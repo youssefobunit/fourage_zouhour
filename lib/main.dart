@@ -16509,12 +16509,9 @@ class _ProductFormState extends State<ProductForm> {
             validator: (value) => value == null ? 'Choisissez un dépôt.' : null,
           ),
           const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              onPressed: save,
-              child: const Text('Enregistrer le produit'),
-            ),
+          _FormSubmit(
+            onPressed: save,
+            label: 'Enregistrer le produit',
           ),
         ],
       ),
@@ -20091,12 +20088,9 @@ class _UserFormState extends State<UserForm> {
                 : (value) => setState(() => role = value.first),
           ),
           const SizedBox(height: 18),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              onPressed: saving ? null : save,
-              child: const Text('Créer l’utilisateur'),
-            ),
+          _FormSubmit(
+            onPressed: saving ? null : save,
+            label: 'Créer l’utilisateur',
           ),
         ],
       ),

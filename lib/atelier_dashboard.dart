@@ -58,17 +58,18 @@ class DashboardPage extends StatelessWidget {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
-    final product = dark ? const Color(0xFFDDA5FF) : const Color(0xFF1767A8);
-    final stock = dark ? const Color(0xFFD6B1EF) : const Color(0xFF137E90);
-    final machines = dark ? const Color(0xFFC3A2FF) : const Color(0xFF405CB6);
-    final categories = dark ? const Color(0xFFFFB6DB) : const Color(0xFF216C9D);
-    final team = dark ? const Color(0xFFF2A0F2) : const Color(0xFF365CA8);
+    const daylightBlue = Color(0xFF126593);
+    final product = dark ? const Color(0xFFDDA5FF) : daylightBlue;
+    final stock = dark ? const Color(0xFFD6B1EF) : daylightBlue;
+    final machines = dark ? const Color(0xFFC3A2FF) : daylightBlue;
+    final categories = dark ? const Color(0xFFFFB6DB) : daylightBlue;
+    final team = dark ? const Color(0xFFF2A0F2) : daylightBlue;
     final attention = pendingReviews == 0
-        ? primary
+        ? (dark ? primary : daylightBlue)
         : dark
         ? const Color(0xFFFFC597)
         : const Color(0xFFA75023);
-    final validation = dark ? const Color(0xFFE3C2FF) : const Color(0xFF316F91);
+    final validation = dark ? const Color(0xFFE3C2FF) : daylightBlue;
     final firstName = user.fullName.trim().split(RegExp(r'\s+')).first;
     final shortcuts = [
       (
