@@ -1,11 +1,42 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/material.dart' hide MaterialType;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:forage/cloud_sync_client.dart';
 import 'package:forage/main.dart';
 import 'package:path/path.dart' as path;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'atelier_glass_test.dart' show testLiquidStage;
+
+class _EmptyWorkshopDatabase extends AppDatabase {
+  @override
+  Future<WorkshopData> loadWorkshop() async => const WorkshopData(
+    products: [],
+    depots: [],
+    categories: [],
+    catalogFamilies: [],
+    machines: [],
+    operations: [],
+    stockAdditions: [],
+    suppliers: [],
+    clients: [],
+    competitors: [],
+    transactionPayments: [],
+    sales: [],
+    stockTransfers: [],
+    saleReturns: [],
+    payments: [],
+    received: {},
+  );
+
+  @override
+  Future<double> meterRate() async => 7;
+
+  @override
+  Future<void> setAutomaticBackupsEnabled(bool enabled) async {}
+}
 
 class _Cloud implements CloudSyncClient {
   @override
@@ -68,6 +99,54 @@ Future<void> _seed(AppDatabase database, String id) async {
 }
 
 void main() {
+  testWidgets('opening Équipe displays a member added on another device', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final database = _EmptyWorkshopDatabase();
+    var showMember = false;
+    final admin = AppUser(
+      id: 'admin',
+      username: 'admin',
+      password: '',
+      fullName: 'Administrateur',
+      admin: true,
+    );
+    final member = AppUser(
+      id: 'new-member',
+      username: 'new.member',
+      password: '',
+      fullName: 'Nouveau membre',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: atelierTheme(),
+        builder: testLiquidStage,
+        home: StatefulBuilder(
+          builder: (_, setState) => ForageHome(
+            user: admin,
+            users: showMember ? [admin, member] : [admin],
+            database: database,
+            onUserAdded: (user) async => user,
+            onUserUpdated: (_) async {},
+            onRefreshUsers: () async => setState(() => showMember = true),
+            onLogout: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(MobileGlassNavigation),
+        matching: find.text('Équipe'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(member.fullName), findsOneWidget);
+  });
+
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;
   late Directory folder;

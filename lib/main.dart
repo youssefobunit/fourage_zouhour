@@ -4305,6 +4305,7 @@ class _ForageAppState extends State<ForageApp> {
   late final AppDatabase database;
   bool get _usesCloud => widget.database == null;
   var users = <AppUser>[];
+  var _cloudUsersRequest = 0;
   AppUser? current;
   var loading = true;
   String? startupError;
@@ -4430,10 +4431,16 @@ class _ForageAppState extends State<ForageApp> {
   }
 
   Future<AppUser> addUser(AppUser user) async {
+    final account = current;
     final protected = _usesCloud
         ? await SupabaseAccounts.createUser(user)
         : await database.insertUser(user);
-    if (mounted) setState(() => users.add(protected));
+    if (mounted && current?.id == account?.id) {
+      _cloudUsersRequest++;
+      setState(() {
+        users = [...users.where((item) => item.id != protected.id), protected];
+      });
+    }
     return protected;
   }
 
@@ -4453,6 +4460,7 @@ class _ForageAppState extends State<ForageApp> {
   }
 
   Future<void> updateUser(AppUser user) async {
+    final account = current;
     late final AppUser protected;
     if (_usesCloud) {
       await SupabaseAccounts.updateUser(user);
@@ -4461,7 +4469,8 @@ class _ForageAppState extends State<ForageApp> {
     } else {
       protected = await database.updateUser(user);
     }
-    if (!mounted) return;
+    if (!mounted || current?.id != account?.id) return;
+    _cloudUsersRequest++;
     setState(() {
       final index = users.indexWhere((item) => item.id == user.id);
       if (index >= 0) users[index] = protected;
@@ -4469,28 +4478,48 @@ class _ForageAppState extends State<ForageApp> {
     });
   }
 
+  Future<void> _refreshCloudUsers() async {
+    final account = current;
+    if (!_usesCloud || account == null) return;
+    final request = ++_cloudUsersRequest;
+    try {
+      final cloudUsers = await SupabaseAccounts.loadUsers().timeout(
+        const Duration(seconds: 10),
+      );
+      // A newer request or save must take precedence over this response.
+      if (!mounted ||
+          current?.id != account.id ||
+          request != _cloudUsersRequest) {
+        return;
+      }
+      setState(() => users = cloudUsers);
+    } catch (_) {
+      // Keep the current list during outages. The next refresh will retry.
+    }
+  }
+
   Future<LoginResult> login(String username, String password) async {
     final result = _usesCloud
         ? await SupabaseAccounts.signIn(username, password)
         : await database.authenticate(username, password);
-    if (result.succeeded && mounted) setState(() => current = result.user);
-    if (result.succeeded && _usesCloud) {
-      final cloudUsers = await SupabaseAccounts.loadUsers();
-      if (mounted) setState(() => users = cloudUsers);
-    }
+    await _completeLogin(result);
     return result;
   }
 
   /// Finishes a device-login request which was approved while the login page
   /// was open.  We deliberately do not call [login] again here: doing that
   /// would create a new device request and require a second approval.
-  Future<void> acceptApprovedDeviceLogin(LoginResult result) async {
-    if (!result.succeeded || !mounted) return;
-    setState(() => current = result.user);
-    if (_usesCloud) {
-      final cloudUsers = await SupabaseAccounts.loadUsers();
-      if (mounted) setState(() => users = cloudUsers);
-    }
+  Future<void> acceptApprovedDeviceLogin(LoginResult result) =>
+      _completeLogin(result);
+
+  Future<void> _completeLogin(LoginResult result) async {
+    final user = result.user;
+    if (user == null || !mounted) return;
+    setState(() {
+      current = user;
+      if (_usesCloud) users = [user];
+    });
+    await _refreshCloudUsers();
   }
 
   Future<void> logout() async {
@@ -4498,7 +4527,13 @@ class _ForageAppState extends State<ForageApp> {
       try {
         await SupabaseAccounts.signOut();
       } finally {
-        if (mounted) setState(() => current = null);
+        _cloudUsersRequest++;
+        if (mounted) {
+          setState(() {
+            current = null;
+            users = [];
+          });
+        }
       }
     } else {
       final user = current;
@@ -4598,6 +4633,9 @@ class _ForageAppState extends State<ForageApp> {
             database: database,
             onUserAdded: addUser,
             onUserUpdated: updateUser,
+            onRefreshUsers: _usesCloud && current!.isAdmin
+                ? _refreshCloudUsers
+                : null,
             onLogout: logout,
             signInWithEmail: _usesCloud,
           ),
@@ -5302,6 +5340,7 @@ class ForageHome extends StatefulWidget {
     required this.onUserAdded,
     required this.onUserUpdated,
     required this.onLogout,
+    this.onRefreshUsers,
     this.signInWithEmail = true,
   });
   final AppUser user;
@@ -5309,6 +5348,7 @@ class ForageHome extends StatefulWidget {
   final AppDatabase database;
   final Future<AppUser> Function(AppUser) onUserAdded;
   final Future<void> Function(AppUser) onUserUpdated;
+  final Future<void> Function()? onRefreshUsers;
   final VoidCallback onLogout;
   final bool signInWithEmail;
   @override
@@ -5401,9 +5441,11 @@ class _ForageHomeState extends State<ForageHome> {
       return;
     }
     _cloudSyncInProgress = true;
+    var openLegacyImport = false;
     try {
       if (widget.database.cloudSync != null) {
         final current = await SupabaseAccounts.currentUser();
+        if (!mounted) return;
         if (current == null ||
             current.id != widget.user.id ||
             !current.canLogIn ||
@@ -5414,6 +5456,7 @@ class _ForageHomeState extends State<ForageHome> {
           widget.onLogout();
           return;
         }
+        unawaited(widget.onRefreshUsers?.call());
       }
       final changed = await widget.database
           .synchronizeWithCloud(importLegacy: importLegacy)
@@ -5427,7 +5470,12 @@ class _ForageHomeState extends State<ForageHome> {
         );
       }
     } on _LegacySyncRequired {
-      if (mounted && (!_syncDeniedShown || showStatus)) _offerLegacyImport();
+      if (mounted && showStatus && widget.user.isAdmin && !importLegacy) {
+        _syncDeniedShown = true;
+        openLegacyImport = true;
+      } else if (mounted && (!_syncDeniedShown || showStatus)) {
+        _offerLegacyImport();
+      }
     } on _SyncAccountChanged {
       _showSyncNotice(
         'Des modifications locales sont en attente pour le compte précédent.',
@@ -5456,6 +5504,7 @@ class _ForageHomeState extends State<ForageHome> {
       _cloudSyncInProgress = false;
       if (mounted && reload && loading) await loadWorkshop();
     }
+    if (mounted && openLegacyImport) await _confirmLegacyImport();
   }
 
   void _showSyncNotice(String notice, bool showStatus) {
@@ -5466,18 +5515,26 @@ class _ForageHomeState extends State<ForageHome> {
 
   void _offerLegacyImport() {
     _syncDeniedShown = true;
+    final scheme = Theme.of(context).colorScheme;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: const Text(
         'Des données enregistrées avec l’ancienne version attendent leur premier import.',
       ),
       duration: const Duration(seconds: 15),
       action: widget.user.isAdmin
-          ? SnackBarAction(label: 'Vérifier', onPressed: _confirmLegacyImport)
+          ? SnackBarAction(
+              label: 'Vérifier',
+              textColor: scheme.brightness == Brightness.dark
+                  ? scheme.primary
+                  : AppPalette.primaryDark,
+              onPressed: _confirmLegacyImport,
+            )
           : null,
     ));
   }
 
   Future<void> _confirmLegacyImport() async {
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -7275,6 +7332,14 @@ class _ForageHomeState extends State<ForageHome> {
     if (mounted) setState(() => meterRate = rate);
   }
 
+  void _selectSection(int next) {
+    if (section == next) return;
+    setState(() => section = next);
+    if (next == 4 && widget.user.isAdmin) {
+      unawaited(widget.onRefreshUsers?.call());
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (loading) {
@@ -7434,11 +7499,11 @@ class _ForageHomeState extends State<ForageHome> {
         productCount: products.length,
         machineCount: machines.length,
         pendingReviews: operations.where((op) => op.needsReview).length,
-        onProducts: () => setState(() => section = 1),
-        onStock: () => setState(() => section = 2),
-        onMachines: () => setState(() => section = 3),
-        onTeam: () => setState(() => section = 4),
-        onValidation: () => setState(() => section = 5),
+        onProducts: () => _selectSection(1),
+        onStock: () => _selectSection(2),
+        onMachines: () => _selectSection(3),
+        onTeam: () => _selectSection(4),
+        onValidation: () => _selectSection(5),
         onCategories: () => _openCategories(context),
         onReviews: () => _openReviews(context),
       ),
@@ -7565,9 +7630,9 @@ class _ForageHomeState extends State<ForageHome> {
                   title: titles[section],
                   user: widget.user,
                   section: section,
-                  onSectionChanged: (value) => setState(() => section = value),
+                  onSectionChanged: _selectSection,
                   onLogout: widget.onLogout,
-                  onOpenTeam: () => setState(() => section = 4),
+                  onOpenTeam: () => _selectSection(4),
                   onOpenBackups: () => _openBackups(context),
                   onOpenAnalytics: () => _openAnalytics(context),
                   canAccessAnalytics: widget.user.canAccess(AppPage.analytics),
@@ -7582,7 +7647,7 @@ class _ForageHomeState extends State<ForageHome> {
                       title: titles[section],
                       user: widget.user,
                       onLogout: widget.onLogout,
-                      onOpenTeam: () => setState(() => section = 4),
+                      onOpenTeam: () => _selectSection(4),
                       onOpenBackups: () => _openBackups(context),
                       onOpenAnalytics: () => _openAnalytics(context),
                       onOpenActivity: () => _openReviews(context),
@@ -7602,7 +7667,7 @@ class _ForageHomeState extends State<ForageHome> {
           ? null
           : MobileGlassNavigation(
               index: section,
-              onTap: (value) => setState(() => section = value),
+              onTap: _selectSection,
               showTeam: widget.user.isAdmin,
             ),
     );
