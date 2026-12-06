@@ -42,6 +42,7 @@ part 'atelier_forms.dart';
 part 'atelier_liquid.dart';
 part 'stock_partners.dart';
 part 'validation_editing.dart';
+part 'workshop_sync.dart';
 
 late final DeviceIdentity appDevice;
 
@@ -2187,6 +2188,7 @@ class AppDatabase {
   final String? _databasePath;
   final CloudSyncClient? cloudSync;
   late final Future<Database> _database = _open();
+  Future<bool>? _activeSync;
 
   Future<Database> _open() async {
     final database = await openDatabase(
@@ -2583,13 +2585,17 @@ class AppDatabase {
     for (final table in _syncTables) {
       for (final action in const ['INSERT', 'UPDATE', 'DELETE']) {
         batch.execute('''
-          CREATE TRIGGER IF NOT EXISTS sync_dirty_${table}_$action
+          CREATE TRIGGER IF NOT EXISTS sync_generation_${table}_$action
           AFTER $action ON $table
           BEGIN
             INSERT OR REPLACE INTO app_settings (key, value)
             VALUES ('cloud_sync_dirty', 'true');
+            INSERT INTO app_settings (key, value)
+            VALUES ('cloud_sync_generation', '1')
+            ON CONFLICT(key) DO UPDATE SET value = cast(value as integer) + 1;
           END
         ''');
+        batch.execute('DROP TRIGGER IF EXISTS sync_dirty_${table}_$action');
       }
     }
     await batch.commit(noResult: true);
@@ -2611,53 +2617,16 @@ class AppDatabase {
     await database.execute('ALTER TABLE $table ADD COLUMN $definition');
   }
 
-  Future<bool> synchronizeWithCloud({bool preferRemote = false}) async {
-    final client = cloudSync;
-    if (client == null) return false;
-    // Windows keeps a local mirror while the app is open. Full snapshots can
-    // include many photos and serializing them on the UI isolate is unsafe on
-    // this platform. Cloud sync still runs normally on iOS and Android.
-    if (Platform.isWindows) return false;
-
-    final database = await _database;
-    final dirtyRows = await database.query(
-      'app_settings',
-      columns: ['value'],
-      where: 'key = ?',
-      whereArgs: const ['cloud_sync_dirty'],
-      limit: 1,
-    );
-    final dirty = dirtyRows.isNotEmpty && dirtyRows.single['value'] == 'true';
-    final hasLocalWorkshop = await _hasLocalWorkshopRecords(database);
-    final remote = await client.download();
-
-    // A complete remote snapshot can contain product photographs. Replacing
-    // every local table on *every* login was expensive enough to freeze the
-    // Windows window. A mirror is restored only on a genuinely empty device;
-    // afterwards this device keeps its local copy and uploads its own edits.
-    if (remote != null &&
-        !hasLocalWorkshop &&
-        (!dirty || preferRemote)) {
-      await replaceFromSyncSnapshot(remote);
-    } else if (remote == null || dirty) {
-      await client.upload(await exportSyncSnapshot());
+  Future<bool> synchronizeWithCloud({bool importLegacy = false}) {
+    if (cloudSync == null) return Future.value(false);
+    final active = _activeSync;
+    if (active != null) {
+      return importLegacy
+          ? active.then((_) => synchronizeWithCloud(importLegacy: true))
+          : active;
     }
-
-    await (await _database).insert('app_settings', {
-      'key': 'cloud_sync_dirty',
-      'value': 'false',
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
-    return true;
-  }
-
-  Future<bool> _hasLocalWorkshopRecords(Database database) async {
-    // The default depot exists even in a new installation, so it cannot be
-    // used to decide whether this device already holds a workshop mirror.
-    for (final table in _syncTables.where((table) => table != 'depots')) {
-      final row = await database.query(table, columns: const ['id'], limit: 1);
-      if (row.isNotEmpty) return true;
-    }
-    return false;
+    return _activeSync = _syncWorkshop(importLegacy: importLegacy)
+        .whenComplete(() => _activeSync = null);
   }
 
   /// Rebuilds this device's local mirror from Supabase without ever uploading
@@ -2665,15 +2634,13 @@ class AppDatabase {
   /// prevents the Windows app from starting.
   Future<bool> restoreLocalMirrorFromCloud() async {
     final client = cloudSync;
-    if (client == null) return false;
-    final remote = await client.download();
-    if (remote == null) return false;
-    await replaceFromSyncSnapshot(remote);
-    await (await _database).insert('app_settings', {
-      'key': 'cloud_sync_dirty',
-      'value': 'false',
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
-    return true;
+    final account = client?.accountId;
+    if (client == null || account == null || _activeSync != null) return false;
+    final state = await _workshopSyncState(await _database);
+    if (state.dirty) throw const _LegacySyncRequired();
+    final remote = await client.read(account);
+    if (remote.snapshot == null) return false;
+    return _adoptSyncedWorkshop(account, state, remote);
   }
 
   Future<void> close() async {
@@ -3034,16 +3001,8 @@ class AppDatabase {
     });
   }
 
-  /// Returns a transport-neutral snapshot for a future sync provider.
-  Future<Map<String, List<Map<String, Object?>>>> exportSyncSnapshot() async {
-    final database = await _database;
-    final data = <String, List<Map<String, Object?>>>{};
-    for (final table in _syncTables) {
-      final rows = await database.query(table);
-      data[table] = rows.map((row) => _cloudRow(table, row)).toList();
-    }
-    return data;
-  }
+  Future<SyncSnapshot> exportSyncSnapshot() async =>
+      compute(_encodeWorkshopSnapshot, await _readWorkshopRows(await _database));
 
   /// Replaces the local mirror after a signed-in owner downloads their
   /// workspace from a trusted sync provider. It is transactional so a partial download can
@@ -3051,50 +3010,12 @@ class AppDatabase {
   Future<void> replaceFromSyncSnapshot(
     Map<String, List<Map<String, Object?>>> cloudData,
   ) async {
-    if (_syncTables.any(
-      (table) => table != 'catalog_families' && !cloudData.containsKey(table),
-    )) {
-      throw const FormatException('La sauvegarde distante est incomplète.');
-    }
-    await (await _database).transaction((transaction) async {
-      for (final table in _syncTables.reversed) {
-        await transaction.delete(table);
-      }
-      for (final table in _syncTables) {
-        for (final row in cloudData[table] ?? const []) {
-          await transaction.insert(table, _cloudRowForDatabase(table, row));
-        }
-      }
-      await transaction.insert('depots', const {
-        'id': _generalDepotId,
-        'name': 'Stock général',
-        'image': null,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    });
+    final rows = await compute(_decodeWorkshopSnapshot, cloudData);
+    await (await _database).transaction((transaction) =>
+        _replaceWorkshopRows(transaction, rows));
   }
 
-  Map<String, Object?> _cloudRow(String table, Map<String, Object?> row) {
-    final result = <String, Object?>{};
-    for (final entry in row.entries) {
-      if (table == 'products' &&
-          const {'production_input', 'production_output', 'catalog_type', 'note'}.contains(entry.key) &&
-          entry.value == null) {
-        continue;
-      }
-      // SQLite returns BLOB values as Uint8List. JSON cannot represent raw
-      // bytes, so encode them for the shared Supabase snapshot. The `images`
-      // fields are already JSON arrays of Base64 strings and pass through
-      // unchanged.
-      result[entry.key] = entry.value is Uint8List
-          ? base64Encode(compactImageForStorage(entry.value as Uint8List))
-          : entry.key == 'images' && entry.value is String
-          ? compactImageListJson(entry.value as String)
-          : entry.value;
-    }
-    return result;
-  }
-
-  Map<String, Object?> _cloudRowForDatabase(
+  static Map<String, Object?> _cloudRowForDatabase(
     String table,
     Map<String, Object?> row,
   ) {
@@ -5435,22 +5356,15 @@ class _ForageHomeState extends State<ForageHome> {
     // first usable frame hostage.
     await loadWorkshop();
     if (!mounted) return;
-    // The full snapshot synchronizer is intentionally disabled for Windows
-    // startup. A workshop with images can make the Windows process consume
-    // all CPU while it serializes the snapshot, leaving the native window
-    // marked as "not responding". Mobile keeps automatic cloud sync; Windows
-    // stays immediately usable and opens its local mirror first.
-    if (Platform.isWindows) {
-      if (widget.user.isAdmin) unawaited(_pollDeviceRequests());
-      return;
+    if (widget.database.cloudSync != null) {
+      _cloudSyncTimer = Timer.periodic(
+        const Duration(seconds: 30),
+        (_) => _synchronizeWorkshop(),
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_synchronizeWorkshop());
+      });
     }
-    _cloudSyncTimer = Timer.periodic(
-      const Duration(seconds: 30),
-      (_) => _synchronizeWorkshop(),
-    );
-    Timer(const Duration(milliseconds: 900), () {
-      if (mounted) unawaited(_synchronizeWorkshop(preferRemote: true));
-    });
     if (widget.user.isAdmin) {
       await _pollDeviceRequests();
       _deviceRequestTimer = Timer.periodic(
@@ -5476,13 +5390,22 @@ class _ForageHomeState extends State<ForageHome> {
     }
   }
 
-  Future<void> _synchronizeWorkshop({bool preferRemote = false}) async {
-    if (_cloudSyncInProgress) return;
+  Future<void> _synchronizeWorkshop({
+    bool importLegacy = false,
+    bool reload = false,
+    bool showStatus = false,
+  }) async {
+    if (_cloudSyncInProgress) {
+      if (reload) await loadWorkshop();
+      if (mounted && showStatus) message(context, 'Synchronisation en cours.');
+      return;
+    }
     _cloudSyncInProgress = true;
     try {
       if (widget.database.cloudSync != null) {
         final current = await SupabaseAccounts.currentUser();
         if (current == null ||
+            current.id != widget.user.id ||
             !current.canLogIn ||
             current.effectiveRole != widget.user.effectiveRole ||
             current.isDeveloper != widget.user.isDeveloper ||
@@ -5492,29 +5415,91 @@ class _ForageHomeState extends State<ForageHome> {
           return;
         }
       }
-      await widget.database
-          .synchronizeWithCloud(preferRemote: preferRemote)
-          .timeout(const Duration(seconds: 10));
+      final changed = await widget.database
+          .synchronizeWithCloud(importLegacy: importLegacy)
+          .timeout(const Duration(seconds: 45));
       _syncDeniedShown = false;
-    } on PostgrestException catch (error) {
-      if (mounted && !_syncDeniedShown) {
-        _syncDeniedShown = true;
+      if (mounted && (changed || reload)) await loadWorkshop();
+      if (mounted && showStatus) {
         message(
           context,
-          'Le serveur a refusé la synchronisation. Vos modifications ne sont pas enregistrées sur le serveur. Contactez l’administrateur.',
+          'Vérification du catalogue terminée.',
         );
       }
-      if (error.code == '42501' && mounted) {
-        widget.onLogout();
-        return;
-      }
+    } on _LegacySyncRequired {
+      if (mounted && (!_syncDeniedShown || showStatus)) _offerLegacyImport();
+    } on _SyncAccountChanged {
+      _showSyncNotice(
+        'Des modifications locales sont en attente pour le compte précédent.',
+        showStatus,
+      );
+    } on _SyncConflict {
+      _showSyncNotice(
+        'Des fiches ont changé sur plusieurs appareils. Vos modifications restent sur cet appareil.',
+        showStatus,
+      );
+    } on CloudSyncAccessDenied {
+      if (mounted) widget.onLogout();
+    } on PostgrestException catch (error) {
+      _showSyncNotice(
+        error.code == 'PGRST202'
+            ? 'La synchronisation attend la mise à jour du serveur.'
+            : 'Le serveur a refusé la synchronisation. Les modifications restent sur cet appareil.',
+        showStatus,
+      );
     } catch (_) {
-      // The local database remains usable while a device is offline. The
-      // periodic retry will upload the pending changes after reconnection.
+      _showSyncNotice(
+        'Synchronisation indisponible. Les modifications restent sur cet appareil.',
+        showStatus,
+      );
     } finally {
       _cloudSyncInProgress = false;
+      if (mounted && reload && loading) await loadWorkshop();
     }
-    if (mounted) await loadWorkshop();
+  }
+
+  void _showSyncNotice(String notice, bool showStatus) {
+    if (!mounted || (_syncDeniedShown && !showStatus)) return;
+    _syncDeniedShown = true;
+    message(context, notice);
+  }
+
+  void _offerLegacyImport() {
+    _syncDeniedShown = true;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: const Text(
+        'Des données enregistrées avec l’ancienne version attendent leur premier import.',
+      ),
+      duration: const Duration(seconds: 15),
+      action: widget.user.isAdmin
+          ? SnackBarAction(label: 'Vérifier', onPressed: _confirmLegacyImport)
+          : null,
+    ));
+  }
+
+  Future<void> _confirmLegacyImport() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Importer les fiches locales ?'),
+        content: const Text(
+          'Les fiches absentes de Supabase seront ajoutées, même si elles avaient été supprimées sur le serveur. Les fiches déjà présentes garderont leur version serveur. Une copie des données actuelles sera conservée sur cet appareil.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Annuler'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Importer'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await _synchronizeWorkshop(importLegacy: true, showStatus: true);
+    }
   }
 
   @override
@@ -5985,6 +5970,7 @@ class _ForageHomeState extends State<ForageHome> {
       }
       products.add(item.product);
     });
+    if (widget.database.cloudSync != null) unawaited(_synchronizeWorkshop());
     if (item.product.initialStock > 0) {
       await AppNotifications.show(
         title: 'Stock initial ajouté',
@@ -7302,7 +7288,7 @@ class _ForageHomeState extends State<ForageHome> {
             loading = true;
             loadError = null;
           });
-          _synchronizeWorkshop();
+          _synchronizeWorkshop(reload: true);
         },
         onRestoreLocalCache: () async {
           setState(() {
@@ -7310,7 +7296,6 @@ class _ForageHomeState extends State<ForageHome> {
             loadError = null;
           });
           try {
-            await widget.database.resetApplication();
             final restored = await widget.database
                 .restoreLocalMirrorFromCloud();
             if (!restored) {
@@ -7468,6 +7453,9 @@ class _ForageHomeState extends State<ForageHome> {
         onAdd: addProduct,
         onAddStock: addStockFor,
         onOpenCategories: () => _openCategories(context),
+        onSynchronize: widget.database.cloudSync == null
+            ? null
+            : () => _synchronizeWorkshop(showStatus: true),
       ),
       StockPage(
         products: products,
@@ -10185,6 +10173,7 @@ class ProductsPage extends StatefulWidget {
     required this.onAdd,
     required this.onAddStock,
     required this.onOpenCategories,
+    this.onSynchronize,
   });
   final List<Product> products;
   final List<ProductCategory> categories;
@@ -10196,6 +10185,7 @@ class ProductsPage extends StatefulWidget {
   final VoidCallback onAdd;
   final ValueChanged<Product> onAddStock;
   final VoidCallback onOpenCategories;
+  final VoidCallback? onSynchronize;
   @override
   State<ProductsPage> createState() => _ProductsPageState();
 }
@@ -10260,6 +10250,12 @@ class _ProductsPageState extends State<ProductsPage> {
               tooltip: 'Filtres',
             ),
             const Spacer(),
+            if (widget.onSynchronize case final synchronize?)
+              IconButton(
+                onPressed: synchronize,
+                icon: const Icon(PhosphorIconsRegular.arrowsClockwise),
+                tooltip: 'Synchroniser le catalogue',
+              ),
             const SizedBox(width: 8),
             OutlinedButton.icon(
               onPressed: widget.onOpenCategories,

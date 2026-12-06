@@ -6,9 +6,24 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 /// A complete, transport-neutral representation of the workshop's local data.
 typedef SyncSnapshot = Map<String, List<Map<String, Object?>>>;
 
+typedef CloudWorkshop = ({
+  String? revision,
+  SyncSnapshot? snapshot,
+  bool unchanged,
+});
+
+class CloudSyncAccessDenied implements Exception {
+  const CloudSyncAccessDenied();
+}
+
 abstract interface class CloudSyncClient {
-  Future<void> upload(SyncSnapshot snapshot);
-  Future<SyncSnapshot?> download();
+  String? get accountId;
+  Future<CloudWorkshop> read(String account, {String? knownRevision});
+  Future<CloudWorkshop?> write(
+    String account,
+    SyncSnapshot snapshot, {
+    required String? expectedRevision,
+  });
 }
 
 /// Stores the workshop snapshot in Supabase. Authentication and row-level
@@ -18,6 +33,9 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
   SupabaseCloudSyncClient(this._client);
 
   final SupabaseClient _client;
+
+  @override
+  String? get accountId => _client.auth.currentUser?.id;
 
   Future<Map<String, dynamic>?> validationDraft(String table, String id) async {
     final result = await _client.rpc(
@@ -61,16 +79,46 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
   }
 
   @override
-  Future<void> upload(SyncSnapshot snapshot) async {
-    await _client.rpc('save_forage_workshop', params: {'p_snapshot': snapshot});
+  Future<CloudWorkshop> read(String account, {String? knownRevision}) async {
+    try {
+      return _parseWorkshop(
+        await _client.rpc(
+          'read_forage_sync',
+          params: {'p_account': account, 'p_known_revision': knownRevision},
+        ),
+      );
+    } on PostgrestException catch (error) {
+      if (error.code == '42501') throw const CloudSyncAccessDenied();
+      rethrow;
+    }
   }
 
   @override
-  Future<SyncSnapshot?> download() async {
-    final snapshot = await _downloadWorkshop();
-    if (snapshot == null) {
-      return null;
+  Future<CloudWorkshop?> write(
+    String account,
+    SyncSnapshot snapshot, {
+    required String? expectedRevision,
+  }) async {
+    final response = await _client.rpc(
+      'write_forage_sync',
+      params: {
+        'p_account': account,
+        'p_expected_revision': expectedRevision,
+        'p_snapshot': snapshot,
+      },
+    );
+    return response == null ? null : _parseWorkshop(response);
+  }
+
+  CloudWorkshop _parseWorkshop(Object? response) {
+    if (response is! Map) {
+      throw const FormatException('Réponse serveur invalide.');
     }
+    final revision = response['revision'] as String?;
+    if (response['unchanged'] == true) {
+      return (revision: revision, snapshot: null, unchanged: true);
+    }
+    final snapshot = response['snapshot'];
     if (snapshot is! Map) {
       throw const FormatException('Réponse serveur invalide.');
     }
@@ -95,39 +143,6 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
         );
       }).toList();
     }
-    return result;
-  }
-
-  Future<dynamic> _downloadWorkshop() async {
-    const catalogOptions = {
-      'p_include_families': true,
-      'p_include_catalog_families': true,
-    };
-    const productionOptions = {
-      ...catalogOptions,
-      'p_include_production_roles': true,
-    };
-    try {
-      return await _client.rpc(
-        'get_forage_workshop',
-        params: {...productionOptions, 'p_include_catalog_types': true},
-      );
-    } on PostgrestException catch (error) {
-      if (error.code != 'PGRST202') rethrow;
-    }
-    try {
-      return await _client.rpc(
-        'get_forage_workshop',
-        params: productionOptions,
-      );
-    } on PostgrestException catch (error) {
-      if (error.code != 'PGRST202') rethrow;
-    }
-    try {
-      return await _client.rpc('get_forage_workshop', params: catalogOptions);
-    } on PostgrestException catch (error) {
-      if (error.code != 'PGRST202') rethrow;
-      return _client.rpc('get_forage_workshop');
-    }
+    return (revision: revision, snapshot: result, unchanged: false);
   }
 }

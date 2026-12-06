@@ -155,5 +155,30 @@ await denied('unknown category in a catalog family',()=>changeWorkshop(owner,s=>
 await denied('one category assigned to two catalog families',()=>changeWorkshop(owner,s=>{
   s.catalog_families=[catalogFamily,{...catalogFamily,id:'another',name:'Autres'}];
 }));
+const readSync = async (user, revision = null) =>
+  (await asUser(user, 'select read_forage_sync($1,$2) data', [user,revision])).rows[0].data;
+await denied('sync requires an approved device',()=>readSync(outsider));
+await denied('sync rejects a mismatched account',()=>asUser(admin,
+  'select read_forage_sync($1,null)', [owner]));
+const beforeSync = await readSync(admin);
+assert.ok(beforeSync.revision);
+assert.deepEqual(await readSync(admin, beforeSync.revision), {
+  revision: beforeSync.revision, unchanged: true,
+}); checks++;
+beforeSync.snapshot.categories[0].name = 'Catalogue synchronisé';
+const afterSync = (await asUser(admin, 'select write_forage_sync($1,$2,$3) data',
+  [admin,beforeSync.revision,JSON.stringify(beforeSync.snapshot)])).rows[0].data;
+assert.notEqual(afterSync.revision, beforeSync.revision);
+assert.equal(afterSync.snapshot.categories[0].name, 'Catalogue synchronisé'); checks++;
+beforeSync.snapshot.categories[0].name = 'Écriture obsolète';
+const staleWrite = await asUser(admin, 'select write_forage_sync($1,$2,$3) data',
+  [admin,beforeSync.revision,JSON.stringify(beforeSync.snapshot)]);
+assert.equal(staleWrite.rows[0].data,null);
+assert.equal((await readSync(admin)).snapshot.categories[0].name,'Catalogue synchronisé'); checks++;
+const protectedWrite = structuredClone(afterSync.snapshot);
+protectedWrite.products = [];
+await denied('sync keeps server-side owner permissions',()=>asUser(admin,
+  'select write_forage_sync($1,$2,$3)',
+  [admin,afterSync.revision,JSON.stringify(protectedWrite)]));
 console.log(`Passed ${checks} database security checks and migration replay.`);
 await db.close();

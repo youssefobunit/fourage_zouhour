@@ -85,7 +85,7 @@ extension _ValidationDraftDatabase on AppDatabase {
         : null;
     final row = remote == null
         ? local
-        : _cloudRowForDatabase(
+        : AppDatabase._cloudRowForDatabase(
             type.table,
             Map<String, Object?>.from(remote['row'] as Map),
           );
@@ -159,12 +159,12 @@ extension _ValidationDraftDatabase on AppDatabase {
             table: table,
             id: draft.id,
             revision: revision,
-            changes: _cloudRow(table, changes),
+            changes: _encodeWorkshopRow(table, changes),
             removedPhotos: removed,
             addedPhotos: addedPhotos.map(base64Encode).toList(),
           )
           .timeout(const Duration(seconds: 15));
-      final row = _cloudRowForDatabase(
+      final row = AppDatabase._cloudRowForDatabase(
         table,
         Map<String, Object?>.from(saved['row'] as Map),
       );
