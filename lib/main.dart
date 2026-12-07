@@ -64,6 +64,7 @@ const _showStartupDiagnostics = bool.fromEnvironment(
 );
 const _localDatabaseName = String.fromEnvironment(
   'FORAGE_DATABASE_NAME',
+  // Keep this name stable across releases so an in-place update reuses its database.
   // v2 avoids opening an older on-device database containing an oversized
   // photo that Android cannot read. The cloud workspace is restored on launch.
   defaultValue: 'forage-v2.db',
@@ -4240,16 +4241,32 @@ class AppDatabase {
       where: 'id = ?',
       whereArgs: [categoryId],
     );
-    if (category.isEmpty) {
-      final products = await database.query('products', columns: ['id']);
-      await database.insert('categories', {
-        'id': categoryId,
-        'name': 'Produits existants',
-        'product_ids': jsonEncode(products.map((row) => row['id']).toList()),
-        'image': Uint8List(0),
-      });
-    }
     final machines = await database.query('machines');
+    if (category.isEmpty) {
+      final catalog = await database.query(
+        'categories',
+        columns: ['product_ids'],
+      );
+      final classifiedProducts = {
+        for (final row in catalog)
+          ...(jsonDecode(row['product_ids'] as String) as List).cast<String>(),
+      };
+      final products = await database.query('products', columns: ['id']);
+      final unclassified = products
+          .map((row) => row['id'] as String)
+          .where((id) => !classifiedProducts.contains(id))
+          .toList();
+      if (catalog.isEmpty ||
+          unclassified.isNotEmpty ||
+          machines.any((machine) => machine['category_id'] == null)) {
+        await database.insert('categories', {
+          'id': categoryId,
+          'name': 'Produits existants',
+          'product_ids': jsonEncode(unclassified),
+          'image': Uint8List(0),
+        });
+      }
+    }
     for (final machine in machines) {
       final copies = machine['copies'] as int;
       final rawUnits = machine['units'] as String? ?? '[]';
@@ -4262,7 +4279,10 @@ class AppDatabase {
             : jsonDecode(rawUnits);
         await database.update(
           'machines',
-          {'category_id': categoryId, 'units': jsonEncode(units)},
+          {
+            'category_id': machine['category_id'] ?? categoryId,
+            'units': jsonEncode(units),
+          },
           where: 'id = ?',
           whereArgs: [machine['id']],
         );
@@ -5052,19 +5072,67 @@ class _LoginPageState extends State<LoginPage> {
   );
 
   Widget _buildScene(BuildContext context, {required bool wide}) {
+    final baseTheme = Theme.of(context);
     final dark = ForageAppearanceScope.of(context).isDark;
-    final accent = dark ? const Color(0xFFE46AFF) : const Color(0xFF427CAA);
+    final ios = baseTheme.platform == TargetPlatform.iOS;
+    final mobile =
+        !wide && (ios || baseTheme.platform == TargetPlatform.android);
+    final accent = mobile
+        ? (dark ? const Color(0xFF704A9A) : const Color(0xFF205D83))
+        : (dark ? const Color(0xFFE46AFF) : const Color(0xFF427CAA));
     final foreground = dark ? const Color(0xFFFFF4FF) : AppPalette.text;
     final muted = dark ? const Color(0xFFDFC3E9) : AppPalette.muted;
     final spaciousDaylight = wide && !dark;
-    final signIn = _LoginGlassPanel(
-      radius: spaciousDaylight ? 54 : wide ? 40 : 30,
-      accent: accent,
-      padding: EdgeInsets.all(spaciousDaylight ? 42 : wide ? 34 : 20),
-      child: AutofillGroup(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+    final credentialMode = SegmentedButton<bool>(
+      expandedInsets: mobile ? EdgeInsets.zero : null,
+      style: mobile
+          ? SegmentedButton.styleFrom(
+              backgroundColor: dark
+                  ? const Color(0xFF241B30)
+                  : const Color(0xFFE5EEF5),
+              foregroundColor: foreground,
+              selectedBackgroundColor: dark
+                  ? const Color(0xFF46315E)
+                  : const Color(0xFFD0E4F1),
+              selectedForegroundColor: foreground,
+              side: BorderSide.none,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              minimumSize: const Size(0, 44),
+            )
+          : dark
+          ? null
+          : SegmentedButton.styleFrom(
+              backgroundColor: const Color(0xAEEBF8FF),
+              selectedBackgroundColor: const Color(0xEB1261C4),
+              selectedForegroundColor: Colors.white,
+              side: const BorderSide(color: Color(0xA5FFFFFF)),
+              shape: const StadiumBorder(),
+              minimumSize: Size(0, spaciousDaylight ? 52 : 44),
+            ),
+      segments: [
+        ButtonSegment(
+          value: false,
+          icon: mobile ? null : const Icon(PhosphorIconsRegular.lockSimple),
+          label: const Text('Mot de passe'),
+        ),
+        ButtonSegment(
+          value: true,
+          icon: mobile ? null : const Icon(Icons.gesture_rounded),
+          label: const Text('Schéma'),
+        ),
+      ],
+      selected: {usesPattern},
+      onSelectionChanged: authenticating || awaitingApproval
+          ? null
+          : (value) => setState(() => usesPattern = value.first),
+    );
+    final fields = AutofillGroup(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!mobile) ...[
             Row(
               children: [
                 if (dark) ...[
@@ -5085,7 +5153,11 @@ class _LoginPageState extends State<LoginPage> {
                         'Connexion sécurisée',
                         textAlign: dark ? TextAlign.start : TextAlign.center,
                         style: TextStyle(
-                          fontSize: spaciousDaylight ? 38 : wide ? 30 : 23,
+                          fontSize: spaciousDaylight
+                              ? 38
+                              : wide
+                              ? 30
+                              : 23,
                           letterSpacing: -.55,
                           fontWeight: FontWeight.w800,
                           color: foreground,
@@ -5097,7 +5169,11 @@ class _LoginPageState extends State<LoginPage> {
                         textAlign: dark ? TextAlign.start : TextAlign.center,
                         style: TextStyle(
                           color: muted,
-                          fontSize: spaciousDaylight ? 18 : wide ? 15 : 13,
+                          fontSize: spaciousDaylight
+                              ? 18
+                              : wide
+                              ? 15
+                              : 13,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -5106,180 +5182,207 @@ class _LoginPageState extends State<LoginPage> {
                 ),
               ],
             ),
-            SizedBox(height: spaciousDaylight ? 35 : wide ? 30 : 20),
-            TextField(
-              controller: email,
-              enabled: !authenticating && !awaitingApproval,
-              textInputAction: TextInputAction.next,
-              keyboardType: widget.signInWithEmail
-                  ? TextInputType.emailAddress
-                  : TextInputType.text,
-              autofillHints: const [AutofillHints.username],
-              decoration: InputDecoration(
-                labelText: widget.signInWithEmail
-                    ? 'Adresse e-mail'
-                    : 'Nom d’utilisateur',
-                prefixIcon: Icon(
-                  widget.signInWithEmail
-                      ? PhosphorIconsRegular.envelopeSimple
-                      : PhosphorIconsRegular.identificationCard,
-                ),
-              ),
-            ),
-            SizedBox(height: spaciousDaylight ? 16 : 12),
-            Glass(
-              accent: accent,
-              child: SegmentedButton<bool>(
-                style: dark
-                    ? null
-                    : SegmentedButton.styleFrom(
-                        backgroundColor: const Color(0xAEEBF8FF),
-                        selectedBackgroundColor: const Color(0xEB1261C4),
-                        selectedForegroundColor: Colors.white,
-                        side: const BorderSide(color: Color(0xA5FFFFFF)),
-                        shape: const StadiumBorder(),
-                        minimumSize: Size(0, spaciousDaylight ? 52 : 44),
-                      ),
-                segments: const [
-                  ButtonSegment(
-                    value: false,
-                    icon: Icon(PhosphorIconsRegular.lockSimple),
-                    label: Text('Mot de passe'),
-                  ),
-                  ButtonSegment(
-                    value: true,
-                    icon: Icon(Icons.gesture_rounded),
-                    label: Text('Schéma'),
-                  ),
-                ],
-                selected: {usesPattern},
-                onSelectionChanged: authenticating || awaitingApproval
-                    ? null
-                    : (value) => setState(() => usesPattern = value.first),
-              ),
-            ),
-            SizedBox(height: spaciousDaylight ? 16 : 12),
-            if (usesPattern)
-              PatternPad(
-                pattern: pattern,
-                onChanged: authenticating || awaitingApproval
-                    ? null
-                    : (value) => setState(() {
-                        pattern
-                          ..clear()
-                          ..addAll(value);
-                      }),
-              )
-            else
-              _GlassPasswordField(
-                controller: password,
-                enabled: !authenticating && !awaitingApproval,
-                autofillHints: const [AutofillHints.password],
-                onSubmitted: authenticating ? null : (_) => login(),
-                decoration: const InputDecoration(
-                  labelText: 'Mot de passe',
-                  prefixIcon: Icon(PhosphorIconsRegular.lockSimple),
-                ),
-              ),
-            if (error != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: awaitingApproval
-                        ? accent.withValues(alpha: .13)
-                        : AppPalette.coral.withValues(alpha: .13),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: awaitingApproval
-                          ? accent.withValues(alpha: .42)
-                          : AppPalette.coral.withValues(alpha: .42),
-                    ),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        awaitingApproval
-                            ? Icons.hourglass_top_rounded
-                            : Icons.error_outline_rounded,
-                        color: awaitingApproval
-                            ? accent
-                            : AppPalette.coral,
-                      ),
-                      const SizedBox(width: 9),
-                      Expanded(
-                        child: Text(
-                          error!,
-                          style: TextStyle(
-                            color: awaitingApproval
-                                ? foreground
-                                : AppPalette.coral,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            Padding(
-              padding: EdgeInsets.symmetric(vertical: spaciousDaylight ? 18 : 5),
-              child: Text(
-                'Contactez un administrateur pour toute récupération d’accès.',
-                style: TextStyle(fontSize: spaciousDaylight ? 14 : 12, color: muted),
-                textAlign: TextAlign.center,
-              ),
-            ),
-            const SizedBox(height: 16),
             SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: authenticating || awaitingApproval ? null : login,
-                style: FilledButton.styleFrom(
-                  backgroundColor: Colors.transparent,
-                  foregroundColor: Colors.white,
-                  minimumSize: Size.fromHeight(spaciousDaylight ? 68 : wide ? 58 : 52),
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    fontSize: wide ? 19 : 16,
-                    fontWeight: FontWeight.w800,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(28),
-                  ),
-                ).copyWith(
-                  backgroundBuilder: _loginButtonSurface,
-                ),
-                child: authenticating
-                    ? SizedBox(
-                        height: 22,
-                        width: 22,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.5,
-                          color: accent,
-                        ),
-                      )
-                    : awaitingApproval
-                    ? const Text('En attente d’autorisation')
-                    : const Row(
-                        children: [
-                          SizedBox(width: 23),
-                          Expanded(
-                            child: Text('Connexion', textAlign: TextAlign.center),
-                          ),
-                          Icon(Icons.arrow_forward_rounded, size: 23),
-                        ],
-                      ),
-              ),
+              height: spaciousDaylight
+                  ? 35
+                  : wide
+                  ? 30
+                  : 20,
             ),
           ],
-        ),
+          TextField(
+            controller: email,
+            enabled: !authenticating && !awaitingApproval,
+            textInputAction: TextInputAction.next,
+            keyboardType: widget.signInWithEmail
+                ? TextInputType.emailAddress
+                : TextInputType.text,
+            autofillHints: const [AutofillHints.username],
+            decoration: InputDecoration(
+              labelText: widget.signInWithEmail
+                  ? 'Adresse e-mail'
+                  : 'Nom d’utilisateur',
+              prefixIcon: Icon(
+                widget.signInWithEmail
+                    ? PhosphorIconsRegular.envelopeSimple
+                    : PhosphorIconsRegular.identificationCard,
+              ),
+            ),
+          ),
+          SizedBox(height: spaciousDaylight ? 16 : 12),
+          if (mobile)
+            credentialMode
+          else
+            Glass(accent: accent, child: credentialMode),
+          SizedBox(height: spaciousDaylight ? 16 : 12),
+          if (usesPattern)
+            PatternPad(
+              pattern: pattern,
+              onChanged: authenticating || awaitingApproval
+                  ? null
+                  : (value) => setState(() {
+                      pattern
+                        ..clear()
+                        ..addAll(value);
+                    }),
+            )
+          else
+            _GlassPasswordField(
+              controller: password,
+              enabled: !authenticating && !awaitingApproval,
+              autofillHints: const [AutofillHints.password],
+              onSubmitted: authenticating ? null : (_) => login(),
+              decoration: const InputDecoration(
+                labelText: 'Mot de passe',
+                prefixIcon: Icon(PhosphorIconsRegular.lockSimple),
+              ),
+            ),
+          if (error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: awaitingApproval
+                      ? accent.withValues(alpha: .13)
+                      : AppPalette.coral.withValues(alpha: .13),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: awaitingApproval
+                        ? accent.withValues(alpha: .42)
+                        : AppPalette.coral.withValues(alpha: .42),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      awaitingApproval
+                          ? Icons.hourglass_top_rounded
+                          : Icons.error_outline_rounded,
+                      color: awaitingApproval ? accent : AppPalette.coral,
+                    ),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Text(
+                        error!,
+                        style: TextStyle(
+                          color: awaitingApproval
+                              ? foreground
+                              : AppPalette.coral,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          Padding(
+            padding: EdgeInsets.symmetric(vertical: spaciousDaylight ? 18 : 5),
+            child: Text(
+              'Contactez un administrateur pour toute récupération d’accès.',
+              style: TextStyle(
+                fontSize: spaciousDaylight ? 14 : 12,
+                color: muted,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: authenticating || awaitingApproval ? null : login,
+              style:
+                  FilledButton.styleFrom(
+                    backgroundColor: mobile ? accent : Colors.transparent,
+                    disabledBackgroundColor: mobile
+                        ? accent.withValues(alpha: .50)
+                        : null,
+                    disabledForegroundColor: mobile ? Colors.white : null,
+                    foregroundColor: Colors.white,
+                    minimumSize: Size.fromHeight(
+                      spaciousDaylight
+                          ? 68
+                          : wide
+                          ? 58
+                          : 52,
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      fontSize: wide ? 19 : 16,
+                      fontWeight: FontWeight.w800,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(mobile ? 16 : 28),
+                    ),
+                  ).copyWith(
+                    backgroundBuilder: mobile
+                        ? (_, states, child) => DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(16),
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.white.withValues(
+                                    alpha: states.contains(WidgetState.pressed)
+                                        ? .07
+                                        : .16,
+                                  ),
+                                  Colors.transparent,
+                                ],
+                              ),
+                            ),
+                            child: child,
+                          )
+                        : _loginButtonSurface,
+                  ),
+              child: authenticating
+                  ? SizedBox(
+                      height: 22,
+                      width: 22,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.5,
+                        color: mobile ? Colors.white : accent,
+                      ),
+                    )
+                  : awaitingApproval
+                  ? const Text('En attente d’autorisation')
+                  : const Row(
+                      children: [
+                        SizedBox(width: 23),
+                        Expanded(
+                          child: Text('Connexion', textAlign: TextAlign.center),
+                        ),
+                        Icon(Icons.arrow_forward_rounded, size: 23),
+                      ],
+                    ),
+            ),
+          ),
+        ],
       ),
     );
-    final baseTheme = Theme.of(context);
+    final signIn = mobile
+        ? fields
+        : _LoginGlassPanel(
+            radius: spaciousDaylight
+                ? 54
+                : wide
+                ? 40
+                : 30,
+            accent: accent,
+            padding: EdgeInsets.all(
+              spaciousDaylight
+                  ? 42
+                  : wide
+                  ? 34
+                  : 20,
+            ),
+            child: fields,
+          );
     final daylightBorder = OutlineInputBorder(
       borderRadius: BorderRadius.circular(28),
       borderSide: const BorderSide(color: Color(0xD9FFFFFF), width: 1.4),
@@ -5309,14 +5412,19 @@ class _LoginPageState extends State<LoginPage> {
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(16),
-                borderSide: const BorderSide(color: Color(0xFFF0B2FF), width: 1.5),
+                borderSide: const BorderSide(
+                  color: Color(0xFFF0B2FF),
+                  width: 1.5,
+                ),
               ),
             ),
           )
         : baseTheme.copyWith(
             inputDecorationTheme: baseTheme.inputDecorationTheme.copyWith(
               fillColor: const Color(0xAEEBF7FF),
-              constraints: BoxConstraints(minHeight: spaciousDaylight ? 65 : 53),
+              constraints: BoxConstraints(
+                minHeight: spaciousDaylight ? 56 : 53,
+              ),
               prefixIconColor: accent,
               enabledBorder: daylightBorder,
               focusedBorder: daylightBorder.copyWith(
@@ -5325,8 +5433,10 @@ class _LoginPageState extends State<LoginPage> {
             ),
           );
     return Theme(
-      data: pageTheme,
-      child: _LoginScene(wide: wide, signIn: signIn),
+      data: mobile ? _mobileLoginTheme(baseTheme, accent) : pageTheme,
+      child: mobile
+          ? _MobileLoginScene(signIn: signIn)
+          : _LoginScene(wide: wide, signIn: signIn),
     );
   }
 }
@@ -7635,6 +7745,9 @@ class _ForageHomeState extends State<ForageHome> {
                   onOpenTeam: () => _selectSection(4),
                   onOpenBackups: () => _openBackups(context),
                   onOpenAnalytics: () => _openAnalytics(context),
+                  onOpenReviews: widget.user.canAccess(AppPage.machines)
+                      ? () => _openReviews(context)
+                      : null,
                   canAccessAnalytics: widget.user.canAccess(AppPage.analytics),
                   canExport: widget.user.isAdmin || widget.user.canExport,
                   onOpenExport: openExcelExport,
@@ -9224,9 +9337,11 @@ class MobileGlassNavigation extends StatelessWidget {
     required this.onTap,
     required this.showTeam,
   });
+
   final int index;
   final ValueChanged<int> onTap;
   final bool showTeam;
+
   static const _labels = ['Accueil', 'Produits', 'Stock', 'Machines', 'Équipe'];
   static const _icons = [
     _WorkspaceIcons.home,
@@ -9235,62 +9350,87 @@ class MobileGlassNavigation extends StatelessWidget {
     _WorkspaceIcons.machines,
     _WorkspaceIcons.team,
   ];
+  static const _selectedIcons = [
+    PhosphorIconsFill.houseSimple,
+    PhosphorIconsFill.cube,
+    PhosphorIconsFill.warehouse,
+    PhosphorIconsFill.factory,
+    PhosphorIconsFill.usersThree,
+  ];
+
   @override
   Widget build(BuildContext context) {
-    final indexes = showTeam ? const [0, 1, 2, 3, 4] : const [0, 1, 2, 3];
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final ios = theme.platform == TargetPlatform.iOS;
+    final radius = ios ? 34.0 : 24.0;
+    final count = showTeam ? _labels.length : _labels.length - 1;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : Duration(milliseconds: ios ? 300 : 220);
+
     return SafeArea(
       top: false,
-      minimum: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-      child: Glass(
-        radius: 26,
-        accent: AppPalette.primary,
-        frosted: true,
-        depth: 1.58,
-        // The navigator stays above the page, but the page is intentionally
-        // visible underneath it instead of being hidden by an opaque bar.
-        opacity: .64,
-        padding: const EdgeInsets.all(5),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth / indexes.length;
-            final active = indexes.indexOf(index);
-            final duration = MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : const Duration(milliseconds: 350);
-            return Stack(
-              clipBehavior: Clip.none,
-              children: [
-                AnimatedPositionedDirectional(
-                  duration: duration,
-                  curve: Curves.easeOutBack,
-                  start: max(0, active) * width + 2,
-                  top: 1,
-                  bottom: 1,
-                  width: max(0.0, width - 4),
-                  child: IgnorePointer(
-                    child: AnimatedOpacity(
-                      opacity: active < 0 ? 0 : 1,
-                      duration: duration,
-                      child: const _AtelierNavCapsule(),
-                    ),
-                  ),
-                ),
-                Row(
-                  children: [
-                    for (final pageIndex in indexes)
-                      Expanded(
-                        child: _AtelierNavItem(
-                          label: _labels[pageIndex],
-                          icon: _icons[pageIndex],
-                          selected: pageIndex == index,
-                          onTap: () => onTap(pageIndex),
+      minimum: const EdgeInsets.fromLTRB(14, 0, 14, 9),
+      child: Center(
+        heightFactor: 1,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 540),
+          child: Glass(
+            radius: radius,
+            accent: scheme.primary,
+            frosted: true,
+            depth: ios ? 1.26 : 1.02,
+            opacity: .78,
+            padding: const EdgeInsets.all(4),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(radius - 4),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final width = constraints.maxWidth / count;
+                  final active = index >= 0 && index < count;
+                  final capsuleRadius = ios ? radius - 5 : 19.0;
+                  return Stack(
+                    children: [
+                      AnimatedPositionedDirectional(
+                        key: const ValueKey('mobile-tab-indicator'),
+                        duration: duration,
+                        curve: Curves.easeOutCubic,
+                        start: (active ? index : 0) * width + 1,
+                        top: 1,
+                        bottom: 1,
+                        width: max(0.0, width - 2),
+                        child: IgnorePointer(
+                          child: AnimatedOpacity(
+                            opacity: active ? 1 : 0,
+                            duration: duration,
+                            child: _AtelierNavCapsule(radius: capsuleRadius),
+                          ),
                         ),
                       ),
-                  ],
-                ),
-              ],
-            );
-          },
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          for (var tab = 0; tab < count; tab++)
+                            Expanded(
+                              child: _AtelierNavItem(
+                                label: _labels[tab],
+                                icon: index == tab
+                                    ? _selectedIcons[tab]
+                                    : _icons[tab],
+                                selected: tab == index,
+                                radius: capsuleRadius,
+                                onTap: () => onTap(tab),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -9314,6 +9454,7 @@ class WindowsWorkspaceShell extends StatefulWidget {
     required this.canExport,
     required this.onOpenExport,
     required this.onOpenDeveloper,
+    this.onOpenReviews,
     required this.child,
   });
 
@@ -9329,6 +9470,7 @@ class WindowsWorkspaceShell extends StatefulWidget {
   final bool canExport;
   final VoidCallback onOpenExport;
   final VoidCallback onOpenDeveloper;
+  final VoidCallback? onOpenReviews;
   final Widget child;
 
   @override
@@ -9347,6 +9489,11 @@ class _WindowsWorkspaceShellState extends State<WindowsWorkspaceShell> {
         compact: collapsed,
         onToggle: () => setState(() => collapsed = !collapsed),
         onSelected: widget.onSectionChanged,
+        onOpenProfile: () => _showWindowsProfile(context),
+        onOpenAnalytics: widget.canAccessAnalytics
+            ? widget.onOpenAnalytics
+            : null,
+        onOpenReviews: widget.onOpenReviews,
         onLogout: widget.onLogout,
       ),
       Expanded(
@@ -9447,163 +9594,166 @@ class _WindowsTopBarState extends State<_WindowsTopBar> {
     final foreground = dark ? const Color(0xFFFFF5FF) : AppPalette.text;
     final muted = dark ? const Color(0xFFDDBFE8) : AppPalette.muted;
     return CallbackShortcuts(
-    bindings: {
-      const SingleActivator(LogicalKeyboardKey.keyK, control: true):
-          searchFocus.requestFocus,
-    },
-    child: Focus(
-      // Do not steal keyboard focus during login/page changes on Windows.
-      // The previous autofocus could race the native text-input channel.
-      autofocus: false,
-      child: Glass(
-        radius: 28,
-        accent: AppPalette.primary,
-        frosted: true,
-        // A lighter lens makes the wallpaper visibly refract under the
-        // desktop header instead of reading as a plain white panel.
-        depth: 1.87,
-        opacity: .80,
-        padding: const EdgeInsets.fromLTRB(18, 8, 10, 8),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 150,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    widget.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 20,
-                      letterSpacing: -.6,
-                      fontWeight: FontWeight.w800,
-                      color: foreground,
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+            searchFocus.requestFocus,
+      },
+      child: Focus(
+        // Do not steal keyboard focus during login/page changes on Windows.
+        // The previous autofocus could race the native text-input channel.
+        autofocus: false,
+        child: Glass(
+          radius: 20,
+          accent: AppPalette.primary,
+          frosted: true,
+          // A lighter lens makes the wallpaper visibly refract under the
+          // desktop header instead of reading as a plain white panel.
+          depth: 1.10,
+          opacity: .80,
+          padding: const EdgeInsets.fromLTRB(18, 8, 10, 8),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 150,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 20,
+                        letterSpacing: -.6,
+                        fontWeight: FontWeight.w800,
+                        color: foreground,
+                      ),
                     ),
-                  ),
-                  Text(
-                    widget.user.effectiveRole.label,
-                    style: TextStyle(
-                      color: muted,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
+                    Text(
+                      widget.user.effectiveRole.label,
+                      style: TextStyle(
+                        color: muted,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-            Expanded(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 470),
-                  child: SizedBox(
-                    height: 42,
-                    child: TextField(
-                      focusNode: searchFocus,
-                      textInputAction: TextInputAction.search,
-                      style: const TextStyle(fontSize: 13),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        filled: true,
-                        fillColor: dark
-                            ? const Color(0x55340B50)
-                            : AppPalette.surface.withValues(alpha: .48),
-                        hintText: 'Rechercher un produit, une machine, …',
-                        hintStyle: TextStyle(
-                          color: muted,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        prefixIcon: const Icon(_WorkspaceIcons.search, size: 20),
-                        suffixIcon: SizedBox(
-                          width: 58,
-                          child: Container(
-                            margin: const EdgeInsets.all(7),
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                                color: (dark
-                                        ? const Color(0xFFCA69EF)
-                                        : AppPalette.primary)
-                                    .withValues(alpha: .18),
-                              borderRadius: BorderRadius.circular(7),
-                              border: Border.all(
-                                color: (dark
-                                        ? const Color(0xFFCA69EF)
-                                        : AppPalette.primary)
-                                    .withValues(
-                                  alpha: .42,
+              Expanded(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 470),
+                    child: SizedBox(
+                      height: 42,
+                      child: TextField(
+                        focusNode: searchFocus,
+                        textInputAction: TextInputAction.search,
+                        style: const TextStyle(fontSize: 13),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          filled: true,
+                          fillColor: dark
+                              ? const Color(0x55340B50)
+                              : AppPalette.surface.withValues(alpha: .48),
+                          hintText: 'Rechercher un produit, une machine, …',
+                          hintStyle: TextStyle(
+                            color: muted,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          prefixIcon: const Icon(
+                            _WorkspaceIcons.search,
+                            size: 20,
+                          ),
+                          suffixIcon: SizedBox(
+                            width: 58,
+                            child: Container(
+                              margin: const EdgeInsets.all(7),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color:
+                                    (dark
+                                            ? const Color(0xFFCA69EF)
+                                            : AppPalette.primary)
+                                        .withValues(alpha: .18),
+                                borderRadius: BorderRadius.circular(7),
+                                border: Border.all(
+                                  color:
+                                      (dark
+                                              ? const Color(0xFFCA69EF)
+                                              : AppPalette.primary)
+                                          .withValues(alpha: .42),
+                                ),
+                              ),
+                              child: Text(
+                                'Ctrl K',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  color: foreground,
                                 ),
                               ),
                             ),
-                            child: Text(
-                              'Ctrl K',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w800,
-                                color: foreground,
-                              ),
-                            ),
                           ),
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 9,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 9,
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(width: 6),
-            if (widget.canExport)
-              _DashboardHeaderButton(
-                label: 'Exporter vers Excel',
-                onTap: widget.onOpenExport,
-                child: const Icon(_WorkspaceIcons.excel, size: 21),
+              const SizedBox(width: 6),
+              if (widget.canExport)
+                _DashboardHeaderButton(
+                  label: 'Exporter vers Excel',
+                  onTap: widget.onOpenExport,
+                  child: const Icon(_WorkspaceIcons.excel, size: 21),
+                ),
+              if (widget.canAccessAnalytics) ...[
+                const SizedBox(width: 7),
+                _DashboardHeaderButton(
+                  label: 'Analyses',
+                  onTap: widget.onOpenAnalytics,
+                  child: const Icon(_WorkspaceIcons.analytics, size: 21),
+                ),
+              ],
+              const SizedBox(width: 7),
+              Builder(
+                builder: (context) {
+                  final appearance = ForageAppearanceScope.of(context);
+                  return _DashboardHeaderButton(
+                    label: appearance.isDark ? 'Mode clair' : 'Mode sombre',
+                    onTap: appearance.toggle,
+                    child: Icon(
+                      appearance.isDark
+                          ? _WorkspaceIcons.light
+                          : _WorkspaceIcons.dark,
+                      size: 20,
+                    ),
+                  );
+                },
               ),
-            if (widget.canAccessAnalytics) ...[
               const SizedBox(width: 7),
               _DashboardHeaderButton(
-                label: 'Analyses',
-                onTap: widget.onOpenAnalytics,
-                child: const Icon(_WorkspaceIcons.analytics, size: 21),
-              ),
-            ],
-            const SizedBox(width: 7),
-            Builder(
-              builder: (context) {
-                final appearance = ForageAppearanceScope.of(context);
-                return _DashboardHeaderButton(
-                  label: appearance.isDark ? 'Mode clair' : 'Mode sombre',
-                  onTap: appearance.toggle,
-                  child: Icon(
-                    appearance.isDark
-                        ? _WorkspaceIcons.light
-                        : _WorkspaceIcons.dark,
-                    size: 20,
+                label: 'Profil',
+                onTap: widget.onOpenProfile,
+                child: Text(
+                  widget.user.fullName.characters.first.toUpperCase(),
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
                   ),
-                );
-              },
-            ),
-            const SizedBox(width: 7),
-            _DashboardHeaderButton(
-              label: 'Profil',
-              onTap: widget.onOpenProfile,
-              child: Text(
-                widget.user.fullName.characters.first.toUpperCase(),
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
-    ),
     );
   }
 }
@@ -9615,7 +9765,10 @@ class _WindowsNavigationRail extends StatelessWidget {
     required this.compact,
     required this.onToggle,
     required this.onSelected,
+    required this.onOpenProfile,
     required this.onLogout,
+    required this.onOpenAnalytics,
+    required this.onOpenReviews,
   });
 
   final AppUser user;
@@ -9623,9 +9776,12 @@ class _WindowsNavigationRail extends StatelessWidget {
   final bool compact;
   final VoidCallback onToggle;
   final ValueChanged<int> onSelected;
+  final VoidCallback onOpenProfile;
   final VoidCallback onLogout;
+  final VoidCallback? onOpenAnalytics;
+  final VoidCallback? onOpenReviews;
 
-  static const _entries = <_DesktopNavigationEntry>[
+  static const _entries = [
     _DesktopNavigationEntry('Vue générale', _WorkspaceIcons.dashboard),
     _DesktopNavigationEntry('Produits', _WorkspaceIcons.products),
     _DesktopNavigationEntry('Stock', _WorkspaceIcons.stock),
@@ -9636,251 +9792,341 @@ class _WindowsNavigationRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dark = ForageAppearanceScope.of(context).isDark;
-    final muted = dark ? const Color(0xFFDEC0E9) : AppPalette.muted;
+    final scheme = Theme.of(context).colorScheme;
+    final overviewActions = [
+      if (onOpenReviews case final open?)
+        (label: 'Contrôles', icon: _WorkspaceIcons.checks, onTap: open),
+      if (onOpenAnalytics case final open?)
+        (label: 'Analyses', icon: _WorkspaceIcons.analytics, onTap: open),
+    ];
+
     return AnimatedContainer(
-    duration: MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 280),
-    curve: Curves.easeOutCubic,
-    width: compact ? 76 : 246,
-    margin: const EdgeInsets.fromLTRB(14, 12, 0, 18),
-    child: Glass(
-      radius: 28,
-      depth: 1.75,
-      opacity: .82,
-      frosted: true,
-      padding: EdgeInsets.fromLTRB(
-          compact ? 8 : 12,
-          12,
-          compact ? 8 : 12,
-          12,
-        ),
-      child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _DesktopBrand(compact: compact, onToggle: onToggle),
-            SizedBox(height: compact ? 20 : 26),
-            if (!compact) ...[
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: Text(
-                  'ESPACE DE TRAVAIL',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w900,
-                    color: muted,
-                    letterSpacing: 1.25,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      width: compact ? 79 : 232,
+      margin: const EdgeInsets.fromLTRB(14, 12, 0, 18),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Restore labels only when their slots fit during expansion.
+          final showLabels = !compact && constraints.maxWidth >= 185;
+          return Stack(
+            children: [
+              Positioned.fill(
+                right: 13,
+                child: Glass(
+                  radius: 23,
+                  accent: scheme.primary,
+                  depth: 1.18,
+                  opacity: .91,
+                  frosted: true,
+                  padding: const EdgeInsets.fromLTRB(7, 14, 7, 9),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _DesktopBrand(compact: !showLabels),
+                      const SizedBox(height: 13),
+                      _DesktopRailAccount(
+                        user: user,
+                        compact: !showLabels,
+                        onTap: onOpenProfile,
+                      ),
+                      Divider(
+                        height: 24,
+                        color: scheme.onSurface.withValues(alpha: .10),
+                        indent: 4,
+                        endIndent: 4,
+                      ),
+                      Expanded(
+                        child: ListView(
+                          padding: EdgeInsets.zero,
+                          children: [
+                            for (final (index, entry) in _entries.indexed)
+                              if (user.canAccess(AppPage.values[index])) ...[
+                                if (index == 0 &&
+                                    !showLabels &&
+                                    overviewActions.isNotEmpty)
+                                  MenuAnchor(
+                                    style: MenuStyle(
+                                      backgroundColor: WidgetStatePropertyAll(
+                                        scheme.surface,
+                                      ),
+                                      surfaceTintColor:
+                                          const WidgetStatePropertyAll(
+                                            Colors.transparent,
+                                          ),
+                                      elevation: const WidgetStatePropertyAll(
+                                        6,
+                                      ),
+                                      padding: const WidgetStatePropertyAll(
+                                        EdgeInsets.all(5),
+                                      ),
+                                      shape: WidgetStatePropertyAll(
+                                        RoundedRectangleBorder(
+                                          side: BorderSide(
+                                            color: scheme.outline.withValues(
+                                              alpha: .45,
+                                            ),
+                                          ),
+                                          borderRadius: BorderRadius.circular(
+                                            14,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    menuChildren: [
+                                      for (final action in overviewActions)
+                                        MenuItemButton(
+                                          style:
+                                              MenuItemButton.styleFrom(
+                                                minimumSize: const Size(
+                                                  132,
+                                                  36,
+                                                ),
+                                                tapTargetSize:
+                                                    MaterialTapTargetSize
+                                                        .shrinkWrap,
+                                              ).copyWith(
+                                                backgroundBuilder:
+                                                    (_, _, child) =>
+                                                        child ??
+                                                        const SizedBox.shrink(),
+                                              ),
+                                          onPressed: action.onTap,
+                                          leadingIcon: Icon(
+                                            action.icon,
+                                            size: 17,
+                                          ),
+                                          child: Text(action.label),
+                                        ),
+                                    ],
+                                    builder: (context, controller, _) =>
+                                        _DesktopNavigationButton(
+                                          entry: entry,
+                                          selected: selectedIndex == index,
+                                          compact: true,
+                                          onTap: () {
+                                            onSelected(index);
+                                            if (controller.isOpen) {
+                                              controller.close();
+                                            } else {
+                                              controller.open(
+                                                position: const Offset(58, 0),
+                                              );
+                                            }
+                                          },
+                                        ),
+                                  )
+                                else
+                                  _DesktopNavigationButton(
+                                    entry: entry,
+                                    selected: selectedIndex == index,
+                                    compact: !showLabels,
+                                    onTap: () => onSelected(index),
+                                  ),
+                                if (index == 0 &&
+                                    selectedIndex == 0 &&
+                                    showLabels)
+                                  for (final action in overviewActions)
+                                    Padding(
+                                      padding: const EdgeInsets.only(left: 23),
+                                      child: _DesktopNavigationButton(
+                                        entry: _DesktopNavigationEntry(
+                                          action.label,
+                                          action.icon,
+                                        ),
+                                        selected: false,
+                                        compact: false,
+                                        nested: true,
+                                        onTap: action.onTap,
+                                      ),
+                                    ),
+                              ],
+                          ],
+                        ),
+                      ),
+                      Divider(
+                        height: 16,
+                        color: scheme.onSurface.withValues(alpha: .10),
+                        indent: 4,
+                        endIndent: 4,
+                      ),
+                      _DesktopNavigationButton(
+                        entry: const _DesktopNavigationEntry(
+                          'Déconnexion',
+                          PhosphorIconsRegular.signOut,
+                        ),
+                        selected: false,
+                        compact: !showLabels,
+                        onTap: onLogout,
+                      ),
+                    ],
                   ),
                 ),
               ),
-              const SizedBox(height: 10),
-            ],
-            ..._entries.indexed
-                .where((entry) {
-                  final index = entry.$1;
-                  if (index == 4 && !user.isAdmin) return false;
-                  return user.canAccess(AppPage.values[index]);
-                })
-                .map(
-                  (entry) => _DesktopNavigationButton(
-                    entry: entry.$2,
-                    selected: selectedIndex == entry.$1,
-                    compact: compact,
-                    onTap: () => onSelected(entry.$1),
+              Positioned(
+                right: 0,
+                top: 69,
+                child: Tooltip(
+                  message: compact ? 'Agrandir le menu' : 'Réduire le menu',
+                  child: Semantics(
+                    button: true,
+                    child: Material(
+                      shape: CircleBorder(
+                        side: BorderSide(
+                          color: scheme.outline.withValues(alpha: .46),
+                        ),
+                      ),
+                      color: scheme.surface,
+                      elevation: 2,
+                      shadowColor: scheme.shadow.withValues(alpha: .25),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: onToggle,
+                        child: SizedBox.square(
+                          dimension: 30,
+                          child: Icon(
+                            compact
+                                ? PhosphorIconsRegular.caretRight
+                                : PhosphorIconsRegular.caretLeft,
+                            size: 15,
+                            color: scheme.onSurface,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-            const Spacer(),
-            Glass(
-              radius: 18,
-              depth: 1.32,
-              opacity: .72,
-              padding: EdgeInsets.all(compact ? 7 : 12),
-              child: compact
-                  ? Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        CircleAvatar(
-                          radius: 17,
-                          backgroundColor: dark
-                              ? const Color(0xFF61247F)
-                              : AppPalette.desktopAccentSoft,
-                          foregroundColor: dark
-                              ? const Color(0xFFFFE9FF)
-                              : AppPalette.desktopAccent,
-                          child: Text(
-                            user.fullName.substring(0, 1).toUpperCase(),
-                            style: const TextStyle(fontWeight: FontWeight.w900),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        IconButton(
-                          tooltip: 'Déconnexion',
-                          onPressed: onLogout,
-                          icon: const Icon(PhosphorIconsRegular.signOut, size: 18),
-                          color: muted,
-                        ),
-                      ],
-                    )
-                  : Row(
-                      children: [
-                        CircleAvatar(
-                          radius: 17,
-                          backgroundColor: dark
-                              ? const Color(0xFF61247F)
-                              : AppPalette.desktopAccentSoft,
-                          foregroundColor: dark
-                              ? const Color(0xFFFFE9FF)
-                              : AppPalette.desktopAccent,
-                          child: Text(
-                            user.fullName.substring(0, 1).toUpperCase(),
-                            style: const TextStyle(fontWeight: FontWeight.w900),
-                          ),
-                        ),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                user.fullName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                  color: dark
-                                      ? const Color(0xFFFFF5FF)
-                                      : AppPalette.text,
-                                ),
-                              ),
-                              Text(
-                                user.effectiveRole.label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: muted,
-                                  fontSize: 11,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Déconnexion',
-                          onPressed: onLogout,
-                          icon: const Icon(PhosphorIconsRegular.signOut, size: 18),
-                          color: muted,
-                        ),
-                      ],
-                    ),
-            ),
-          ],
-        ),
-    ),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 }
 
 class _DesktopBrand extends StatelessWidget {
-  const _DesktopBrand({required this.compact, required this.onToggle});
-  final bool compact;
-  final VoidCallback onToggle;
+  const _DesktopBrand({required this.compact});
 
-  Widget _mark(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final logo = Image.asset(
       scheme.brightness == Brightness.dark
           ? 'assets/app_logo_dark.png'
           : 'assets/app_logo.png',
+      width: 32,
+      height: 32,
       fit: BoxFit.contain,
       excludeFromSemantics: true,
     );
-    return Glass(
-      radius: 13,
-      accent: scheme.primary,
-      depth: 1.44,
-      child: SizedBox.square(
-        dimension: 40,
-        child: Padding(
-          padding: const EdgeInsets.all(5),
-          child: logo,
-        ),
+    if (compact) return Center(child: logo);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Row(
+        children: [
+          logo,
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              'FORAGE',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: scheme.onSurface,
+                letterSpacing: .7,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
+}
+
+class _DesktopRailAccount extends StatelessWidget {
+  const _DesktopRailAccount({
+    required this.user,
+    required this.compact,
+    required this.onTap,
+  });
+
+  final AppUser user;
+  final bool compact;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final dark = ForageAppearanceScope.of(context).isDark;
-    final foreground = dark ? const Color(0xFFFFF5FF) : AppPalette.text;
-    final muted = dark ? const Color(0xFFE1BEEB) : AppPalette.muted;
-    final accent = dark ? const Color(0xFFE77BFF) : AppPalette.desktopAccent;
-    return Glass(
-    radius: 20,
-    accent: AppPalette.primary,
-    frosted: true,
-    depth: 1.34,
-    opacity: .72,
-    padding: const EdgeInsets.all(6),
-    child: compact
-        ? Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                tooltip: 'Agrandir le menu',
-                onPressed: onToggle,
-                icon: const Icon(Icons.keyboard_double_arrow_right_rounded),
-                iconSize: 16,
-                color: muted,
-              ),
-              const SizedBox(height: 4),
-              _mark(context),
-            ],
-          )
-        : Row(
-            children: [
-              _mark(context),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'FORAGE',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w900,
-                        color: foreground,
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final fullName = user.fullName.trim();
+    final name = fullName.isEmpty ? user.username : fullName;
+    final avatar = CircleAvatar(
+      radius: 15,
+      backgroundColor: scheme.primary.withValues(alpha: .15),
+      foregroundColor: scheme.onSurface,
+      child: Text(name.isEmpty ? '?' : name.characters.first.toUpperCase()),
+    );
+    return Tooltip(
+      message: 'Profil de $name',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(11),
+          onTap: onTap,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 0 : 8,
+              vertical: 6,
+            ),
+            child: compact
+                ? Center(child: avatar)
+                : Row(
+                    children: [
+                      avatar,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                color: scheme.onSurface,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            Text(
+                              user.effectiveRole.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    Text(
-                      'WORKSPACE',
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: accent,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 1.3,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                tooltip: 'Réduire le menu',
-                onPressed: onToggle,
-                icon: const Icon(Icons.keyboard_double_arrow_left_rounded),
-                iconSize: 16,
-                color: muted,
-              ),
-            ],
+                    ],
+                  ),
           ),
+        ),
+      ),
     );
   }
 }
 
 class _DesktopNavigationEntry {
   const _DesktopNavigationEntry(this.label, this.icon);
+
   final String label;
   final IconData icon;
 }
@@ -9891,97 +10137,88 @@ class _DesktopNavigationButton extends StatelessWidget {
     required this.selected,
     required this.compact,
     required this.onTap,
+    this.nested = false,
   });
 
   final _DesktopNavigationEntry entry;
   final bool selected;
   final bool compact;
   final VoidCallback onTap;
+  final bool nested;
 
   @override
   Widget build(BuildContext context) {
-    final dark = ForageAppearanceScope.of(context).isDark;
-    final foreground = dark ? const Color(0xFFFFF6FF) : AppPalette.text;
-    final muted = dark ? const Color(0xFFE2C4ED) : AppPalette.muted;
-    final accent = dark ? const Color(0xFFE65CFF) : AppPalette.desktopAccent;
-    final button = Padding(
-      padding: const EdgeInsets.only(bottom: 5),
-      child: _LiquidTapTarget(
-        radius: 14,
-        selected: selected,
-        accent: selected
-            ? accent
-            : (dark ? const Color(0xFF9868AA) : AppPalette.secondary),
-        idleOpacity: .49,
-        selectedOpacity: .86,
-        onTap: onTap,
-        child: Padding(
-          padding: compact
-              ? const EdgeInsets.symmetric(vertical: 11)
-              : const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          child: compact
-              ? Center(
-                  child: AnimatedScale(
-                    duration: const Duration(milliseconds: 240),
-                    curve: Curves.easeOutBack,
-                    scale: selected ? 1.1 : 1,
-                    child: Icon(
-                      entry.icon,
-                      color: selected
-                          ? accent
-                          : muted,
-                      size: 21,
-                    ),
-                  ),
-                )
-              : Row(
-                  children: [
-                    AnimatedScale(
-                      duration: const Duration(milliseconds: 240),
-                      curve: Curves.easeOutBack,
-                      scale: selected ? 1.08 : 1,
-                      child: Icon(
-                        entry.icon,
-                        color: selected
-                            ? accent
-                            : muted,
-                        size: 20,
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final accent = scheme.brightness == Brightness.dark
+        ? const Color(0xFFE1BBF5)
+        : AppPalette.primaryDark;
+    final ink = selected ? scheme.onSurface : scheme.onSurfaceVariant;
+    final icon = Icon(
+      entry.icon,
+      size: nested ? 15 : 19,
+      color: selected ? accent : ink,
+    );
+    final button = Semantics(
+      button: true,
+      selected: selected,
+      child: Material(
+        color: Colors.transparent,
+        child: Ink(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            color: selected
+                ? accent.withValues(alpha: .14)
+                : Colors.transparent,
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: nested ? 34 : 43),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                child: compact
+                    ? Center(child: icon)
+                    : Row(
+                        children: [
+                          icon,
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Text(
+                              entry.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                color: ink,
+                                fontSize: nested ? 12 : 13,
+                                fontWeight: selected
+                                    ? FontWeight.w800
+                                    : FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (selected)
+                            Container(
+                              width: 4,
+                              height: 16,
+                              decoration: BoxDecoration(
+                                color: accent,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                            ),
+                        ],
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    AnimatedOpacity(
-                      duration: const Duration(milliseconds: 180),
-                      opacity: selected ? 1 : .86,
-                      child: Text(
-                        entry.label,
-                        style: TextStyle(
-                          color: selected ? foreground : muted,
-                          fontWeight: selected
-                              ? FontWeight.w900
-                              : FontWeight.w700,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                    const Spacer(),
-                    AnimatedOpacity(
-                      duration: const Duration(milliseconds: 160),
-                      opacity: selected ? 1 : 0,
-                      child: Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: accent,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
-    return compact ? Tooltip(message: entry.label, child: button) : button;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 3),
+      child: compact ? Tooltip(message: entry.label, child: button) : button,
+    );
   }
 }
 

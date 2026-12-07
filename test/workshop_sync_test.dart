@@ -233,6 +233,60 @@ void main() {
     },
   );
 
+  test(
+    'an upgrade preserves existing catalog data and unsynced edits',
+    () async {
+      await desktop.synchronizeWithCloud();
+      await _seed(desktop, 'saved-before-upgrade');
+      await desktop.synchronizeWithCloud();
+      await desktop.insertCatalogProduct(
+        _product('pending-before-upgrade'),
+        _categoryId,
+        _modelId,
+      );
+      await desktop.close();
+
+      final filename = path.join(folder.path, 'desktop.db');
+      // Match the previous schema before the two catalog columns were added.
+      final oldSchema = await databaseFactory.openDatabase(filename);
+      try {
+        await oldSchema.execute(
+          'ALTER TABLE products DROP COLUMN catalog_type',
+        );
+        await oldSchema.execute('ALTER TABLE products DROP COLUMN note');
+        await oldSchema.setVersion(38);
+      } finally {
+        await oldSchema.close();
+      }
+      desktop = AppDatabase(databasePath: filename, cloudSync: cloud);
+
+      final reopened = await desktop.loadWorkshop();
+      const expected = ['saved-before-upgrade', 'pending-before-upgrade'];
+      expect(
+        reopened.products.map((product) => product.id),
+        unorderedEquals(expected),
+      );
+      expect(
+        reopened.categories.single.models.single.productIds,
+        unorderedEquals(expected),
+      );
+      expect(cloud.writes, 1);
+
+      await desktop.synchronizeWithCloud();
+      await phone.synchronizeWithCloud();
+      final downloaded = await phone.loadWorkshop();
+      expect(
+        downloaded.products.map((product) => product.id),
+        unorderedEquals(expected),
+      );
+      expect(
+        downloaded.categories.single.models.single.productIds,
+        unorderedEquals(expected),
+      );
+      expect(cloud.writes, 2);
+    },
+  );
+
   test('an edit made during upload is sent during the next sync', () async {
     await desktop.synchronizeWithCloud();
     await _seed(desktop, 'existing');

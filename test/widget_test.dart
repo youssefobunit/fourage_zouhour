@@ -127,6 +127,7 @@ void main() {
       (WidgetTester tester) async {
     await tester.binding.setSurfaceSize(const Size(1440, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
+    var openedReviews = false;
     final user = AppUser(
       id: 'dashboard-admin',
       username: 'dashboard.admin',
@@ -159,7 +160,7 @@ void main() {
               onTeam: () {},
               onValidation: () {},
               onCategories: () {},
-              onReviews: () {},
+              onReviews: () => openedReviews = true,
             ),
           ),
         ),
@@ -170,18 +171,16 @@ void main() {
     expect(find.text('Bonjour, Youssef'), findsOneWidget);
     expect(find.text('Accès rapide'), findsOneWidget);
     expect(find.text('Machines de l’atelier'), findsOneWidget);
-    expect(
-      tester.widget<Text>(find.text('VUE D’ENSEMBLE')).style?.color,
-      atelierDarkTheme().colorScheme.primary,
+    expect(find.text('Vue d’ensemble'), findsOneWidget);
+    final pending = find.descendant(
+      of: find.byKey(const ValueKey('atelier-overview')),
+      matching: find.text('Contrôles en attente'),
     );
-    expect(
-      tester.widget<Text>(find.text('Voici un aperçu de votre atelier aujourd’hui.'))
-          .style?.color,
-      atelierDarkTheme().colorScheme.onSurfaceVariant,
-    );
+    await tester.tap(pending);
+    expect(openedReviews, isTrue);
     expect(
       tester.getSize(find.byKey(const ValueKey('atelier-overview'))).height,
-      greaterThanOrEqualTo(176),
+      greaterThanOrEqualTo(132),
     );
   });
 

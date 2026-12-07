@@ -17,7 +17,7 @@ void main() {
         'wallpaper stays in place on ${platform.name} (dark: $dark)',
         (tester) async {
           tester.view.devicePixelRatio = 1;
-          tester.view.physicalSize = const Size(390, 784);
+          tester.view.physicalSize = const Size(390, 844);
           addTearDown(tester.view.resetDevicePixelRatio);
           addTearDown(tester.view.resetPhysicalSize);
           final frameKey = GlobalKey();
@@ -145,6 +145,47 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+    testWidgets(
+      'one mobile glass indicator follows rapid taps on ${platform.name}',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(320, 610));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        var selected = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: atelierTheme().copyWith(platform: platform),
+            builder: testLiquidStage,
+            home: StatefulBuilder(
+              builder: (_, setState) => Scaffold(
+                bottomNavigationBar: MobileGlassNavigation(
+                  index: selected,
+                  showTeam: true,
+                  onTap: (index) => setState(() => selected = index),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final indicator = find.byKey(const ValueKey('mobile-tab-indicator'));
+        final first = tester.getCenter(indicator);
+        await tester.tap(find.text('Produits'));
+        await tester.pump(const Duration(milliseconds: 30));
+        await tester.tap(find.text('Équipe'));
+        await tester.pumpAndSettle();
+        expect(selected, 4);
+        expect(indicator, findsOneWidget);
+        expect(tester.getCenter(indicator).dx, greaterThan(first.dx));
+        expect(
+          tester.getCenter(indicator).dx,
+          closeTo(tester.getCenter(find.text('Équipe')).dx, 1),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('home header opens analytics, activity and profile actions', (
     tester,
   ) async {
@@ -186,7 +227,7 @@ void main() {
       (String, String)? submitted;
       await tester.pumpWidget(
         MaterialApp(
-          theme: atelierTheme(),
+          theme: atelierTheme().copyWith(platform: TargetPlatform.android),
           builder: testLiquidStage,
           home: LoginPage(
             onLogin: (email, secret) async {
@@ -358,31 +399,55 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('the workspace rail and dashboard fit a wide window', (
+  testWidgets('the Windows rail collapses, opens its menu and navigates', (
     tester,
   ) async {
-    await tester.binding.setSurfaceSize(const Size(1678, 896));
+    await tester.binding.setSurfaceSize(const Size(960, 610));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     var section = 0;
+    var openedReviews = false;
     await tester.pumpWidget(
       MaterialApp(
-        theme: atelierTheme(),
+        theme: atelierTheme().copyWith(platform: TargetPlatform.windows),
         builder: testLiquidStage,
-        home: dashboard(desktop: true, onNavigate: (value) => section = value),
+        home: dashboard(
+          desktop: true,
+          onNavigate: (value) => section = value,
+          onActivity: () => openedReviews = true,
+        ),
       ),
     );
     await tester.pumpAndSettle();
     expect(find.text('Bonjour, Youssef'), findsOneWidget);
     expect(find.text('Rechercher un produit, une machine, …'), findsOneWidget);
     expect(find.text('Accès rapide'), findsOneWidget);
+    expect(find.byTooltip('Profil de Youssef'), findsOneWidget);
     await tester.tap(find.byTooltip('Réduire le menu'));
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(tester.takeException(), isNull);
     await tester.pumpAndSettle();
     expect(find.text('FORAGE'), findsNothing);
     expect(find.text('Vue générale'), findsNothing);
-    expect(find.byTooltip('Vue générale'), findsOneWidget);
+    final overview = find.byTooltip('Vue générale');
+    expect(overview, findsOneWidget);
+    await tester.tap(overview);
+    await tester.pumpAndSettle();
+    final reviews = find.widgetWithText(MenuItemButton, 'Contrôles');
+    expect(reviews, findsOneWidget);
+    expect(
+      tester.getRect(reviews).left,
+      greaterThan(tester.getCenter(overview).dx),
+    );
+    await tester.tap(reviews);
+    await tester.pumpAndSettle();
+    expect(openedReviews, isTrue);
     await tester.tap(find.byTooltip('Stock'));
     expect(section, 2);
+    await tester.tap(find.byTooltip('Agrandir le menu'));
+    await tester.pump(const Duration(milliseconds: 16));
     expect(tester.takeException(), isNull);
+    await tester.pumpAndSettle();
+    expect(find.text('FORAGE'), findsOneWidget);
   });
 
   testWidgets('the photo field follows the theme and still opens the picker', (
@@ -528,7 +593,7 @@ void main() {
       tester,
     ) async {
       tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(390, 784);
+      tester.view.physicalSize = const Size(390, 844);
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetPhysicalSize);
       await tester.runAsync(() async {
@@ -544,6 +609,13 @@ void main() {
                 ),
               );
         await workspaceIcons.load();
+        final selectedIcons =
+            FontLoader('packages/phosphoricons_flutter/PhosphorFill')..addFont(
+              rootBundle.load(
+                'packages/phosphoricons_flutter/lib/fonts/Phosphor-Fill.ttf',
+              ),
+            );
+        await selectedIcons.load();
         final manrope = FontLoader('Manrope')
           ..addFont(rootBundle.load('assets/fonts/Manrope.ttf'));
         await manrope.load();
@@ -562,13 +634,30 @@ void main() {
         fontFamily: previewFont.isEmpty ? null : 'AtelierPreview',
       );
 
-      await capture(tester, theme, dashboard(), 'forage-ios-dashboard.png');
-      await capture(
-        tester,
-        darkTheme,
-        dashboard(),
-        'forage-ios-dashboard-dark.png',
-      );
+      for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+        for (final (appearance, suffix) in [
+          (theme, ''),
+          (darkTheme, '-dark'),
+        ]) {
+          final mobile = appearance.copyWith(platform: platform);
+          await capture(
+            tester,
+            mobile,
+            dashboard(),
+            'forage-${platform.name}-dashboard$suffix.png',
+          );
+          await capture(
+            tester,
+            mobile,
+            LoginPage(
+              onLogin: (_, _) async =>
+                  const LoginResult.failure(LoginFailure.invalidCredentials),
+              onApprovedDeviceLogin: (_) async {},
+            ),
+            'forage-${platform.name}-login$suffix.png',
+          );
+        }
+      }
       tester.view.physicalSize = const Size(1678, 896);
       await capture(
         tester,
@@ -582,6 +671,29 @@ void main() {
         dashboard(desktop: true),
         'forage-windows-dashboard-dark.png',
       );
+      await capture(
+        tester,
+        darkTheme.copyWith(platform: TargetPlatform.windows),
+        dashboard(desktop: true, onActivity: () {}),
+        'forage-windows-dashboard-compact-dark.png',
+        prepare: () async {
+          await tester.tap(find.byTooltip('Réduire le menu'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byTooltip('Vue générale'));
+        },
+      );
+      for (final (appearance, suffix) in [(theme, ''), (darkTheme, '-dark')]) {
+        await capture(
+          tester,
+          appearance.copyWith(platform: TargetPlatform.windows),
+          LoginPage(
+            onLogin: (_, _) async =>
+                const LoginResult.failure(LoginFailure.invalidCredentials),
+            onApprovedDeviceLogin: (_) async {},
+          ),
+          'forage-windows-login$suffix.png',
+        );
+      }
       await capture(
         tester,
         darkTheme,
@@ -680,7 +792,8 @@ Widget dashboard({
           onLogout: () {},
           onOpenTeam: () {},
           onOpenBackups: () {},
-          onOpenAnalytics: () {},
+          onOpenAnalytics: onAnalytics ?? () {},
+          onOpenReviews: onActivity,
           canAccessAnalytics: true,
           canExport: true,
           onOpenExport: () {},
@@ -728,6 +841,7 @@ Future<void> capture(
   String file, {
   double pixelRatio = 1.5,
   bool useStage = true,
+  Future<void> Function()? prepare,
 }) async {
   final key = GlobalKey();
   await tester.pumpWidget(
@@ -742,6 +856,31 @@ Future<void> capture(
     ),
   );
   await tester.pumpAndSettle();
+  expect(tester.takeException(), isNull);
+  if (screen is LoginPage && theme.platform == TargetPlatform.windows) {
+    final loginContext = tester.element(find.byType(LoginPage));
+    await tester.runAsync(() async {
+      await Future.wait([
+        precacheImage(
+          const AssetImage('assets/app_logo_dark.png'),
+          loginContext,
+        ),
+        precacheImage(
+          AssetImage(
+            theme.brightness == Brightness.dark
+                ? 'assets/forage-login-drill.jpg'
+                : 'assets/forage-login-daylight.jpg',
+          ),
+          loginContext,
+        ),
+      ]);
+    });
+    await tester.pumpAndSettle();
+  }
+  if (prepare != null) {
+    await prepare();
+    await tester.pumpAndSettle();
+  }
   expect(tester.takeException(), isNull);
   final boundary =
       key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
