@@ -404,7 +404,8 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(960, 610));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    var section = 0;
+    final section = ValueNotifier(0);
+    addTearDown(section.dispose);
     var openedReviews = false;
     var openedCategories = false;
     var openedDepots = false;
@@ -412,12 +413,16 @@ void main() {
       MaterialApp(
         theme: atelierTheme().copyWith(platform: TargetPlatform.windows),
         builder: testLiquidStage,
-        home: dashboard(
-          desktop: true,
-          onNavigate: (value) => section = value,
-          onActivity: () => openedReviews = true,
-          onCategories: () => openedCategories = true,
-          onDepots: () => openedDepots = true,
+        home: ValueListenableBuilder(
+          valueListenable: section,
+          builder: (context, index, _) => dashboard(
+            desktop: true,
+            desktopSection: index,
+            onNavigate: (value) => section.value = value,
+            onActivity: () => openedReviews = true,
+            onCategories: () => openedCategories = true,
+            onDepots: () => openedDepots = true,
+          ),
         ),
       ),
     );
@@ -438,14 +443,24 @@ void main() {
       lessThan(tester.getTopLeft(overview).dy),
     );
     expect(find.byTooltip('Profil'), findsOneWidget);
+    expect(find.text('Navigation'), findsOneWidget);
+    expect(find.text('Administrateur'), findsOneWidget);
+    final account = find.byTooltip('Profil de Youssef');
+    await tester.tap(account);
+    await tester.pumpAndSettle();
+    final profile = find.byType(ProfileSheet);
+    expect(profile, findsOneWidget);
+    Navigator.of(tester.element(profile)).pop();
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Réduire le menu'));
     await tester.pump(const Duration(milliseconds: 16));
     expect(tester.takeException(), isNull);
     await tester.pumpAndSettle();
-    expect(find.text('Forage Zouhour'), findsOneWidget);
-    expect(find.text('Accueil'), findsNothing);
-    await tester.tap(find.byTooltip('Accueil'));
-    expect(section, 0);
+    expect(find.text('Forage Zouhour'), findsNothing);
+    expect(find.text('Vue générale'), findsNothing);
+    expect(account, findsOneWidget);
+    await tester.tap(find.byTooltip('Vue générale'));
+    expect(section.value, 0);
     await tester.tap(find.byTooltip('Contrôles'));
     expect(openedReviews, isTrue);
     await tester.tap(find.byTooltip('Catégories'));
@@ -453,12 +468,23 @@ void main() {
     expect(openedCategories, isTrue);
     expect(openedDepots, isTrue);
     await tester.tap(find.byTooltip('Stock'));
-    expect(section, 2);
+    await tester.pumpAndSettle();
+    expect(section.value, 2);
+    expect(
+      find.descendant(
+        of: find.byTooltip('Stock'),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Semantics && widget.properties.selected == true,
+        ),
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.byTooltip('Agrandir le menu'));
     await tester.pump(const Duration(milliseconds: 16));
     expect(tester.takeException(), isNull);
     await tester.pumpAndSettle();
-    expect(find.text('Accueil'), findsOneWidget);
+    expect(find.text('Vue générale'), findsOneWidget);
+    expect(find.text('Navigation'), findsOneWidget);
   });
 
   testWidgets('the photo field follows the theme and still opens the picker', (
@@ -785,6 +811,7 @@ Widget dashboard({
   VoidCallback? onExport,
   ValueChanged<int>? onNavigate,
   bool desktop = false,
+  int desktopSection = 0,
 }) {
   final user = AppUser(
     id: 'preview',
@@ -811,9 +838,9 @@ Widget dashboard({
     return Scaffold(
       body: Aura(
         child: WindowsWorkspaceShell(
-          title: 'Accueil',
+          title: AppPage.values[desktopSection].label,
           user: user,
-          section: 0,
+          section: desktopSection,
           onSectionChanged: onNavigate ?? (_) {},
           onLogout: () {},
           onOpenTeam: () {},
