@@ -399,13 +399,15 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('the Windows rail collapses, opens its menu and navigates', (
+  testWidgets('the Windows header and rail keep their actions when collapsed', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(960, 610));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     var section = 0;
     var openedReviews = false;
+    var openedCategories = false;
+    var openedDepots = false;
     await tester.pumpWidget(
       MaterialApp(
         theme: atelierTheme().copyWith(platform: TargetPlatform.windows),
@@ -414,40 +416,49 @@ void main() {
           desktop: true,
           onNavigate: (value) => section = value,
           onActivity: () => openedReviews = true,
+          onCategories: () => openedCategories = true,
+          onDepots: () => openedDepots = true,
         ),
       ),
     );
     await tester.pumpAndSettle();
     expect(find.text('Bonjour, Youssef'), findsOneWidget);
+    expect(find.text('Forage Zouhour'), findsOneWidget);
     expect(find.text('Rechercher un produit, une machine, …'), findsOneWidget);
     expect(find.text('Accès rapide'), findsOneWidget);
-    expect(find.byTooltip('Profil de Youssef'), findsOneWidget);
+    final welcome = find.text('Bienvenue sur votre espace de gestion.');
+    expect(
+      tester.getTopLeft(welcome).dy -
+          tester.getBottomLeft(find.byType(TextField)).dy,
+      lessThan(110),
+    );
+    final overview = find.byKey(const ValueKey('atelier-overview'));
+    expect(
+      tester.getBottomLeft(welcome).dy,
+      lessThan(tester.getTopLeft(overview).dy),
+    );
+    expect(find.byTooltip('Profil'), findsOneWidget);
     await tester.tap(find.byTooltip('Réduire le menu'));
     await tester.pump(const Duration(milliseconds: 16));
     expect(tester.takeException(), isNull);
     await tester.pumpAndSettle();
-    expect(find.text('FORAGE'), findsNothing);
-    expect(find.text('Vue générale'), findsNothing);
-    final overview = find.byTooltip('Vue générale');
-    expect(overview, findsOneWidget);
-    await tester.tap(overview);
-    await tester.pumpAndSettle();
-    final reviews = find.widgetWithText(MenuItemButton, 'Contrôles');
-    expect(reviews, findsOneWidget);
-    expect(
-      tester.getRect(reviews).left,
-      greaterThan(tester.getCenter(overview).dx),
-    );
-    await tester.tap(reviews);
-    await tester.pumpAndSettle();
+    expect(find.text('Forage Zouhour'), findsOneWidget);
+    expect(find.text('Accueil'), findsNothing);
+    await tester.tap(find.byTooltip('Accueil'));
+    expect(section, 0);
+    await tester.tap(find.byTooltip('Contrôles'));
     expect(openedReviews, isTrue);
+    await tester.tap(find.byTooltip('Catégories'));
+    await tester.tap(find.byTooltip('Dépôts'));
+    expect(openedCategories, isTrue);
+    expect(openedDepots, isTrue);
     await tester.tap(find.byTooltip('Stock'));
     expect(section, 2);
     await tester.tap(find.byTooltip('Agrandir le menu'));
     await tester.pump(const Duration(milliseconds: 16));
     expect(tester.takeException(), isNull);
     await tester.pumpAndSettle();
-    expect(find.text('FORAGE'), findsOneWidget);
+    expect(find.text('Accueil'), findsOneWidget);
   });
 
   testWidgets('the photo field follows the theme and still opens the picker', (
@@ -662,24 +673,38 @@ void main() {
       await capture(
         tester,
         theme,
-        dashboard(desktop: true),
+        dashboard(
+          desktop: true,
+          onActivity: () {},
+          onCategories: () {},
+          onDepots: () {},
+        ),
         'forage-windows-dashboard.png',
       );
       await capture(
         tester,
         darkTheme,
-        dashboard(desktop: true),
+        dashboard(
+          desktop: true,
+          onActivity: () {},
+          onCategories: () {},
+          onDepots: () {},
+        ),
         'forage-windows-dashboard-dark.png',
       );
       await capture(
         tester,
         darkTheme.copyWith(platform: TargetPlatform.windows),
-        dashboard(desktop: true, onActivity: () {}),
+        dashboard(
+          desktop: true,
+          onActivity: () {},
+          onCategories: () {},
+          onDepots: () {},
+        ),
         'forage-windows-dashboard-compact-dark.png',
         prepare: () async {
           await tester.tap(find.byTooltip('Réduire le menu'));
           await tester.pumpAndSettle();
-          await tester.tap(find.byTooltip('Vue générale'));
         },
       );
       for (final (appearance, suffix) in [(theme, ''), (darkTheme, '-dark')]) {
@@ -754,6 +779,7 @@ Widget testLiquidStage(BuildContext context, Widget? child) {
 
 Widget dashboard({
   VoidCallback? onCategories,
+  VoidCallback? onDepots,
   VoidCallback? onAnalytics,
   VoidCallback? onActivity,
   VoidCallback? onExport,
@@ -794,6 +820,8 @@ Widget dashboard({
           onOpenBackups: () {},
           onOpenAnalytics: onAnalytics ?? () {},
           onOpenReviews: onActivity,
+          onOpenCategories: onCategories,
+          onOpenDepots: onDepots,
           canAccessAnalytics: true,
           canExport: true,
           onOpenExport: () {},

@@ -7748,6 +7748,8 @@ class _ForageHomeState extends State<ForageHome> {
                   onOpenReviews: widget.user.canAccess(AppPage.machines)
                       ? () => _openReviews(context)
                       : null,
+                  onOpenCategories: () => _openCategories(context),
+                  onOpenDepots: () => _openDepots(context),
                   canAccessAnalytics: widget.user.canAccess(AppPage.analytics),
                   canExport: widget.user.isAdmin || widget.user.canExport,
                   onOpenExport: openExcelExport,
@@ -9455,6 +9457,8 @@ class WindowsWorkspaceShell extends StatefulWidget {
     required this.onOpenExport,
     required this.onOpenDeveloper,
     this.onOpenReviews,
+    this.onOpenCategories,
+    this.onOpenDepots,
     required this.child,
   });
 
@@ -9471,6 +9475,8 @@ class WindowsWorkspaceShell extends StatefulWidget {
   final VoidCallback onOpenExport;
   final VoidCallback onOpenDeveloper;
   final VoidCallback? onOpenReviews;
+  final VoidCallback? onOpenCategories;
+  final VoidCallback? onOpenDepots;
   final Widget child;
 
   @override
@@ -9481,53 +9487,65 @@ class _WindowsWorkspaceShellState extends State<WindowsWorkspaceShell> {
   var collapsed = false;
 
   @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      _WindowsNavigationRail(
-        user: widget.user,
-        selectedIndex: widget.section,
-        compact: collapsed,
-        onToggle: () => setState(() => collapsed = !collapsed),
-        onSelected: widget.onSectionChanged,
-        onOpenProfile: () => _showWindowsProfile(context),
-        onOpenAnalytics: widget.canAccessAnalytics
-            ? widget.onOpenAnalytics
-            : null,
-        onOpenReviews: widget.onOpenReviews,
-        onLogout: widget.onLogout,
-      ),
-      Expanded(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 12, 22, 18),
-          child: Column(
-            children: [
-              _WindowsTopBar(
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        IgnorePointer(
+          child: RepaintBoundary(
+            child: CustomPaint(painter: _WindowsWorkspaceBackdrop(dark)),
+          ),
+        ),
+        Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(13, 11, 13, 0),
+              child: _WindowsTopBar(
                 title: widget.title,
                 user: widget.user,
                 onOpenAnalytics: widget.onOpenAnalytics,
                 canAccessAnalytics: widget.canAccessAnalytics,
                 canExport: widget.canExport,
                 onOpenExport: widget.onOpenExport,
+                onOpenReviews: widget.onOpenReviews,
                 onOpenProfile: () => _showWindowsProfile(context),
               ),
-              const SizedBox(height: 12),
-              Expanded(
-                // A previous AnimatedSwitcher occasionally retained an
-                // outgoing transparent page on Windows after a quick click,
-                // leaving the workspace apparently empty.  The new page is
-                // deliberately installed immediately; individual controls
-                // still keep their own small press animations.
-                child: KeyedSubtree(
-                  key: ValueKey(widget.section),
-                  child: widget.child,
-                ),
+            ),
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _WindowsNavigationRail(
+                    user: widget.user,
+                    selectedIndex: widget.section,
+                    compact: collapsed,
+                    onToggle: () => setState(() => collapsed = !collapsed),
+                    onSelected: widget.onSectionChanged,
+                    onOpenReviews: widget.onOpenReviews,
+                    onOpenCategories: widget.onOpenCategories,
+                    onOpenDepots: widget.onOpenDepots,
+                    onLogout: widget.onLogout,
+                  ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 12, 8, 6),
+                      // Install the selected page immediately to avoid leaving
+                      // a transparent outgoing page on top after rapid clicks.
+                      child: KeyedSubtree(
+                        key: ValueKey(widget.section),
+                        child: widget.child,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-      ),
-    ],
-  );
+      ],
+    );
+  }
 
   void _showWindowsProfile(BuildContext context) {
     showModalBottomSheet<void>(
@@ -9556,6 +9574,64 @@ class _WindowsWorkspaceShellState extends State<WindowsWorkspaceShell> {
   }
 }
 
+class _WindowsWorkspaceBackdrop extends CustomPainter {
+  const _WindowsWorkspaceBackdrop(this.dark);
+
+  final bool dark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = Offset.zero & size;
+    canvas.drawRect(
+      bounds,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: dark
+              ? const [Color(0xFF14101D), Color(0xFF281633), Color(0xFF180D24)]
+              : const [Color(0xFFF5FAFE), Color(0xFFECF5FC), Color(0xFFDCECF8)],
+          stops: const [0, .59, 1],
+        ).createShader(bounds),
+    );
+    final width = size.width;
+    final height = size.height;
+    final lowerRibbon = Path()
+      ..moveTo(width * .49, height)
+      ..cubicTo(
+        width * .70,
+        height * .89,
+        width * .88,
+        height * .96,
+        width,
+        height * .79,
+      )
+      ..lineTo(width, height)
+      ..close();
+    final upperRibbon = Path()
+      ..moveTo(width * .92, 0)
+      ..quadraticBezierTo(width * .94, height * .22, width * .77, height * .41)
+      ..quadraticBezierTo(width * .93, height * .36, width, height * .15)
+      ..lineTo(width, 0)
+      ..close();
+    final tint = dark ? const Color(0xFFB76BDC) : const Color(0xFF539ED1);
+    final ribbons = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: [
+          tint.withValues(alpha: 0),
+          tint.withValues(alpha: dark ? .29 : .25),
+        ],
+      ).createShader(bounds);
+    canvas.drawPath(upperRibbon, ribbons);
+    canvas.drawPath(lowerRibbon, ribbons);
+  }
+
+  @override
+  bool shouldRepaint(_WindowsWorkspaceBackdrop old) => old.dark != dark;
+}
+
 class _WindowsTopBar extends StatefulWidget {
   const _WindowsTopBar({
     required this.title,
@@ -9565,6 +9641,7 @@ class _WindowsTopBar extends StatefulWidget {
     required this.canExport,
     required this.onOpenExport,
     required this.onOpenProfile,
+    this.onOpenReviews,
   });
 
   final String title;
@@ -9574,6 +9651,7 @@ class _WindowsTopBar extends StatefulWidget {
   final bool canExport;
   final VoidCallback onOpenExport;
   final VoidCallback onOpenProfile;
+  final VoidCallback? onOpenReviews;
 
   @override
   State<_WindowsTopBar> createState() => _WindowsTopBarState();
@@ -9603,42 +9681,19 @@ class _WindowsTopBarState extends State<_WindowsTopBar> {
         // The previous autofocus could race the native text-input channel.
         autofocus: false,
         child: Glass(
-          radius: 20,
+          radius: 22,
           accent: AppPalette.primary,
-          frosted: true,
-          // A lighter lens makes the wallpaper visibly refract under the
-          // desktop header instead of reading as a plain white panel.
-          depth: 1.10,
-          opacity: .80,
-          padding: const EdgeInsets.fromLTRB(18, 8, 10, 8),
+          depth: .75,
+          opacity: .84,
+          padding: const EdgeInsets.fromLTRB(15, 10, 12, 10),
           child: Row(
             children: [
               SizedBox(
-                width: 150,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      widget.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 20,
-                        letterSpacing: -.6,
-                        fontWeight: FontWeight.w800,
-                        color: foreground,
-                      ),
-                    ),
-                    Text(
-                      widget.user.effectiveRole.label,
-                      style: TextStyle(
-                        color: muted,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
+                width: 204,
+                child: _DesktopBrand(
+                  subtitle: widget.title == 'Accueil'
+                      ? 'Panneau de contrôle'
+                      : widget.title,
                 ),
               ),
               Expanded(
@@ -9654,6 +9709,16 @@ class _WindowsTopBarState extends State<_WindowsTopBar> {
                         decoration: InputDecoration(
                           isDense: true,
                           filled: true,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: BorderSide(
+                              color: Theme.of(context).colorScheme.outline
+                                  .withValues(alpha: .38),
+                            ),
+                          ),
                           fillColor: dark
                               ? const Color(0x55340B50)
                               : AppPalette.surface.withValues(alpha: .48),
@@ -9707,7 +9772,15 @@ class _WindowsTopBarState extends State<_WindowsTopBar> {
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
+              if (widget.onOpenReviews case final open?) ...[
+                _DashboardHeaderButton(
+                  label: 'Contrôles de l’atelier',
+                  onTap: open,
+                  child: const Icon(_WorkspaceIcons.activity, size: 21),
+                ),
+                const SizedBox(width: 7),
+              ],
               if (widget.canExport)
                 _DashboardHeaderButton(
                   label: 'Exporter vers Excel',
@@ -9743,7 +9816,10 @@ class _WindowsTopBarState extends State<_WindowsTopBar> {
                 label: 'Profil',
                 onTap: widget.onOpenProfile,
                 child: Text(
-                  widget.user.fullName.characters.first.toUpperCase(),
+                  (widget.user.fullName.trim().characters.firstOrNull ??
+                          widget.user.username.characters.firstOrNull ??
+                          '?')
+                      .toUpperCase(),
                   style: const TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
@@ -9765,10 +9841,10 @@ class _WindowsNavigationRail extends StatelessWidget {
     required this.compact,
     required this.onToggle,
     required this.onSelected,
-    required this.onOpenProfile,
     required this.onLogout,
-    required this.onOpenAnalytics,
     required this.onOpenReviews,
+    required this.onOpenCategories,
+    required this.onOpenDepots,
   });
 
   final AppUser user;
@@ -9776,13 +9852,13 @@ class _WindowsNavigationRail extends StatelessWidget {
   final bool compact;
   final VoidCallback onToggle;
   final ValueChanged<int> onSelected;
-  final VoidCallback onOpenProfile;
   final VoidCallback onLogout;
-  final VoidCallback? onOpenAnalytics;
   final VoidCallback? onOpenReviews;
+  final VoidCallback? onOpenCategories;
+  final VoidCallback? onOpenDepots;
 
   static const _entries = [
-    _DesktopNavigationEntry('Vue générale', _WorkspaceIcons.dashboard),
+    _DesktopNavigationEntry('Accueil', _WorkspaceIcons.home),
     _DesktopNavigationEntry('Produits', _WorkspaceIcons.products),
     _DesktopNavigationEntry('Stock', _WorkspaceIcons.stock),
     _DesktopNavigationEntry('Machines', _WorkspaceIcons.machines),
@@ -9793,213 +9869,99 @@ class _WindowsNavigationRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final overviewActions = [
-      if (onOpenReviews case final open?)
-        (label: 'Contrôles', icon: _WorkspaceIcons.checks, onTap: open),
-      if (onOpenAnalytics case final open?)
-        (label: 'Analyses', icon: _WorkspaceIcons.analytics, onTap: open),
-    ];
-
     return AnimatedContainer(
       duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
-      width: compact ? 79 : 232,
-      margin: const EdgeInsets.fromLTRB(14, 12, 0, 18),
+      width: compact ? 73 : 212,
+      margin: const EdgeInsets.fromLTRB(13, 10, 0, 12),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          // Restore labels only when their slots fit during expansion.
-          final showLabels = !compact && constraints.maxWidth >= 185;
-          return Stack(
-            children: [
-              Positioned.fill(
-                right: 13,
-                child: Glass(
-                  radius: 23,
-                  accent: scheme.primary,
-                  depth: 1.18,
-                  opacity: .91,
-                  frosted: true,
-                  padding: const EdgeInsets.fromLTRB(7, 14, 7, 9),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+          final showLabels = !compact && constraints.maxWidth >= 165;
+          Widget shortcut(String label, IconData icon, VoidCallback onTap) =>
+              _DesktopNavigationButton(
+                entry: _DesktopNavigationEntry(label, icon),
+                selected: false,
+                compact: !showLabels,
+                onTap: onTap,
+              );
+
+          return Glass(
+            radius: 21,
+            accent: scheme.primary,
+            depth: .70,
+            opacity: .82,
+            padding: const EdgeInsets.fromLTRB(8, 5, 8, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Align(
+                  alignment: showLabels
+                      ? Alignment.centerRight
+                      : Alignment.center,
+                  child: IconButton(
+                    tooltip: compact ? 'Agrandir le menu' : 'Réduire le menu',
+                    icon: Icon(
+                      compact
+                          ? PhosphorIconsRegular.caretDoubleRight
+                          : PhosphorIconsRegular.caretDoubleLeft,
+                      size: 15,
+                    ),
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size.square(32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: EdgeInsets.zero,
+                      foregroundColor: scheme.onSurfaceVariant,
+                    ),
+                    onPressed: onToggle,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Expanded(
+                  child: ListView(
+                    padding: EdgeInsets.zero,
                     children: [
-                      _DesktopBrand(compact: !showLabels),
-                      const SizedBox(height: 13),
-                      _DesktopRailAccount(
-                        user: user,
-                        compact: !showLabels,
-                        onTap: onOpenProfile,
-                      ),
-                      Divider(
-                        height: 24,
-                        color: scheme.onSurface.withValues(alpha: .10),
-                        indent: 4,
-                        endIndent: 4,
-                      ),
-                      Expanded(
-                        child: ListView(
-                          padding: EdgeInsets.zero,
-                          children: [
-                            for (final (index, entry) in _entries.indexed)
-                              if (user.canAccess(AppPage.values[index])) ...[
-                                if (index == 0 &&
-                                    !showLabels &&
-                                    overviewActions.isNotEmpty)
-                                  MenuAnchor(
-                                    style: MenuStyle(
-                                      backgroundColor: WidgetStatePropertyAll(
-                                        scheme.surface,
-                                      ),
-                                      surfaceTintColor:
-                                          const WidgetStatePropertyAll(
-                                            Colors.transparent,
-                                          ),
-                                      elevation: const WidgetStatePropertyAll(
-                                        6,
-                                      ),
-                                      padding: const WidgetStatePropertyAll(
-                                        EdgeInsets.all(5),
-                                      ),
-                                      shape: WidgetStatePropertyAll(
-                                        RoundedRectangleBorder(
-                                          side: BorderSide(
-                                            color: scheme.outline.withValues(
-                                              alpha: .45,
-                                            ),
-                                          ),
-                                          borderRadius: BorderRadius.circular(
-                                            14,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    menuChildren: [
-                                      for (final action in overviewActions)
-                                        MenuItemButton(
-                                          style:
-                                              MenuItemButton.styleFrom(
-                                                minimumSize: const Size(
-                                                  132,
-                                                  36,
-                                                ),
-                                                tapTargetSize:
-                                                    MaterialTapTargetSize
-                                                        .shrinkWrap,
-                                              ).copyWith(
-                                                backgroundBuilder:
-                                                    (_, _, child) =>
-                                                        child ??
-                                                        const SizedBox.shrink(),
-                                              ),
-                                          onPressed: action.onTap,
-                                          leadingIcon: Icon(
-                                            action.icon,
-                                            size: 17,
-                                          ),
-                                          child: Text(action.label),
-                                        ),
-                                    ],
-                                    builder: (context, controller, _) =>
-                                        _DesktopNavigationButton(
-                                          entry: entry,
-                                          selected: selectedIndex == index,
-                                          compact: true,
-                                          onTap: () {
-                                            onSelected(index);
-                                            if (controller.isOpen) {
-                                              controller.close();
-                                            } else {
-                                              controller.open(
-                                                position: const Offset(58, 0),
-                                              );
-                                            }
-                                          },
-                                        ),
-                                  )
-                                else
-                                  _DesktopNavigationButton(
-                                    entry: entry,
-                                    selected: selectedIndex == index,
-                                    compact: !showLabels,
-                                    onTap: () => onSelected(index),
-                                  ),
-                                if (index == 0 &&
-                                    selectedIndex == 0 &&
-                                    showLabels)
-                                  for (final action in overviewActions)
-                                    Padding(
-                                      padding: const EdgeInsets.only(left: 23),
-                                      child: _DesktopNavigationButton(
-                                        entry: _DesktopNavigationEntry(
-                                          action.label,
-                                          action.icon,
-                                        ),
-                                        selected: false,
-                                        compact: false,
-                                        nested: true,
-                                        onTap: action.onTap,
-                                      ),
-                                    ),
-                              ],
-                          ],
-                        ),
-                      ),
-                      Divider(
-                        height: 16,
-                        color: scheme.onSurface.withValues(alpha: .10),
-                        indent: 4,
-                        endIndent: 4,
-                      ),
-                      _DesktopNavigationButton(
-                        entry: const _DesktopNavigationEntry(
-                          'Déconnexion',
-                          PhosphorIconsRegular.signOut,
-                        ),
-                        selected: false,
-                        compact: !showLabels,
-                        onTap: onLogout,
-                      ),
+                      for (final (index, entry) in _entries.indexed)
+                        if (user.canAccess(AppPage.values[index])) ...[
+                          _DesktopNavigationButton(
+                            entry: entry,
+                            selected: selectedIndex == index,
+                            compact: !showLabels,
+                            onTap: () => onSelected(index),
+                          ),
+                          if (index == AppPage.products.index)
+                            if (onOpenCategories case final open?)
+                              shortcut(
+                                'Catégories',
+                                _WorkspaceIcons.categories,
+                                open,
+                              ),
+                          if (index == AppPage.stock.index)
+                            if (onOpenDepots case final open?)
+                              shortcut(
+                                'Dépôts',
+                                PhosphorIconsRegular.package,
+                                open,
+                              ),
+                          if (index == AppPage.machines.index)
+                            if (onOpenReviews case final open?)
+                              shortcut(
+                                'Contrôles',
+                                _WorkspaceIcons.checks,
+                                open,
+                              ),
+                        ],
                     ],
                   ),
                 ),
-              ),
-              Positioned(
-                right: 0,
-                top: 69,
-                child: Tooltip(
-                  message: compact ? 'Agrandir le menu' : 'Réduire le menu',
-                  child: Semantics(
-                    button: true,
-                    child: Material(
-                      shape: CircleBorder(
-                        side: BorderSide(
-                          color: scheme.outline.withValues(alpha: .46),
-                        ),
-                      ),
-                      color: scheme.surface,
-                      elevation: 2,
-                      shadowColor: scheme.shadow.withValues(alpha: .25),
-                      child: InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: onToggle,
-                        child: SizedBox.square(
-                          dimension: 30,
-                          child: Icon(
-                            compact
-                                ? PhosphorIconsRegular.caretRight
-                                : PhosphorIconsRegular.caretLeft,
-                            size: 15,
-                            color: scheme.onSurface,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                Divider(
+                  height: 12,
+                  color: scheme.onSurface.withValues(alpha: .12),
                 ),
-              ),
-            ],
+                shortcut('Déconnexion', PhosphorIconsRegular.signOut, onLogout),
+              ],
+            ),
           );
         },
       ),
@@ -10008,118 +9970,60 @@ class _WindowsNavigationRail extends StatelessWidget {
 }
 
 class _DesktopBrand extends StatelessWidget {
-  const _DesktopBrand({required this.compact});
+  const _DesktopBrand({required this.subtitle});
 
-  final bool compact;
+  final String subtitle;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final logo = Image.asset(
-      scheme.brightness == Brightness.dark
-          ? 'assets/app_logo_dark.png'
-          : 'assets/app_logo.png',
-      width: 32,
-      height: 32,
-      fit: BoxFit.contain,
-      excludeFromSemantics: true,
-    );
-    if (compact) return Center(child: logo);
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      child: Row(
-        children: [
-          logo,
-          const SizedBox(width: 9),
-          Expanded(
-            child: Text(
-              'FORAGE',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleMedium?.copyWith(
-                color: scheme.onSurface,
-                letterSpacing: .7,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
+    final dark = scheme.brightness == Brightness.dark;
+    return Row(
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: scheme.surface.withValues(alpha: .76),
+            borderRadius: BorderRadius.circular(14),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DesktopRailAccount extends StatelessWidget {
-  const _DesktopRailAccount({
-    required this.user,
-    required this.compact,
-    required this.onTap,
-  });
-
-  final AppUser user;
-  final bool compact;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final fullName = user.fullName.trim();
-    final name = fullName.isEmpty ? user.username : fullName;
-    final avatar = CircleAvatar(
-      radius: 15,
-      backgroundColor: scheme.primary.withValues(alpha: .15),
-      foregroundColor: scheme.onSurface,
-      child: Text(name.isEmpty ? '?' : name.characters.first.toUpperCase()),
-    );
-    return Tooltip(
-      message: 'Profil de $name',
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(11),
-          onTap: onTap,
           child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: compact ? 0 : 8,
-              vertical: 6,
+            padding: const EdgeInsets.all(7),
+            child: Image.asset(
+              dark ? 'assets/app_logo_dark.png' : 'assets/app_logo.png',
+              width: 37,
+              height: 37,
+              fit: BoxFit.contain,
+              excludeFromSemantics: true,
             ),
-            child: compact
-                ? Center(child: avatar)
-                : Row(
-                    children: [
-                      avatar,
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.labelLarge?.copyWith(
-                                color: scheme.onSurface,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            Text(
-                              user.effectiveRole.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
           ),
         ),
-      ),
+        const SizedBox(width: 11),
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Forage Zouhour',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  color: scheme.onSurface,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
@@ -10137,28 +10041,21 @@ class _DesktopNavigationButton extends StatelessWidget {
     required this.selected,
     required this.compact,
     required this.onTap,
-    this.nested = false,
   });
 
   final _DesktopNavigationEntry entry;
   final bool selected;
   final bool compact;
   final VoidCallback onTap;
-  final bool nested;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final accent = scheme.brightness == Brightness.dark
-        ? const Color(0xFFE1BBF5)
-        : AppPalette.primaryDark;
-    final ink = selected ? scheme.onSurface : scheme.onSurfaceVariant;
-    final icon = Icon(
-      entry.icon,
-      size: nested ? 15 : 19,
-      color: selected ? accent : ink,
-    );
+    final dark = scheme.brightness == Brightness.dark;
+    final ink = selected ? Colors.white : scheme.onSurfaceVariant;
+    final icon = Icon(entry.icon, size: 19, color: ink);
+    final corners = BorderRadius.circular(12);
     final button = Semantics(
       button: true,
       selected: selected,
@@ -10166,24 +10063,31 @@ class _DesktopNavigationButton extends StatelessWidget {
         color: Colors.transparent,
         child: Ink(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            color: selected
-                ? accent.withValues(alpha: .14)
-                : Colors.transparent,
+            borderRadius: corners,
+            gradient: selected
+                ? LinearGradient(
+                    colors: dark
+                        ? const [Color(0xFF692987), Color(0xFF9149AA)]
+                        : const [Color(0xFF135B9E), Color(0xFF207AAD)],
+                  )
+                : null,
           ),
           child: InkWell(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: corners,
             onTap: onTap,
             child: ConstrainedBox(
-              constraints: BoxConstraints(minHeight: nested ? 34 : 43),
+              constraints: const BoxConstraints(minHeight: 41),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
                 child: compact
                     ? Center(child: icon)
                     : Row(
                         children: [
                           icon,
-                          const SizedBox(width: 9),
+                          const SizedBox(width: 11),
                           Expanded(
                             child: Text(
                               entry.label,
@@ -10191,22 +10095,13 @@ class _DesktopNavigationButton extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.labelLarge?.copyWith(
                                 color: ink,
-                                fontSize: nested ? 12 : 13,
+                                fontSize: 13,
                                 fontWeight: selected
                                     ? FontWeight.w800
                                     : FontWeight.w600,
                               ),
                             ),
                           ),
-                          if (selected)
-                            Container(
-                              width: 4,
-                              height: 16,
-                              decoration: BoxDecoration(
-                                color: accent,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                            ),
                         ],
                       ),
               ),
@@ -10724,7 +10619,7 @@ class ProductCard extends StatelessWidget {
                   child: ProductImage(
                     product: product,
                     height: 124,
-                    circular: true,
+                    square: true,
                   ),
                 ),
               ),
@@ -10754,36 +10649,41 @@ class ProductImage extends StatelessWidget {
     super.key,
     required this.product,
     required this.height,
-    this.circular = false,
+    this.square = false,
   });
   final Product product;
   final double height;
-  final bool circular;
+  final bool square;
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final image = SizedBox(
-      height: height,
-      width: circular ? height : double.infinity,
-      child: product.image == null
-          ? DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [scheme.primaryContainer, scheme.surface],
-                ),
-              ),
-              child: Icon(
-                Icons.layers_rounded,
-                color: scheme.primary,
-                size: 44,
-              ),
-            )
-          : Image.memory(product.image!, fit: BoxFit.cover),
+    final thumbnail = _CatalogThumbnail(
+      bytes: product.image,
+      placeholder: SizedBox.expand(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [scheme.primaryContainer, scheme.surface],
+            ),
+          ),
+          child: Icon(
+            Icons.layers_rounded,
+            color: scheme.primary,
+            size: 44,
+          ),
+        ),
+      ),
     );
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(circular ? height / 2 : 16),
-      child: image,
-    );
+    return square
+        ? ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: height, maxHeight: height),
+            child: AspectRatio(aspectRatio: 1, child: thumbnail),
+          )
+        : SizedBox(
+            height: height,
+            width: double.infinity,
+            child: thumbnail,
+          );
   }
 }
 
@@ -10792,14 +10692,11 @@ class CategoryImage extends StatelessWidget {
   final ProductCategory category;
   final double size;
   @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(14),
-    child: SizedBox(
-      width: size,
-      height: size,
-      child: category.image.isEmpty
-          ? _AtelierIcon(_WorkspaceIcons.categories, size: size)
-          : Image.memory(category.image, fit: BoxFit.cover),
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: size,
+    child: _CatalogThumbnail(
+      bytes: category.image,
+      placeholder: _AtelierIcon(_WorkspaceIcons.categories, size: size),
     ),
   );
 }
@@ -10909,7 +10806,7 @@ class ProductDetailsPage extends StatelessWidget {
                                 child: ProductImage(
                                   product: product,
                                   height: 190,
-                                  circular: true,
+                                  square: true,
                                 ),
                               ),
                             ),
@@ -18877,6 +18774,22 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
   @override
   Widget build(BuildContext context) {
     final availableIds = widget.products.map(_catalogMembershipId).toSet();
+    final productPhotos = <String, Uint8List>{};
+    for (final product in widget.products) {
+      final photo = product.image;
+      if (photo != null && photo.isNotEmpty) {
+        productPhotos.putIfAbsent(_catalogMembershipId(product), () => photo);
+      }
+    }
+
+    Uint8List? catalogPhoto(Uint8List? photo, Iterable<String> ids) {
+      if (photo != null && photo.isNotEmpty) return photo;
+      for (final id in ids) {
+        if (productPhotos[id] case final productPhoto?) return productPhoto;
+      }
+      return null;
+    }
+
     final allGroups = groups;
     final family = allGroups.where((group) => group.id == familyId).firstOrNull;
     if (family == null) {
@@ -18888,6 +18801,10 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
               ))
             _CatalogGroupCard(
               name: group.name,
+              image: catalogPhoto(
+                group.sections.single.category.image,
+                group.sections.single.productIds,
+              ),
               onTap: () => setState(() {
                 familyId = group.id;
                 categoryId = group.sections.single.category.id;
@@ -18946,7 +18863,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
                   _CatalogGroupCard(
                     name: item.name,
                     icon: _WorkspaceIcons.products,
-                    image: item.image,
+                    image: catalogPhoto(item.image, item.productIds),
                     onTap: () => setState(() => modelId = item.id),
                   ),
             ])
@@ -18959,6 +18876,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
                   item.productIds.any(availableIds.contains))
                 _CatalogGroupCard(
                   name: item.category.name,
+                  image: catalogPhoto(item.category.image, item.productIds),
                   onTap: () => setState(() {
                     categoryId = item.category.id;
                     modelId = null;
@@ -19011,14 +18929,9 @@ class _CatalogGroupCard extends StatelessWidget {
             radius: 22,
             accent: AppPalette.primary,
             padding: const EdgeInsets.all(8),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (image case final bytes?)
-                  _CatalogModelImage(bytes: bytes, size: 74)
-                else
-                  _AtelierIcon(icon, size: 38),
-              ],
+            child: _CatalogThumbnail(
+              bytes: image,
+              placeholder: _AtelierIcon(icon, size: 38),
             ),
           ),
         ),

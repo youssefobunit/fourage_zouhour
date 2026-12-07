@@ -171,7 +171,8 @@ void main() {
     expect(find.text('Bonjour, Youssef'), findsOneWidget);
     expect(find.text('Accès rapide'), findsOneWidget);
     expect(find.text('Machines de l’atelier'), findsOneWidget);
-    expect(find.text('Vue d’ensemble'), findsOneWidget);
+    expect(find.text('Bienvenue sur votre espace de gestion.'), findsOneWidget);
+    expect(find.text('Gérer les produits'), findsOneWidget);
     final pending = find.descendant(
       of: find.byKey(const ValueKey('atelier-overview')),
       matching: find.text('Contrôles en attente'),
@@ -180,7 +181,7 @@ void main() {
     expect(openedReviews, isTrue);
     expect(
       tester.getSize(find.byKey(const ValueKey('atelier-overview'))).height,
-      greaterThanOrEqualTo(132),
+      greaterThanOrEqualTo(154),
     );
   });
 

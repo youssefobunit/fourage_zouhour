@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:forage/main.dart' as forage;
+import 'package:image/image.dart' as image;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
@@ -174,6 +175,23 @@ void main() {
   testWidgets(
     'opens a model within a category and retains unclassified products',
     (tester) async {
+      final categoryPhoto = image.encodePng(image.Image(width: 6, height: 3));
+      final modelPhoto = image.encodePng(image.Image(width: 3, height: 7));
+      final productPhoto = image.encodePng(image.Image(width: 8, height: 3));
+
+      void expectSquarePhoto(Uint8List bytes) {
+        final photo = find.byWidgetPredicate(
+          (widget) =>
+              widget is Image &&
+              widget.image is MemoryImage &&
+              identical((widget.image as MemoryImage).bytes, bytes),
+        );
+        expect(photo, findsOneWidget);
+        final size = tester.getSize(photo);
+        expect(size.width, greaterThan(74));
+        expect(size.width, closeTo(size.height, .01));
+      }
+
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
@@ -182,9 +200,9 @@ void main() {
             body: SingleChildScrollView(
               child: forage.CatalogProductBrowser(
                 products: [
-                  catalogItem('hammer', 'HAM-001'),
+                  catalogItem('hammer', 'HAM-001', photo: productPhoto),
                   catalogItem('dth', 'DTH-115'),
-                  catalogItem('tricone', 'TRI-17'),
+                  catalogItem('tricone', 'TRI-17', photo: productPhoto),
                   catalogItem('legacy', 'OLD-001'),
                 ],
                 categories: [
@@ -193,20 +211,25 @@ void main() {
                   forage.ProductCategory(
                     id: 't',
                     name: 'Tricônes',
-                    image: Uint8List(0),
+                    image: categoryPhoto,
                     productIds: const ['tricone'],
-                    models: const [
+                    models: [
                       forage.ProductModel(
                         id: 'tri',
                         name: 'Série TRI',
-                        productIds: ['tricone'],
+                        productIds: const ['tricone'],
+                        image: modelPhoto,
                       ),
                     ],
                   ),
                 ],
                 buildProducts: (items) => Column(
                   children: [
-                    for (final item in items) Text(item.displayReference),
+                    for (final item in items)
+                      SizedBox(
+                        width: 170,
+                        child: forage.ProductCard(product: item, onTap: () {}),
+                      ),
                   ],
                 ),
               ),
@@ -218,12 +241,24 @@ void main() {
       expect(find.text('Taillants'), findsOne);
       expect(find.text('Tricônes'), findsOne);
       expect(find.text('TRI-17'), findsNothing);
+      expectSquarePhoto(categoryPhoto);
+      expectSquarePhoto(productPhoto);
       await tester.tap(find.text('Tricônes'));
       await tester.pump();
       expect(find.text('TRI-17'), findsNothing);
+      expectSquarePhoto(modelPhoto);
       await tester.tap(find.text('Série TRI'));
       await tester.pump();
       expect(find.text('TRI-17'), findsOne);
+      expectSquarePhoto(productPhoto);
+      final productCrop = find.descendant(
+        of: find.byType(forage.ProductImage),
+        matching: find.byType(ClipRRect),
+      );
+      expect(
+        tester.widget<ClipRRect>(productCrop).borderRadius,
+        BorderRadius.circular(12),
+      );
       expect(find.text('HAM-001'), findsNothing);
       await tester.tap(find.text('Modèles'));
       await tester.pump();
@@ -657,7 +692,12 @@ forage.ProductCategory testCategory(
   image: Uint8List(0),
 );
 
-forage.Product catalogItem(String id, String reference, {String? parentId}) =>
+forage.Product catalogItem(
+  String id,
+  String reference, {
+  String? parentId,
+  Uint8List? photo,
+}) =>
     forage.Product(
       id: id,
       name: reference,
@@ -670,6 +710,7 @@ forage.Product catalogItem(String id, String reference, {String? parentId}) =>
           ? forage.ProductKind.diameter
           : forage.ProductKind.manufactured,
       parentProductId: parentId,
+      image: photo,
       initialStock: 0,
       initialDepotId: 'general-depot',
       material: forage.MaterialType.steel,

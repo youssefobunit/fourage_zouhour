@@ -108,7 +108,16 @@ class _CatalogFamiliesPageState extends State<CatalogFamiliesPage> {
                     for (final model in category.models)
                       ExpansionTile(
                         key: PageStorageKey((category.id, model.id)),
-                        leading: _CatalogModelImage(bytes: model.image, size: 38),
+                        leading: SizedBox.square(
+                          dimension: 38,
+                          child: _CatalogThumbnail(
+                            bytes: model.image,
+                            placeholder: const _AtelierIcon(
+                              _WorkspaceIcons.products,
+                              size: 38,
+                            ),
+                          ),
+                        ),
                         title: Text(model.name),
                         subtitle: Text('${model.productIds.length} produit(s)'),
                         children: [
@@ -277,23 +286,29 @@ class _CatalogModelEditorState extends State<_CatalogModelEditor> {
   }
 }
 
-class _CatalogModelImage extends StatelessWidget {
-  const _CatalogModelImage({required this.bytes, required this.size});
+class _CatalogThumbnail extends StatelessWidget {
+  const _CatalogThumbnail({required this.bytes, required this.placeholder});
 
   final Uint8List? bytes;
-  final double size;
+  final Widget placeholder;
 
   @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(9),
-    child: SizedBox.square(
-      dimension: size,
-      child: bytes == null
-          ? const Icon(_WorkspaceIcons.products)
-          : Image.memory(bytes!, fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => const Icon(_WorkspaceIcons.products)),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final data = bytes;
+    final fallback = Center(child: placeholder);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: data == null || data.isEmpty
+          ? fallback
+          : Image.memory(
+              data,
+              width: double.infinity,
+              height: double.infinity,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => fallback,
+            ),
+    );
+  }
 }
 
 class _CatalogFamilyEditor extends StatefulWidget {

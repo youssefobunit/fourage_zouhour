@@ -2,7 +2,6 @@ part of 'main.dart';
 
 abstract final class _WorkspaceIcons {
   static const home = PhosphorIconsRegular.houseSimple;
-  static const dashboard = PhosphorIconsRegular.gridFour;
   static const products = PhosphorIconsRegular.cube;
   static const stock = PhosphorIconsRegular.warehouse;
   static const machines = PhosphorIconsRegular.factory;
@@ -59,43 +58,117 @@ class DashboardPage extends StatelessWidget {
     final scheme = theme.colorScheme;
     final firstName = user.fullName.trim().split(RegExp(r'\s+')).first;
     final shortcuts = [
-      (icon: _WorkspaceIcons.products, label: 'Produits', onTap: onProducts),
-      (icon: _WorkspaceIcons.stock, label: 'Stock', onTap: onStock),
-      (icon: _WorkspaceIcons.machines, label: 'Machines', onTap: onMachines),
       (
+        page: AppPage.products,
+        icon: _WorkspaceIcons.products,
+        label: 'Produits',
+        subtitle: 'Gérer les produits',
+        onTap: onProducts,
+      ),
+      (
+        page: AppPage.stock,
+        icon: _WorkspaceIcons.stock,
+        label: 'Stock',
+        subtitle: 'Suivre les stocks',
+        onTap: onStock,
+      ),
+      (
+        page: AppPage.machines,
+        icon: _WorkspaceIcons.machines,
+        label: 'Machines',
+        subtitle: 'Gérer les machines',
+        onTap: onMachines,
+      ),
+      (
+        page: AppPage.products,
         icon: _WorkspaceIcons.categories,
         label: 'Catégories',
+        subtitle: 'Organiser les produits',
         onTap: onCategories,
       ),
       user.canValidate
           ? (
+              page: AppPage.validation,
               icon: _WorkspaceIcons.validation,
               label: 'Validations',
+              subtitle: 'Valider les opérations',
               onTap: onValidation,
             )
           : (
+              page: AppPage.machines,
               icon: _WorkspaceIcons.checks,
               label: 'Contrôles',
+              subtitle: 'Suivre les contrôles',
               onTap: onReviews,
             ),
       if (user.isAdmin)
-        (icon: _WorkspaceIcons.team, label: 'Équipe', onTap: onTeam),
+        (
+          page: AppPage.team,
+          icon: _WorkspaceIcons.team,
+          label: 'Équipe',
+          subtitle: 'Gérer les membres',
+          onTap: onTeam,
+        ),
     ];
     final divider = BorderSide(color: scheme.onSurface.withValues(alpha: .12));
 
     return Page(
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final wide =
-              constraints.maxWidth >= 680 ||
-              (forceDesktopLayout && constraints.maxWidth >= 560);
-          final desktop =
-              wide && (forceDesktopLayout || _usesWorkspaceRail(context));
-          final columns = desktop && constraints.maxWidth >= 760
-              ? 3
-              : constraints.maxWidth >= 268
-              ? 2
-              : 1;
+          if (forceDesktopLayout || _usesWorkspaceRail(context)) {
+            final dark = scheme.brightness == Brightness.dark;
+            final metrics = [
+              _DashboardMetric(
+                icon: _WorkspaceIcons.machines,
+                label: 'Machines de l’atelier',
+                value: machineCount,
+                accent: dark
+                    ? const Color(0xFFD5AFFA)
+                    : const Color(0xFF24558E),
+                standalone: true,
+              ),
+              _DashboardMetric(
+                icon: _WorkspaceIcons.products,
+                label: 'Produits',
+                value: productCount,
+                accent: dark
+                    ? const Color(0xFFE9A3D9)
+                    : const Color(0xFF097384),
+                standalone: true,
+              ),
+              _DashboardMetric(
+                icon: _WorkspaceIcons.pending,
+                label: 'Contrôles en attente',
+                value: pendingReviews,
+                onTap: pendingReviews > 0 && user.canAccess(AppPage.machines)
+                    ? onReviews
+                    : null,
+                accent: dark
+                    ? const Color(0xFFFFC695)
+                    : const Color(0xFF984416),
+                standalone: true,
+              ),
+            ];
+            final actions = [
+              for (final shortcut in shortcuts)
+                if (user.canAccess(shortcut.page))
+                  _DashboardAction(
+                    icon: shortcut.icon,
+                    label: shortcut.label,
+                    subtitle: shortcut.subtitle,
+                    onTap: shortcut.onTap,
+                  ),
+            ];
+            return _DesktopDashboard(
+              firstName: firstName,
+              metrics: metrics,
+              actions: actions,
+              width: constraints.maxWidth,
+            );
+          }
+
+          final wide = constraints.maxWidth >= 680;
+          final columns = constraints.maxWidth >= 268 ? 2 : 1;
           final access = _DashboardSection(
             title: 'Accès rapide',
             child: Glass(
@@ -134,54 +207,37 @@ class DashboardPage extends StatelessWidget {
               icon: _WorkspaceIcons.machines,
               label: 'Machines de l’atelier',
               value: machineCount,
-              standalone: desktop,
             ),
             _DashboardMetric(
               icon: _WorkspaceIcons.products,
               label: 'Produits',
               value: productCount,
-              standalone: desktop,
             ),
             _DashboardMetric(
               icon: _WorkspaceIcons.pending,
               label: 'Contrôles en attente',
               value: pendingReviews,
               onTap: pendingReviews > 0 ? onReviews : null,
-              standalone: desktop,
             ),
           ];
           final overview = _DashboardSection(
             title: 'Vue d’ensemble',
-            child: desktop
-                ? IntrinsicHeight(
-                    child: Row(
-                      key: const ValueKey('atelier-overview'),
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final (index, metric) in metrics.indexed) ...[
-                          if (index > 0) const SizedBox(width: 14),
-                          Expanded(child: metric),
-                        ],
-                      ],
-                    ),
-                  )
-                : Glass(
-                    key: const ValueKey('atelier-overview'),
-                    radius: 22,
-                    accent: scheme.primary,
-                    depth: .9,
-                    padding: const EdgeInsets.all(6),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final (index, metric) in metrics.indexed) ...[
-                          if (index > 0)
-                            Divider(height: 1, color: divider.color),
-                          metric,
-                        ],
-                      ],
-                    ),
-                  ),
+            child: Glass(
+              key: const ValueKey('atelier-overview'),
+              radius: 22,
+              accent: scheme.primary,
+              depth: .9,
+              padding: const EdgeInsets.all(6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final (index, metric) in metrics.indexed) ...[
+                    if (index > 0) Divider(height: 1, color: divider.color),
+                    metric,
+                  ],
+                ],
+              ),
+            ),
           );
 
           return Column(
@@ -203,11 +259,7 @@ class DashboardPage extends StatelessWidget {
                   ),
                 ),
               ),
-              if (desktop) ...[
-                overview,
-                const SizedBox(height: 25),
-                access,
-              ] else if (wide)
+              if (wide)
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -225,6 +277,117 @@ class DashboardPage extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+class _DesktopDashboard extends StatelessWidget {
+  const _DesktopDashboard({
+    required this.firstName,
+    required this.metrics,
+    required this.actions,
+    required this.width,
+  });
+
+  final String firstName;
+  final List<Widget> metrics;
+  final List<Widget> actions;
+  final double width;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final wide = width >= 750;
+    final nameInk = scheme.brightness == Brightness.dark
+        ? const Color(0xFFF0B9FA)
+        : AppPalette.primaryDark;
+    const gap = 16.0;
+    final columns = wide
+        ? 3
+        : width >= 470
+        ? 2
+        : 1;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 19),
+        Semantics(
+          header: true,
+          child: Text.rich(
+            TextSpan(
+              text: firstName.isEmpty ? 'Bonjour' : 'Bonjour, ',
+              children: [
+                if (firstName.isNotEmpty)
+                  TextSpan(
+                    text: firstName,
+                    style: TextStyle(color: nameInk),
+                  ),
+              ],
+            ),
+            style: theme.textTheme.headlineLarge?.copyWith(
+              fontSize: wide ? 39 : 32,
+              fontWeight: FontWeight.w800,
+              height: 1.12,
+              letterSpacing: -1.15,
+            ),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Bienvenue sur votre espace de gestion.',
+          style: theme.textTheme.bodyLarge?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        SizedBox(height: wide ? 33 : 24),
+        SizedBox(
+          key: const ValueKey('atelier-overview'),
+          width: double.infinity,
+          child: width >= 475
+              ? IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final (index, metric) in metrics.indexed) ...[
+                        if (index > 0) const SizedBox(width: gap),
+                        Expanded(child: metric),
+                      ],
+                    ],
+                  ),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 10,
+                  children: metrics,
+                ),
+        ),
+        if (actions.isNotEmpty) ...[
+          SizedBox(height: wide ? 34 : 26),
+          Semantics(
+            header: true,
+            child: Text(
+              'Accès rapide',
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w800,
+                letterSpacing: -.5,
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: gap,
+            runSpacing: 13,
+            children: [
+              for (final action in actions)
+                SizedBox(
+                  width: (width - (columns - 1) * gap) / columns,
+                  child: action,
+                ),
+            ],
+          ),
+        ],
+      ],
     );
   }
 }
@@ -264,6 +427,7 @@ class _DashboardMetric extends StatelessWidget {
     required this.label,
     required this.value,
     this.onTap,
+    this.accent,
     this.standalone = false,
   });
 
@@ -271,6 +435,7 @@ class _DashboardMetric extends StatelessWidget {
   final String label;
   final int value;
   final VoidCallback? onTap;
+  final Color? accent;
   final bool standalone;
 
   @override
@@ -279,10 +444,12 @@ class _DashboardMetric extends StatelessWidget {
     final scheme = theme.colorScheme;
     final dark = scheme.brightness == Brightness.dark;
     final actionable = onTap != null;
-    final accent = actionable
-        ? (dark ? const Color(0xFFFFCF9D) : const Color(0xFF894218))
-        : scheme.primary;
-    final ink = actionable ? accent : scheme.onSurface;
+    final tint =
+        accent ??
+        (actionable
+            ? (dark ? const Color(0xFFFFCF9D) : const Color(0xFF894218))
+            : scheme.primary);
+    final ink = actionable && !standalone ? tint : scheme.onSurface;
     final description = Text(
       label,
       style: theme.textTheme.bodyMedium?.copyWith(
@@ -305,7 +472,7 @@ class _DashboardMetric extends StatelessWidget {
     final chevron = Icon(PhosphorIconsRegular.caretRight, size: 15, color: ink);
     final corners = BorderRadius.circular(standalone ? 18 : 12);
     final content = ConstrainedBox(
-      constraints: BoxConstraints(minHeight: standalone ? 132 : 61),
+      constraints: BoxConstraints(minHeight: standalone ? 154 : 61),
       child: Padding(
         padding: standalone
             ? const EdgeInsets.all(16)
@@ -316,12 +483,7 @@ class _DashboardMetric extends StatelessWidget {
                 children: [
                   Row(
                     children: [
-                      CircleAvatar(
-                        radius: 17,
-                        backgroundColor: accent.withValues(alpha: .14),
-                        foregroundColor: actionable ? ink : scheme.onSurface,
-                        child: Icon(icon, size: 18),
-                      ),
+                      _DashboardGlassIcon(icon, tint, size: 48),
                       const Spacer(),
                       if (actionable) chevron,
                     ],
@@ -364,11 +526,22 @@ class _DashboardMetric extends StatelessWidget {
         : content;
     return standalone
         ? Glass(
-            radius: 18,
-            accent: accent,
-            depth: 1.04,
-            opacity: .90,
-            child: tile,
+            radius: 23,
+            accent: tint,
+            depth: .82,
+            opacity: .86,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: CustomPaint(
+                      painter: _DashboardReflections(tint, radius: 23),
+                    ),
+                  ),
+                ),
+                tile,
+              ],
+            ),
           )
         : tile;
   }
@@ -379,41 +552,68 @@ class _DashboardAction extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onTap,
+    this.subtitle,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+  final String? subtitle;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return Material(
+    final details = subtitle;
+    final desktop = details != null;
+    final color = scheme.brightness == Brightness.dark
+        ? const Color(0xFFE2B9F8)
+        : AppPalette.primaryDark;
+    final content = Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(desktop ? 19 : 12),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 61),
+          constraints: BoxConstraints(minHeight: desktop ? 84 : 61),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            padding: EdgeInsets.symmetric(
+              horizontal: desktop ? 16 : 12,
+              vertical: 10,
+            ),
             child: Row(
               children: [
-                Icon(icon, size: 21, color: scheme.primary),
-                const SizedBox(width: 10),
+                if (desktop)
+                  _DashboardGlassIcon(icon, color, size: 45)
+                else
+                  Icon(icon, size: 21, color: scheme.primary),
+                SizedBox(width: desktop ? 13 : 10),
                 Expanded(
-                  child: Text(
-                    label,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: scheme.onSurface,
-                      fontWeight: FontWeight.w700,
-                    ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        label,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurface,
+                          fontSize: desktop ? 15 : null,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      if (details != null)
+                        Text(
+                          details,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
                 Icon(
                   PhosphorIconsRegular.caretRight,
-                  size: 14,
+                  size: 15,
                   color: scheme.onSurfaceVariant,
                 ),
               ],
@@ -422,7 +622,55 @@ class _DashboardAction extends StatelessWidget {
         ),
       ),
     );
+    return desktop
+        ? Glass(
+            radius: 19,
+            accent: color,
+            depth: .70,
+            opacity: .83,
+            child: content,
+          )
+        : content;
   }
+}
+
+class _DashboardReflections extends CustomPainter {
+  const _DashboardReflections(this.tint, {required this.radius});
+
+  final Color tint;
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = Offset.zero & size;
+    canvas.save();
+    canvas.clipRRect(RRect.fromRectAndRadius(bounds, Radius.circular(radius)));
+    for (final (left, top, opacity) in [(.54, .28, .16), (.63, .61, .22)]) {
+      final arc = Rect.fromLTWH(
+        size.width * left,
+        size.height * top,
+        size.width,
+        size.height * 1.25,
+      );
+      canvas.drawOval(
+        arc,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topRight,
+            end: Alignment.bottomLeft,
+            colors: [
+              tint.withValues(alpha: opacity),
+              tint.withValues(alpha: .01),
+            ],
+          ).createShader(arc),
+      );
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_DashboardReflections old) =>
+      old.tint != tint || old.radius != radius;
 }
 
 class _DashboardGlassIcon extends StatelessWidget {
