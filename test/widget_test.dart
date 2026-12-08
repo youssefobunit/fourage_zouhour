@@ -150,10 +150,8 @@ void main() {
             onChanged: (_) {},
             child: DashboardPage(
               user: user,
-              productCount: 49,
               machineCount: 6,
               pendingReviews: 2,
-              forceDesktopLayout: true,
               onProducts: () {},
               onStock: () {},
               onMachines: () {},
@@ -161,6 +159,65 @@ void main() {
               onValidation: () {},
               onCategories: () {},
               onReviews: () => openedReviews = true,
+              inventory: DashboardInventory(
+                products: const [
+                  Product(
+                    id: 'steel',
+                    name: 'Tôle test',
+                    width: 1,
+                    lengthMeters: 2,
+                    lengthUnit: LengthUnit.meter,
+                    thickness: 2,
+                    kind: ProductKind.standard,
+                    initialStock: 20,
+                    initialDepotId: 'main',
+                    material: forage.MaterialType.steel,
+                  ),
+                ],
+                depots: const [
+                  Depot(id: 'main', name: 'Dépôt principal'),
+                  Depot(id: 'north', name: 'Dépôt nord'),
+                ],
+                additions: [
+                  for (final (amount, draft) in [(8, false), (50, true)])
+                    StockAddition(
+                      productId: 'steel',
+                      depotId: 'main',
+                      pieces: amount,
+                      receiptNumber: draft ? 'DRAFT' : 'ACH-01',
+                      quantity: amount.toDouble(),
+                      unit: InventoryUnit.piece,
+                      images: const [],
+                      addedAt: DateTime.now(),
+                      draft: draft,
+                    ),
+                ],
+                sales: [
+                  Sale(
+                    id: 'VEN-01',
+                    productId: 'steel',
+                    depotId: 'main',
+                    clientId: 'client',
+                    pieces: 4,
+                    quantity: 4,
+                    unit: InventoryUnit.piece,
+                    images: const [],
+                    createdAt: DateTime.now().subtract(const Duration(days: 2)),
+                    draft: false,
+                  ),
+                ],
+                transfers: [
+                  StockTransfer(
+                    id: 'TRA-01',
+                    productId: 'steel',
+                    sourceDepotId: 'main',
+                    destinationDepotId: 'north',
+                    pieces: 5,
+                    createdAt: DateTime.now(),
+                    draft: false,
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -170,19 +227,31 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Bonjour, Youssef'), findsOneWidget);
     expect(find.text('Accès rapide'), findsOneWidget);
-    expect(find.text('Machines de l’atelier'), findsOneWidget);
-    expect(find.text('Bienvenue sur votre espace de gestion.'), findsOneWidget);
-    expect(find.text('Gérer les produits'), findsOneWidget);
-    final pending = find.descendant(
-      of: find.byKey(const ValueKey('atelier-overview')),
-      matching: find.text('Contrôles en attente'),
-    );
+    expect(find.text('Suivez votre stock et vos opérations.'), findsOneWidget);
+    expect(find.text('Évolution du stock'), findsOneWidget);
+    expect(find.text('Stock par dépôt'), findsOneWidget);
+    expect(find.text('Mouvements récents'), findsOneWidget);
+    await tester.tap(find.text('7 jours'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('atelier-overview')), findsOneWidget);
+    final overview = find.byKey(const ValueKey('atelier-overview'));
+    for (final total in ['24', '8', '4']) {
+      expect(find.descendant(of: overview, matching: find.text(total)), findsOneWidget);
+    }
+    expect(find.text('Dépôt principal'), findsWidgets);
+    expect(find.text('Dépôt nord'), findsWidgets);
+    expect(find.text('19'), findsOneWidget);
+    expect(find.text('5'), findsOneWidget);
+    expect(find.text('DRAFT'), findsNothing);
+    expect(find.text('-4 pièces'), findsOneWidget);
+    await tester.tap(find.text('Aujourd’hui'));
+    await tester.pumpAndSettle();
+    expect(find.text('-4 pièces'), findsNothing);
+    expect(find.descendant(of: overview, matching: find.text('24')), findsOneWidget);
+    final pending = find.text('Contrôles en attente (2)');
+    await tester.ensureVisible(pending);
     await tester.tap(pending);
     expect(openedReviews, isTrue);
-    expect(
-      tester.getSize(find.byKey(const ValueKey('atelier-overview'))).height,
-      greaterThanOrEqualTo(154),
-    );
   });
 
   testWidgets('the dark dashboard remains visible on a phone layout',
@@ -211,7 +280,6 @@ void main() {
             onChanged: (_) {},
             child: DashboardPage(
               user: user,
-              productCount: 49,
               machineCount: 6,
               pendingReviews: 2,
               onProducts: () {},
@@ -228,7 +296,7 @@ void main() {
     );
 
     expect(find.text('Bonjour, Youssef'), findsOneWidget);
-    expect(find.text('Machines de l’atelier'), findsOneWidget);
+    expect(find.text('Total produits'), findsOneWidget);
     expect(
       tester.getSize(find.byKey(const ValueKey('atelier-overview'))).height,
       greaterThan(180),

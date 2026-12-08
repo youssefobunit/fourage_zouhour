@@ -39,6 +39,7 @@ import 'security_activity_page.dart';
 part 'catalog_and_filters.dart';
 part 'atelier_glass.dart';
 part 'atelier_dashboard.dart';
+part 'atelier_dashboard_inventory.dart';
 part 'atelier_forms.dart';
 part 'atelier_liquid.dart';
 part 'stock_partners.dart';
@@ -7593,7 +7594,20 @@ class _ForageHomeState extends State<ForageHome> {
     final pages = [
       DashboardPage(
         user: widget.user,
-        productCount: products.length,
+        inventory: DashboardInventory(
+          products: products,
+          depots: depots,
+          additions: stockAdditions,
+          sales: sales,
+          returns: saleReturns,
+          transfers: stockTransfers,
+          operations: operations,
+          machines: machines,
+        ),
+        onDepots: () => _openDepots(context),
+        onRecords: openStockRecords,
+        onPurchase: addStock,
+        onSale: addSale,
         machineCount: machines.length,
         pendingReviews: operations.where((op) => op.needsReview).length,
         onProducts: () => _selectSection(1),

@@ -22,11 +22,10 @@ abstract final class _WorkspaceIcons {
   static const payments = PhosphorIconsRegular.wallet;
 }
 
-class DashboardPage extends StatelessWidget {
+class DashboardPage extends StatefulWidget {
   const DashboardPage({
     super.key,
     required this.user,
-    required this.productCount,
     required this.machineCount,
     required this.pendingReviews,
     required this.onProducts,
@@ -36,13 +35,17 @@ class DashboardPage extends StatelessWidget {
     required this.onValidation,
     required this.onCategories,
     required this.onReviews,
-    this.forceDesktopLayout = false,
+    this.inventory = const DashboardInventory(),
+    this.onDepots,
+    this.onRecords,
+    this.onPurchase,
+    this.onSale,
   });
 
   final AppUser user;
-  final int productCount;
   final int machineCount;
   final int pendingReviews;
+  final DashboardInventory inventory;
   final VoidCallback onProducts;
   final VoidCallback onStock;
   final VoidCallback onMachines;
@@ -50,341 +53,590 @@ class DashboardPage extends StatelessWidget {
   final VoidCallback onValidation;
   final VoidCallback onCategories;
   final VoidCallback onReviews;
-  final bool forceDesktopLayout;
+  final VoidCallback? onDepots;
+  final VoidCallback? onRecords;
+  final VoidCallback? onPurchase;
+  final VoidCallback? onSale;
+
+  @override
+  State<DashboardPage> createState() => _DashboardPageState();
+}
+
+class _DashboardPageState extends State<DashboardPage> {
+  _DashboardPeriod period = _DashboardPeriod.year;
+  bool meters = false;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final firstName = user.fullName.trim().split(RegExp(r'\s+')).first;
+    final user = widget.user;
+    final scheme = Theme.of(context).colorScheme;
+    final canSeeStock = user.canAccess(AppPage.stock);
+    final canWriteStock = canSeeStock && user.canWritePage(AppPage.stock);
+    final products = widget.inventory.products;
+    final hasMeters = products.any((product) => product.hoseManagedByMeter);
+    final hasPieces = products.any((product) => !product.hoseManagedByMeter);
+    final showMeters = hasMeters && (meters || !hasPieces);
+    final unit = showMeters ? 'm' : 'pièces';
+    final name = user.fullName.trim().split(RegExp(r'\s+')).first;
+    final stats = canSeeStock
+        ? _DashboardStats(
+            widget.inventory,
+            period: period,
+            meters: showMeters,
+            now: DateTime.now(),
+          )
+        : null;
     final shortcuts = [
-      (
-        page: AppPage.products,
-        icon: _WorkspaceIcons.products,
-        label: 'Produits',
-        subtitle: 'Gérer les produits',
-        onTap: onProducts,
-      ),
-      (
-        page: AppPage.stock,
-        icon: _WorkspaceIcons.stock,
-        label: 'Stock',
-        subtitle: 'Suivre les stocks',
-        onTap: onStock,
-      ),
-      (
-        page: AppPage.machines,
-        icon: _WorkspaceIcons.machines,
-        label: 'Machines',
-        subtitle: 'Gérer les machines',
-        onTap: onMachines,
-      ),
-      (
-        page: AppPage.products,
-        icon: _WorkspaceIcons.categories,
-        label: 'Catégories',
-        subtitle: 'Organiser les produits',
-        onTap: onCategories,
-      ),
-      user.canValidate
-          ? (
-              page: AppPage.validation,
-              icon: _WorkspaceIcons.validation,
-              label: 'Validations',
-              subtitle: 'Valider les opérations',
-              onTap: onValidation,
-            )
-          : (
-              page: AppPage.machines,
-              icon: _WorkspaceIcons.checks,
-              label: 'Contrôles',
-              subtitle: 'Suivre les contrôles',
-              onTap: onReviews,
-            ),
-      if (user.isAdmin)
+      if (user.canAccess(AppPage.products)) ...[
+        ('Produits', _WorkspaceIcons.products, widget.onProducts),
+        ('Catégories', _WorkspaceIcons.categories, widget.onCategories),
+      ],
+      if (canSeeStock) ('Stock', _WorkspaceIcons.stock, widget.onStock),
+      if (user.canAccess(AppPage.machines)) ...[
         (
-          page: AppPage.team,
-          icon: _WorkspaceIcons.team,
-          label: 'Équipe',
-          subtitle: 'Gérer les membres',
-          onTap: onTeam,
+          'Machines de l’atelier (${widget.machineCount})',
+          _WorkspaceIcons.machines,
+          widget.onMachines,
         ),
+        (
+          'Contrôles en attente (${widget.pendingReviews})',
+          _WorkspaceIcons.pending,
+          widget.onReviews,
+        ),
+      ],
+      if (user.canValidate && user.canAccess(AppPage.validation))
+        ('Validations', _WorkspaceIcons.validation, widget.onValidation),
     ];
-    final divider = BorderSide(color: scheme.onSurface.withValues(alpha: .12));
 
-    return Page(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          if (forceDesktopLayout || _usesWorkspaceRail(context)) {
-            final dark = scheme.brightness == Brightness.dark;
-            final metrics = [
-              _DashboardMetric(
-                icon: _WorkspaceIcons.machines,
-                label: 'Machines de l’atelier',
-                value: machineCount,
-                accent: dark
-                    ? const Color(0xFFD5AFFA)
-                    : const Color(0xFF24558E),
-                standalone: true,
-              ),
-              _DashboardMetric(
-                icon: _WorkspaceIcons.products,
-                label: 'Produits',
-                value: productCount,
-                accent: dark
-                    ? const Color(0xFFE9A3D9)
-                    : const Color(0xFF097384),
-                standalone: true,
-              ),
-              _DashboardMetric(
-                icon: _WorkspaceIcons.pending,
-                label: 'Contrôles en attente',
-                value: pendingReviews,
-                onTap: pendingReviews > 0 && user.canAccess(AppPage.machines)
-                    ? onReviews
-                    : null,
-                accent: dark
-                    ? const Color(0xFFFFC695)
-                    : const Color(0xFF984416),
-                standalone: true,
-              ),
-            ];
-            final actions = [
-              for (final shortcut in shortcuts)
-                if (user.canAccess(shortcut.page))
-                  _DashboardAction(
-                    icon: shortcut.icon,
-                    label: shortcut.label,
-                    subtitle: shortcut.subtitle,
-                    onTap: shortcut.onTap,
+    return Material(
+      color: Colors.transparent,
+      child: Page(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final wide = width >= 830;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 14,
+              children: [
+                _DashboardPanel(
+                  featured: true,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 14,
+                    runSpacing: 14,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: 5,
+                        children: [
+                          Text(
+                            'VUE D’ENSEMBLE',
+                            style: TextStyle(
+                              color: _dashboardAccent(scheme),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 1.1,
+                            ),
+                          ),
+                          Text(
+                            name.isEmpty ? 'Bonjour' : 'Bonjour, $name',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: wide ? 27 : 23,
+                              color: scheme.onSurface,
+                              letterSpacing: -.6,
+                            ),
+                          ),
+                          Text(
+                            canSeeStock
+                                ? 'Suivez votre stock et vos opérations.'
+                                : 'Bienvenue sur votre espace de gestion.',
+                            style: TextStyle(
+                              color: scheme.onSurfaceVariant,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (user.canAccess(AppPage.team))
+                            OutlinedButton.icon(
+                              onPressed: widget.onTeam,
+                              icon: const Icon(_WorkspaceIcons.team, size: 18),
+                              label: const Text('Équipe'),
+                            ),
+                          if (canWriteStock &&
+                              (widget.onPurchase != null ||
+                                  widget.onSale != null))
+                            PopupMenuButton<VoidCallback>(
+                              tooltip: 'Nouveau mouvement',
+                              onSelected: (action) => action(),
+                              itemBuilder: (_) => [
+                                if (widget.onPurchase case final purchase?)
+                                  PopupMenuItem(
+                                    value: purchase,
+                                    child: const Text('Nouvel achat'),
+                                  ),
+                                if (widget.onSale case final sale?)
+                                  PopupMenuItem(
+                                    value: sale,
+                                    child: const Text('Nouvelle vente'),
+                                  ),
+                              ],
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: _dashboardAccent(scheme),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 13,
+                                    vertical: 13,
+                                  ),
+                                  child: Text(
+                                    '+  Nouveau mouvement',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 13,
+                                      color:
+                                          scheme.brightness == Brightness.dark
+                                          ? scheme.surface
+                                          : Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                   ),
-            ];
-            return _DesktopDashboard(
-              firstName: firstName,
-              metrics: metrics,
-              actions: actions,
-              width: constraints.maxWidth,
-            );
-          }
-
-          final wide = constraints.maxWidth >= 680;
-          final columns = constraints.maxWidth >= 268 ? 2 : 1;
-          final access = _DashboardSection(
-            title: 'Accès rapide',
-            child: Glass(
-              radius: 22,
-              accent: scheme.primary,
-              depth: 1.14,
-              padding: const EdgeInsets.all(6),
-              child: Table(
-                border: TableBorder.symmetric(inside: divider),
-                defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-                children: [
-                  for (
-                    var start = 0;
-                    start < shortcuts.length;
-                    start += columns
-                  )
-                    TableRow(
+                ),
+                if (stats != null) ...[
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 10,
+                    runSpacing: 6,
+                    children: [
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final option in _DashboardPeriod.values)
+                            ChoiceChip(
+                              label: Text(option.label),
+                              showCheckmark: false,
+                              side: BorderSide(
+                                color: scheme.outline.withValues(alpha: .55),
+                              ),
+                              selectedColor: scheme.primaryContainer,
+                              backgroundColor: scheme.surface.withValues(
+                                alpha: .72,
+                              ),
+                              labelStyle: TextStyle(
+                                fontSize: width < 500 ? 11 : 13,
+                              ),
+                              labelPadding: EdgeInsets.symmetric(
+                                horizontal: width < 500 ? 2 : 5,
+                              ),
+                              selected: option == period,
+                              onSelected: (_) =>
+                                  setState(() => period = option),
+                            ),
+                        ],
+                      ),
+                      if (hasPieces && hasMeters)
+                        SegmentedButton<bool>(
+                          showSelectedIcon: false,
+                          segments: const [
+                            ButtonSegment(value: false, label: Text('Pièces')),
+                            ButtonSegment(value: true, label: Text('Mètres')),
+                          ],
+                          selected: {showMeters},
+                          onSelectionChanged: (selection) =>
+                              setState(() => meters = selection.single),
+                        ),
+                    ],
+                  ),
+                  _DashboardIndicators(stats: stats, unit: unit, width: width),
+                  _DashboardPanels(
+                    wide: wide,
+                    firstFlex: 7,
+                    first: _DashboardPanel(
+                      title: 'Évolution du stock',
+                      subtitle: 'Stock reconstitué à partir des mouvements enregistrés',
+                      child: _DashboardHistory(
+                        key: ValueKey((period, showMeters)),
+                        history: stats.history,
+                        unit: unit,
+                      ),
+                    ),
+                    second: _DashboardPanel(
+                      minHeight: 307,
+                      title: 'Stock par dépôt',
+                      subtitle: 'Quantités disponibles · $unit',
+                      action: widget.onDepots,
+                      actionLabel: 'Voir les dépôts',
+                      child: _DashboardDepots(stats: stats),
+                    ),
+                  ),
+                  _DashboardPanels(
+                    wide: wide,
+                    firstFlex: 5,
+                    first: _DashboardPanel(
+                      title: 'Santé du stock',
+                      subtitle:
+                          'Niveaux par produit, dans son unité de stockage',
+                      child: _DashboardHealth(stats: stats),
+                    ),
+                    second: _DashboardPanel(
+                      title: 'Mouvements récents',
+                      subtitle: 'Entrées, sorties et transferts de la période',
+                      action: widget.onRecords,
+                      actionLabel: 'Tout voir',
+                      child: _DashboardRecent(stats: stats, unit: unit),
+                    ),
+                  ),
+                ],
+                if (shortcuts.isNotEmpty)
+                  _DashboardPanel(
+                    title: 'Accès rapide',
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
                       children: [
-                        for (var column = 0; column < columns; column++)
-                          if (start + column < shortcuts.length)
-                            _DashboardAction(
-                              icon: shortcuts[start + column].icon,
-                              label: shortcuts[start + column].label,
-                              onTap: shortcuts[start + column].onTap,
-                            )
-                          else
-                            const SizedBox.shrink(),
+                        for (final (label, icon, action) in shortcuts)
+                          OutlinedButton.icon(
+                            icon: Icon(icon, size: 18),
+                            onPressed: action,
+                            label: Text(label),
+                          ),
                       ],
                     ),
-                ],
-              ),
-            ),
-          );
-          final metrics = [
-            _DashboardMetric(
-              icon: _WorkspaceIcons.machines,
-              label: 'Machines de l’atelier',
-              value: machineCount,
-            ),
-            _DashboardMetric(
-              icon: _WorkspaceIcons.products,
-              label: 'Produits',
-              value: productCount,
-            ),
-            _DashboardMetric(
-              icon: _WorkspaceIcons.pending,
-              label: 'Contrôles en attente',
-              value: pendingReviews,
-              onTap: pendingReviews > 0 ? onReviews : null,
-            ),
-          ];
-          final overview = _DashboardSection(
-            title: 'Vue d’ensemble',
-            child: Glass(
-              key: const ValueKey('atelier-overview'),
-              radius: 22,
-              accent: scheme.primary,
-              depth: .9,
-              padding: const EdgeInsets.all(6),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final (index, metric) in metrics.indexed) ...[
-                    if (index > 0) Divider(height: 1, color: divider.color),
-                    metric,
-                  ],
-                ],
-              ),
-            ),
-          );
-
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: EdgeInsets.only(
-                  top: wide ? 23 : 6,
-                  bottom: wide ? 28 : 21,
-                ),
-                child: Text(
-                  firstName.isEmpty ? 'Bonjour' : 'Bonjour, $firstName',
-                  style: theme.textTheme.headlineLarge?.copyWith(
-                    color: scheme.onSurface,
-                    fontSize: wide ? 38 : 29,
-                    height: 1.12,
-                    letterSpacing: wide ? -1.2 : -.65,
-                    fontWeight: FontWeight.w800,
                   ),
-                ),
-              ),
-              if (wide)
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(flex: 7, child: access),
-                    const SizedBox(width: 24),
-                    Expanded(flex: 4, child: overview),
-                  ],
-                )
-              else ...[
-                overview,
-                const SizedBox(height: 24),
-                access,
               ],
-            ],
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
 }
 
-class _DesktopDashboard extends StatelessWidget {
-  const _DesktopDashboard({
-    required this.firstName,
-    required this.metrics,
-    required this.actions,
+String _dashboardNumber(int value) => value.toString().replaceAllMapped(
+  RegExp(r'\B(?=(\d{3})+(?!\d))'),
+  (_) => '\u202f',
+);
+
+Color _dashboardAccent(ColorScheme scheme) =>
+    scheme.brightness == Brightness.dark
+    ? scheme.primary
+    : AppPalette.primaryDark;
+
+class _DashboardIndicators extends StatelessWidget {
+  const _DashboardIndicators({
+    required this.stats,
+    required this.unit,
     required this.width,
   });
 
-  final String firstName;
-  final List<Widget> metrics;
-  final List<Widget> actions;
+  final _DashboardStats stats;
+  final String unit;
   final double width;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final wide = width >= 750;
-    final nameInk = scheme.brightness == Brightness.dark
-        ? const Color(0xFFF0B9FA)
-        : AppPalette.primaryDark;
-    const gap = 16.0;
-    final columns = wide
+    final scheme = Theme.of(context).colorScheme;
+    final accent = _dashboardAccent(scheme);
+    final metrics = [
+      (
+        'Total produits',
+        stats.products.length,
+        'Références au catalogue',
+        _WorkspaceIcons.products,
+        accent,
+      ),
+      (
+        'Stock total',
+        stats.total,
+        '${unit == 'm' ? 'Mètres' : 'Pièces'} en stock',
+        _WorkspaceIcons.stock,
+        accent,
+      ),
+      (
+        'Entrées',
+        stats.entries,
+        '$unit sur la période',
+        PhosphorIconsRegular.arrowDownLeft,
+        _StockHealth.good.color(scheme),
+      ),
+      (
+        'Stock faible',
+        stats.health[_StockHealth.low]!,
+        '1 à 5 par produit',
+        Icons.warning_amber_rounded,
+        _StockHealth.low.color(scheme),
+      ),
+      (
+        'En rupture',
+        stats.health[_StockHealth.empty]!,
+        'Stock nul ou négatif',
+        Icons.remove_circle_outline,
+        _StockHealth.empty.color(scheme),
+      ),
+      (
+        'Sorties',
+        stats.exits,
+        '$unit sur la période',
+        PhosphorIconsRegular.arrowUpRight,
+        accent,
+      ),
+    ];
+    const gap = 10.0;
+    final columns = width >= 1050
+        ? 6
+        : width >= 540
         ? 3
-        : width >= 470
+        : width >= 245
         ? 2
         : 1;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Wrap(
+      key: const ValueKey('atelier-overview'),
+      spacing: gap,
+      runSpacing: gap,
       children: [
-        const SizedBox(height: 19),
-        Semantics(
-          header: true,
-          child: Text.rich(
-            TextSpan(
-              text: firstName.isEmpty ? 'Bonjour' : 'Bonjour, ',
-              children: [
-                if (firstName.isNotEmpty)
-                  TextSpan(
-                    text: firstName,
-                    style: TextStyle(color: nameInk),
-                  ),
-              ],
-            ),
-            style: theme.textTheme.headlineLarge?.copyWith(
-              fontSize: wide ? 39 : 32,
-              fontWeight: FontWeight.w800,
-              height: 1.12,
-              letterSpacing: -1.15,
-            ),
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          'Bienvenue sur votre espace de gestion.',
-          style: theme.textTheme.bodyLarge?.copyWith(
-            color: scheme.onSurfaceVariant,
-          ),
-        ),
-        SizedBox(height: wide ? 33 : 24),
-        SizedBox(
-          key: const ValueKey('atelier-overview'),
-          width: double.infinity,
-          child: width >= 475
-              ? IntrinsicHeight(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+        for (final (label, value, detail, icon, color) in metrics)
+          SizedBox(
+            width: (width - (columns - 1) * gap) / columns,
+            child: _DashboardPanel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 4,
+                children: [
+                  Row(
                     children: [
-                      for (final (index, metric) in metrics.indexed) ...[
-                        if (index > 0) const SizedBox(width: gap),
-                        Expanded(child: metric),
-                      ],
+                      Icon(icon, color: color, size: 17),
+                      const SizedBox(width: 7),
+                      Flexible(
+                        child: Text(
+                          label,
+                          style: TextStyle(
+                            color: scheme.onSurfaceVariant,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
-                )
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 10,
-                  children: metrics,
-                ),
-        ),
-        if (actions.isNotEmpty) ...[
-          SizedBox(height: wide ? 34 : 26),
-          Semantics(
-            header: true,
-            child: Text(
-              'Accès rapide',
-              style: theme.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w800,
-                letterSpacing: -.5,
+                  Text(
+                    _dashboardNumber(value),
+                    style: TextStyle(
+                      color: scheme.onSurface,
+                      fontSize: 23,
+                      fontWeight: FontWeight.w800,
+                      height: 1.15,
+                    ),
+                  ),
+                  Text(
+                    detail,
+                    style: TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: gap,
-            runSpacing: 13,
-            children: [
-              for (final action in actions)
-                SizedBox(
-                  width: (width - (columns - 1) * gap) / columns,
-                  child: action,
-                ),
+      ],
+    );
+  }
+}
+
+class _DashboardPanels extends StatelessWidget {
+  const _DashboardPanels({
+    required this.wide,
+    required this.firstFlex,
+    required this.first,
+    required this.second,
+  });
+
+  final bool wide;
+  final int firstFlex;
+  final Widget first;
+  final Widget second;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!wide) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 14,
+        children: [first, second],
+      );
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 14,
+      children: [
+        Expanded(flex: firstFlex, child: first),
+        Expanded(flex: 12 - firstFlex, child: second),
+      ],
+    );
+  }
+}
+
+class _DashboardPanel extends StatelessWidget {
+  const _DashboardPanel({
+    required this.child,
+    this.title,
+    this.subtitle,
+    this.action,
+    this.actionLabel,
+    this.featured = false,
+    this.minHeight = 0,
+  });
+
+  final Widget child;
+  final String? title;
+  final String? subtitle;
+  final VoidCallback? action;
+  final String? actionLabel;
+  final bool featured;
+  final double minHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
+    return Container(
+      constraints: BoxConstraints(minHeight: minHeight),
+      decoration: BoxDecoration(
+        color: (dark ? scheme.surface : Colors.white).withValues(
+          alpha: dark ? .91 : .9,
+        ),
+        gradient: featured
+            ? LinearGradient(
+                colors: [
+                  dark ? scheme.surface : Colors.white,
+                  Color.alphaBlend(
+                    scheme.primary.withValues(alpha: .14),
+                    scheme.surface,
+                  ),
+                ],
+              )
+            : null,
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(
+          color: scheme.outline.withValues(alpha: dark ? .36 : .58),
+        ),
+      ),
+      child: Padding(
+        padding: EdgeInsets.all(featured ? 20 : 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (title case final heading?) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 3,
+                      children: [
+                        Semantics(
+                          header: true,
+                          child: Text(
+                            heading,
+                            style: TextStyle(
+                              color: scheme.onSurface,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        if (subtitle case final description?)
+                          Text(
+                            description,
+                            style: TextStyle(
+                              color: scheme.onSurfaceVariant,
+                              fontSize: 12,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (action != null && actionLabel != null)
+                    TextButton(
+                      onPressed: action,
+                      child: Text(
+                        actionLabel!,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                ],
+              ),
+              Divider(height: 20, color: scheme.outline.withValues(alpha: .4)),
             ],
+            child,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DashboardDepots extends StatelessWidget {
+  const _DashboardDepots({required this.stats});
+  final _DashboardStats stats;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final ordered = stats.depots.entries.toList()
+      ..sort(
+        (a, b) => (stats.quantities[b.key] ?? 0).compareTo(
+          stats.quantities[a.key] ?? 0,
+        ),
+      );
+    final totalPositive = stats.quantities.values.fold(
+      0,
+      (sum, amount) => sum + max(0, amount),
+    );
+    if (ordered.isEmpty) return const Text('Aucun dépôt enregistré.');
+    return Column(
+      spacing: 13,
+      children: [
+        for (final depot in ordered) ...[
+          Row(
+            children: [
+              Expanded(
+                child: Text(depot.value, style: const TextStyle(fontSize: 13)),
+              ),
+              Text(
+                _dashboardNumber(stats.quantities[depot.key] ?? 0),
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ],
+          ),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: totalPositive == 0
+                  ? 0
+                  : max(0, stats.quantities[depot.key] ?? 0) / totalPositive,
+              color: _dashboardAccent(scheme),
+              backgroundColor: scheme.outline.withValues(alpha: .25),
+              minHeight: 5,
+              semanticsLabel: depot.value,
+            ),
           ),
         ],
       ],
@@ -392,246 +644,458 @@ class _DesktopDashboard extends StatelessWidget {
   }
 }
 
-class _DashboardSection extends StatelessWidget {
-  const _DashboardSection({required this.title, required this.child});
-
-  final String title;
-  final Widget child;
+class _DashboardHealth extends StatelessWidget {
+  const _DashboardHealth({required this.stats});
+  final _DashboardStats stats;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    final scheme = Theme.of(context).colorScheme;
+    final count = stats.products.length;
+    return Wrap(
+      spacing: 14,
+      runSpacing: 12,
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Semantics(
-          header: true,
-          child: Text(
-            title,
-            style: theme.textTheme.titleMedium?.copyWith(
-              color: theme.colorScheme.onSurface,
-              fontWeight: FontWeight.w800,
+        SizedBox.square(
+          dimension: 116,
+          child: CustomPaint(
+            painter: _DashboardDonut(
+              segments: [
+                for (final status in _StockHealth.values)
+                  (stats.health[status]!, status.color(scheme)),
+              ],
+              background: scheme.outline.withValues(alpha: .28),
+              count: count,
+            ),
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _dashboardNumber(count),
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const Text('produits', style: TextStyle(fontSize: 11)),
+                ],
+              ),
             ),
           ),
         ),
-        const SizedBox(height: 10),
-        child,
+        SizedBox(
+          width: 175,
+          child: Column(
+            spacing: 9,
+            children: [
+              for (final status in _StockHealth.values)
+                Row(
+                  children: [
+                    Icon(Icons.circle, size: 8, color: status.color(scheme)),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        '${status.label} (${status.range})',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      _dashboardNumber(stats.health[status]!),
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ),
       ],
     );
   }
 }
 
-class _DashboardMetric extends StatelessWidget {
-  const _DashboardMetric({
-    required this.icon,
-    required this.label,
-    required this.value,
-    this.onTap,
-    this.accent,
-    this.standalone = false,
+class _DashboardDonut extends CustomPainter {
+  const _DashboardDonut({
+    required this.segments,
+    required this.background,
+    required this.count,
   });
+  final List<(int, Color)> segments;
+  final Color background;
+  final int count;
 
-  final IconData icon;
-  final String label;
-  final int value;
-  final VoidCallback? onTap;
-  final Color? accent;
-  final bool standalone;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = (Offset.zero & size).deflate(8);
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 14;
+    canvas.drawOval(rect, paint..color = background);
+    if (count == 0) return;
+    var angle = -pi / 2;
+    for (final (value, color) in segments) {
+      final sweep = 2 * pi * value / count;
+      canvas.drawArc(rect, angle, sweep, false, paint..color = color);
+      angle += sweep;
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashboardDonut old) =>
+      old.background != background ||
+      old.count != count ||
+      !listEquals(old.segments, segments);
+}
+
+class _DashboardRecent extends StatelessWidget {
+  const _DashboardRecent({required this.stats, required this.unit});
+  final _DashboardStats stats;
+  final String unit;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final dark = scheme.brightness == Brightness.dark;
-    final actionable = onTap != null;
-    final tint =
-        accent ??
-        (actionable
-            ? (dark ? const Color(0xFFFFCF9D) : const Color(0xFF894218))
-            : scheme.primary);
-    final ink = actionable && !standalone ? tint : scheme.onSurface;
-    final description = Text(
-      label,
-      style: theme.textTheme.bodyMedium?.copyWith(
-        color: standalone ? scheme.onSurfaceVariant : scheme.onSurface,
-        fontWeight: FontWeight.w600,
-      ),
-    );
-    final amount = Text(
-      '$value',
-      style:
-          (standalone
-                  ? theme.textTheme.headlineMedium
-                  : theme.textTheme.titleLarge)
-              ?.copyWith(
-                color: ink,
-                fontWeight: FontWeight.w800,
-                fontFeatures: const [FontFeature.tabularFigures()],
+    final scheme = Theme.of(context).colorScheme;
+    if (stats.recent.isEmpty) {
+      return const Text('Aucun mouvement sur cette période.');
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final detailed = constraints.maxWidth >= 510;
+        Widget cell(
+          String text, {
+          Color? color,
+          bool bold = false,
+          TextAlign? align,
+          int maxLines = 2,
+        }) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 11,
+              color: color,
+              fontWeight: bold ? FontWeight.w800 : FontWeight.w500,
+            ),
+            textAlign: align,
+            maxLines: maxLines,
+            overflow: TextOverflow.ellipsis,
+          ),
+        );
+        return Table(
+          defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+          columnWidths: detailed
+              ? const {
+                  0: FlexColumnWidth(1.1),
+                  1: FlexColumnWidth(1.7),
+                  2: FlexColumnWidth(1.4),
+                  3: FlexColumnWidth(1.3),
+                  4: FlexColumnWidth(.8),
+                }
+              : const {
+                  0: FlexColumnWidth(2),
+                  1: FlexColumnWidth(1),
+                  2: FlexColumnWidth(.9),
+                },
+          border: TableBorder(
+            horizontalInside: BorderSide(
+              color: scheme.outline.withValues(alpha: .24),
+            ),
+          ),
+          children: [
+            TableRow(
+              decoration: BoxDecoration(
+                color: scheme.primary.withValues(alpha: .06),
               ),
-    );
-    final chevron = Icon(PhosphorIconsRegular.caretRight, size: 15, color: ink);
-    final corners = BorderRadius.circular(standalone ? 18 : 12);
-    final content = ConstrainedBox(
-      constraints: BoxConstraints(minHeight: standalone ? 154 : 61),
-      child: Padding(
-        padding: standalone
-            ? const EdgeInsets.all(16)
-            : const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: standalone
-            ? Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      _DashboardGlassIcon(icon, tint, size: 48),
-                      const Spacer(),
-                      if (actionable) chevron,
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  amount,
-                  const SizedBox(height: 2),
-                  description,
-                ],
-              )
-            : Row(
-                children: [
-                  Icon(
-                    icon,
-                    size: 20,
-                    color: actionable ? ink : scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(child: description),
-                  const SizedBox(width: 8),
-                  amount,
-                  SizedBox(
-                    width: 23,
-                    child: actionable
-                        ? Align(
-                            alignment: Alignment.centerRight,
-                            child: chevron,
-                          )
-                        : null,
-                  ),
-                ],
-              ),
-      ),
-    );
-    final tile = actionable
-        ? Material(
-            color: Colors.transparent,
-            child: InkWell(onTap: onTap, borderRadius: corners, child: content),
-          )
-        : content;
-    return standalone
-        ? Glass(
-            radius: 23,
-            accent: tint,
-            depth: .82,
-            opacity: .86,
-            child: Stack(
               children: [
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: CustomPaint(
-                      painter: _DashboardReflections(tint, radius: 23),
-                    ),
+                for (final label in [
+                  if (detailed) 'Référence',
+                  'Produit',
+                  if (detailed) 'Dépôt',
+                  'Type',
+                  'Quantité',
+                ])
+                  cell(
+                    label,
+                    color: scheme.onSurfaceVariant,
+                    bold: true,
+                    align: label == 'Quantité' ? TextAlign.right : null,
                   ),
-                ),
-                tile,
               ],
             ),
-          )
-        : tile;
+            for (final movement in stats.recent.reversed)
+              TableRow(
+                children: [
+                  if (detailed)
+                    cell(
+                      movement.reference.isEmpty ? '—' : movement.reference,
+                      color: _dashboardAccent(scheme),
+                      maxLines: 1,
+                    ),
+                  cell(
+                    detailed
+                        ? stats.products[movement.productId]!.name
+                        : '${stats.products[movement.productId]!.name}\n${stats.depotLabel(movement)}',
+                    bold: true,
+                  ),
+                  if (detailed) cell(stats.depotLabel(movement)),
+                  cell(
+                    movement.label,
+                    color: movement.fromDepot != null
+                        ? _dashboardAccent(scheme)
+                        : (movement.quantity > 0
+                                  ? _StockHealth.good
+                                  : _StockHealth.empty)
+                              .color(scheme),
+                  ),
+                  cell(
+                    '${movement.fromDepot == null && movement.quantity > 0 ? '+' : ''}${_dashboardNumber(movement.quantity)} $unit',
+                    align: TextAlign.right,
+                    bold: true,
+                  ),
+                ],
+              ),
+          ],
+        );
+      },
+    );
   }
 }
 
-class _DashboardAction extends StatelessWidget {
-  const _DashboardAction({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.subtitle,
+class _DashboardHistory extends StatefulWidget {
+  const _DashboardHistory({
+    super.key,
+    required this.history,
+    required this.unit,
   });
+  final List<({DateTime date, int quantity})> history;
+  final String unit;
 
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  final String? subtitle;
+  @override
+  State<_DashboardHistory> createState() => _DashboardHistoryState();
+}
+
+class _DashboardHistoryState extends State<_DashboardHistory> {
+  int? selected;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final details = subtitle;
-    final desktop = details != null;
-    final color = scheme.brightness == Brightness.dark
-        ? const Color(0xFFE2B9F8)
-        : AppPalette.primaryDark;
-    final content = Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(desktop ? 19 : 12),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: desktop ? 84 : 61),
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: desktop ? 16 : 12,
-              vertical: 10,
-            ),
-            child: Row(
-              children: [
-                if (desktop)
-                  _DashboardGlassIcon(icon, color, size: 45)
-                else
-                  Icon(icon, size: 21, color: scheme.primary),
-                SizedBox(width: desktop ? 13 : 10),
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        label,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: scheme.onSurface,
-                          fontSize: desktop ? 15 : null,
-                          fontWeight: FontWeight.w800,
-                        ),
+    final scheme = Theme.of(context).colorScheme;
+    final accent = _dashboardAccent(scheme);
+    final points = widget.history;
+    final high = points.map((point) => point.quantity).reduce(max);
+    final low = points.map((point) => point.quantity).reduce(min);
+    final index = selected == null
+        ? points.length - 1
+        : min(selected!, points.length - 1);
+    final point = points[index];
+    final delta = index == 0 ? 0 : point.quantity - points[index - 1].quantity;
+    String dateLabel(DateTime date) =>
+        '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 9,
+      children: [
+        Text(
+          'Min. ${_dashboardNumber(low)}   ·   Max. ${_dashboardNumber(high)} ${widget.unit}',
+          style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11),
+        ),
+        SizedBox(
+          height: 144,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              void highlight(Offset local) {
+                final fraction =
+                    ((local.dx - _DashboardLine.axisWidth) /
+                            max(
+                              1,
+                              constraints.maxWidth -
+                                  _DashboardLine.axisWidth -
+                                  5,
+                            ))
+                        .clamp(0.0, 1.0);
+                final next = (fraction * (points.length - 1)).round();
+                if (next != selected) setState(() => selected = next);
+              }
+
+              return MouseRegion(
+                onHover: (event) => highlight(event.localPosition),
+                onExit: (_) => setState(() => selected = null),
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapDown: (details) => highlight(details.localPosition),
+                  child: Semantics(
+                    image: true,
+                    label: 'Évolution du stock · ${points.length} relevés',
+                    child: CustomPaint(
+                      painter: _DashboardLine(
+                        values: [for (final point in points) point.quantity],
+                        accent: accent,
+                        axisStyle: Theme.of(context).textTheme.labelSmall!
+                            .copyWith(
+                              fontSize: 9,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                        grid: scheme.outline.withValues(alpha: .42),
+                        selected: index,
                       ),
-                      if (details != null)
-                        Text(
-                          details,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                    ],
+                    ),
                   ),
                 ),
-                Icon(
-                  PhosphorIconsRegular.caretRight,
-                  size: 15,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ],
-            ),
+              );
+            },
           ),
         ),
-      ),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final count = min(
+              points.length,
+              constraints.maxWidth >= 510
+                  ? 8
+                  : constraints.maxWidth >= 315
+                  ? 4
+                  : 3,
+            );
+            return Padding(
+              padding: const EdgeInsets.only(
+                left: _DashboardLine.axisWidth - 14,
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  for (var i = 0; i < count; i++)
+                    Text(
+                      dateLabel(
+                        points[(i * (points.length - 1) / (count - 1)).round()]
+                            .date,
+                      ),
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
+        Text(
+          '${dateLabel(point.date)}/${point.date.year} · ${_dashboardNumber(point.quantity)} ${widget.unit}'
+          '${delta == 0 ? '' : ' (${delta > 0 ? '+' : ''}${_dashboardNumber(delta)})'}',
+          textAlign: TextAlign.end,
+          style: TextStyle(
+            color: accent,
+            fontWeight: FontWeight.w800,
+            fontSize: 12,
+          ),
+        ),
+      ],
     );
-    return desktop
-        ? Glass(
-            radius: 19,
-            accent: color,
-            depth: .70,
-            opacity: .83,
-            child: content,
-          )
-        : content;
   }
+}
+
+class _DashboardLine extends CustomPainter {
+  const _DashboardLine({
+    required this.values,
+    required this.accent,
+    required this.axisStyle,
+    required this.grid,
+    required this.selected,
+  });
+  final List<int> values;
+  final Color accent;
+  final Color grid;
+  final TextStyle axisStyle;
+  static const axisWidth = 40.0;
+  final int selected;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Rect.fromLTRB(axisWidth, 6, size.width - 5, size.height - 6);
+    if (rect.isEmpty) return;
+    final lower = min(0, values.reduce(min));
+    final span = max(1, values.reduce(max) - lower);
+    final unit = pow(10, max(0, (log(span / 3) / ln10).floor())).toInt();
+    final step = (span / (3 * unit)).ceil() * unit;
+    final upper = lower + 3 * step;
+    final gridPaint = Paint()..color = grid;
+    for (var i = 0; i <= 3; i++) {
+      final y = rect.top + rect.height * i / 3;
+      canvas.drawLine(Offset(rect.left, y), Offset(rect.right, y), gridPaint);
+      final axisLabel = TextPainter(
+        text: TextSpan(
+          text: _dashboardNumber(upper - i * step),
+          style: axisStyle,
+        ),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+        ellipsis: '…',
+      )..layout(maxWidth: axisWidth - 5);
+      axisLabel.paint(
+        canvas,
+        Offset(axisWidth - axisLabel.width - 5, y - axisLabel.height / 2),
+      );
+      axisLabel.dispose();
+    }
+    final points = [
+      for (final (index, value) in values.indexed)
+        Offset(
+          rect.left + rect.width * index / (values.length - 1),
+          rect.bottom - rect.height * (value - lower) / (upper - lower),
+        ),
+    ];
+    final line = Path()..addPolygon(points, false);
+    final area = Path.from(line)
+      ..lineTo(rect.right, rect.bottom)
+      ..lineTo(rect.left, rect.bottom)
+      ..close();
+    canvas.drawPath(
+      area,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            accent.withValues(alpha: .22),
+            accent.withValues(alpha: .025),
+          ],
+        ).createShader(rect),
+    );
+    canvas.drawPath(
+      line,
+      Paint()
+        ..color = accent
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.2
+        ..strokeJoin = StrokeJoin.round,
+    );
+    final highlight = points[selected];
+    canvas.drawLine(
+      Offset(highlight.dx, rect.top),
+      Offset(highlight.dx, rect.bottom),
+      Paint()..color = accent.withValues(alpha: .35),
+    );
+    for (final (index, point) in points.indexed) {
+      canvas.drawCircle(
+        point,
+        selected == index ? 4.2 : 2.5,
+        Paint()..color = accent,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashboardLine old) =>
+      old.accent != accent ||
+      old.grid != grid ||
+      old.axisStyle != axisStyle ||
+      old.selected != selected ||
+      !listEquals(old.values, values);
 }
 
 class _DashboardReflections extends CustomPainter {

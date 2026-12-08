@@ -216,10 +216,20 @@ class _Demo {
         'Accueil',
         forage.DashboardPage(
           user: admin,
-          productCount: products.length,
+          inventory: forage.DashboardInventory(
+            products: products,
+            depots: depots,
+            machines: machines,
+            additions: [purchase, draftPurchase],
+            sales: [sale],
+            operations: [operation, finishedOperation],
+          ),
           machineCount: machines.length,
           pendingReviews: 1,
-          forceDesktopLayout: !_phone,
+          onDepots: _noop,
+          onRecords: _noop,
+          onPurchase: _noop,
+          onSale: _noop,
           onProducts: _noop,
           onStock: _noop,
           onMachines: _noop,
@@ -787,6 +797,16 @@ void main() {
     final icons = FontLoader('MaterialIcons')
       ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
     await icons.load();
+    for (final (name, file) in [
+      ('PhosphorRegular', 'Phosphor.ttf'),
+      ('PhosphorFill', 'Phosphor-Fill.ttf'),
+    ]) {
+      final loader = FontLoader('packages/phosphoricons_flutter/$name')
+        ..addFont(
+          rootBundle.load('packages/phosphoricons_flutter/lib/fonts/$file'),
+        );
+      await loader.load();
+    }
     if (_fontPath.isNotEmpty) {
       final font = FontLoader('Audit')
         ..addFont(File(_fontPath).readAsBytes().then(ByteData.sublistView));

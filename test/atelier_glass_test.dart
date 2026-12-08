@@ -125,7 +125,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Machines de l’atelier'), findsOneWidget);
+    expect(find.text('Évolution du stock'), findsOneWidget);
     final categories = find.text('Catégories');
     await tester.ensureVisible(categories);
     await tester.pumpAndSettle();
@@ -466,11 +466,11 @@ void main() {
     expect(find.text('Forage Zouhour'), findsOneWidget);
     expect(find.text('Rechercher un produit, une machine, …'), findsOneWidget);
     expect(find.text('Accès rapide'), findsOneWidget);
-    final welcome = find.text('Bienvenue sur votre espace de gestion.');
+    final welcome = find.text('Suivez votre stock et vos opérations.');
     expect(
       tester.getTopLeft(welcome).dy -
           tester.getBottomLeft(find.byType(TextField)).dy,
-      lessThan(110),
+      lessThan(135),
     );
     final overview = find.byKey(const ValueKey('atelier-overview'));
     expect(
@@ -879,7 +879,7 @@ Widget dashboard({
   );
   final page = DashboardPage(
     user: user,
-    productCount: 48,
+    onDepots: onDepots,
     machineCount: 6,
     pendingReviews: 2,
     onProducts: () {},
@@ -889,7 +889,6 @@ Widget dashboard({
     onValidation: () {},
     onCategories: onCategories ?? () {},
     onReviews: () {},
-    forceDesktopLayout: desktop,
   );
   if (desktop) {
     return Scaffold(
