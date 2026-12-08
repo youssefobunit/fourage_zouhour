@@ -311,7 +311,6 @@ class _Demo {
         depots: depots,
         suppliers: suppliers,
         onAddSupplier: () async => null,
-        allowGallery: true,
         initialProductId: product.id,
       ),
     ),
@@ -325,7 +324,6 @@ class _Demo {
         clients: clients,
         available: available,
         onAddClient: () async => null,
-        allowGallery: true,
       ),
     ),
     _Screen('registres-achats', _records),
@@ -378,7 +376,7 @@ class _Demo {
         ),
       ),
     ),
-    _Screen('ajout-depot', () => const forage.DepotForm(allowGallery: true)),
+    _Screen('ajout-depot', () => const forage.DepotForm()),
     _Screen(
       'transfert',
       () => forage.StockTransferForm(
@@ -429,7 +427,7 @@ class _Demo {
       () => forage.StartOperation(
         machine: factory,
         available: available,
-        user: admin,
+        operatorId: admin.id,
         category: categories.first,
         products: products,
         depots: depots,
@@ -597,16 +595,14 @@ class _Demo {
       ),
     ),
     _Screen(
-      'profil',
-      () => _modal(
-        forage.ProfileSheet(
-          user: admin,
-          onOpenTeam: _noop,
-          onOpenBackups: _noop,
-          onLogout: _noop,
-          onOpenExport: _noop,
-          onOpenDeveloper: _noop,
-        ),
+      'parametres',
+      () => forage.SettingsPage(
+        user: admin,
+        onOpenTeam: _noop,
+        onOpenBackups: _noop,
+        onLogout: _noop,
+        onOpenExport: _noop,
+        onOpenDeveloper: _noop,
       ),
     ),
     _Screen(
@@ -630,6 +626,7 @@ class _Demo {
         operations: [operation],
         transfers: [],
         returns: [],
+        available: (_, _) => 30,
         database: forage.AppDatabase(databasePath: ':memory:'),
         onChanged: () async {},
       ),

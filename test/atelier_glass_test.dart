@@ -194,14 +194,25 @@ void main() {
     var openedAnalytics = false;
     var openedActivity = false;
     var openedExport = false;
+    String? savedName;
+    final appearance = ValueNotifier(ForageAppearance.light);
+    addTearDown(appearance.dispose);
     await tester.pumpWidget(
       MaterialApp(
         theme: atelierTheme().copyWith(platform: TargetPlatform.iOS),
-        builder: testLiquidStage,
+        builder: (context, child) => ValueListenableBuilder(
+          valueListenable: appearance,
+          builder: (_, value, _) => ForageAppearanceScope(
+            appearance: value,
+            onChanged: (mode) => appearance.value = mode,
+            child: child!,
+          ),
+        ),
         home: dashboard(
           onAnalytics: () => openedAnalytics = true,
           onActivity: () => openedActivity = true,
           onExport: () => openedExport = true,
+          onRenameProfile: (name) async => savedName = name,
         ),
       ),
     );
@@ -211,6 +222,20 @@ void main() {
     expect(openedAnalytics && openedActivity, isTrue);
     await tester.tap(find.byTooltip('Profil'));
     await tester.pumpAndSettle();
+    expect(find.byType(SettingsPage), findsOneWidget);
+    final mode = find.byType(Switch);
+    expect(mode, findsOneWidget);
+    await tester.tap(mode);
+    await tester.pumpAndSettle();
+    expect(appearance.value, ForageAppearance.dark);
+    expect(find.text('Mode sombre violet'), findsOneWidget);
+    await tester.tap(find.text('Modifier le profil'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), 'Nouveau nom');
+    await tester.tap(find.text('Enregistrer'));
+    await tester.pumpAndSettle();
+    expect(savedName, 'Nouveau nom');
+    expect(find.text('Nouveau nom'), findsOneWidget);
     final export = find.text('Exporter vers Excel');
     await tester.ensureVisible(export);
     await tester.tap(export);
@@ -409,6 +434,7 @@ void main() {
     var openedReviews = false;
     var openedCategories = false;
     var openedDepots = false;
+    var openedSearchResult = false;
     await tester.pumpWidget(
       MaterialApp(
         theme: atelierTheme().copyWith(platform: TargetPlatform.windows),
@@ -422,6 +448,15 @@ void main() {
             onActivity: () => openedReviews = true,
             onCategories: () => openedCategories = true,
             onDepots: () => openedDepots = true,
+            searchItems: [
+              (
+                title: 'Tête DTH',
+                detail: 'Produit',
+                keywords: 'DTH-123',
+                icon: Icons.inventory_2_outlined,
+                open: () => openedSearchResult = true,
+              ),
+            ],
           ),
         ),
       ),
@@ -445,10 +480,21 @@ void main() {
     expect(find.byTooltip('Profil'), findsOneWidget);
     expect(find.text('Navigation'), findsOneWidget);
     expect(find.text('Administrateur'), findsOneWidget);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('Rechercher dans l’atelier'), findsOneWidget);
+    final search = find.widgetWithText(TextField, 'Nom ou référence');
+    await tester.enterText(search, 'tete dth-123');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tête DTH'));
+    await tester.pumpAndSettle();
+    expect(openedSearchResult, isTrue);
     final account = find.byTooltip('Profil de Youssef');
     await tester.tap(account);
     await tester.pumpAndSettle();
-    final profile = find.byType(ProfileSheet);
+    final profile = find.byType(SettingsPage);
     expect(profile, findsOneWidget);
     Navigator.of(tester.element(profile)).pop();
     await tester.pumpAndSettle();
@@ -744,6 +790,15 @@ void main() {
           ),
           'forage-windows-login$suffix.png',
         );
+        await capture(
+          tester,
+          appearance.copyWith(platform: TargetPlatform.windows),
+          dashboard(desktop: true, onRenameProfile: (_) async {}),
+          'forage-windows-settings$suffix.png',
+          prepare: () async {
+            await tester.tap(find.byTooltip('Paramètres'));
+          },
+        );
       }
       await capture(
         tester,
@@ -812,6 +867,8 @@ Widget dashboard({
   ValueChanged<int>? onNavigate,
   bool desktop = false,
   int desktopSection = 0,
+  List<WorkspaceSearchItem> searchItems = const [],
+  Future<void> Function(String)? onRenameProfile,
 }) {
   final user = AppUser(
     id: 'preview',
@@ -853,6 +910,8 @@ Widget dashboard({
           canExport: true,
           onOpenExport: () {},
           onOpenDeveloper: () {},
+          searchItems: searchItems,
+          onRenameProfile: onRenameProfile,
           child: page,
         ),
       ),
@@ -875,6 +934,7 @@ Widget dashboard({
               canAccessAnalytics: true,
               canExport: true,
               onOpenExport: onExport ?? () {},
+              onRenameProfile: onRenameProfile,
             ),
             Expanded(child: page),
           ],
@@ -912,7 +972,7 @@ Future<void> capture(
   );
   await tester.pumpAndSettle();
   expect(tester.takeException(), isNull);
-  if (screen is LoginPage && theme.platform == TargetPlatform.windows) {
+  if (screen is LoginPage) {
     final loginContext = tester.element(find.byType(LoginPage));
     await tester.runAsync(() async {
       await Future.wait([

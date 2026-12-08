@@ -169,6 +169,51 @@ void main() {
         (item) => item.id == category.id,
       );
       expect(restored.families, isEmpty);
+
+      await database.insertCategory(
+        forage.ProductCategory(
+          id: 'legacy-category',
+          name: 'Produits existants',
+          image: Uint8List(0),
+          productIds: [added.id, 'unclassified'],
+          models: [
+            forage.ProductModel(
+              id: 'legacy-model',
+              name: 'Ancien modèle',
+              productIds: [added.id],
+            ),
+          ],
+        ),
+      );
+      await database.saveCatalogModel(
+        'new',
+        const forage.ProductModel(id: 'target', name: 'Série 2'),
+      );
+      await database.updateCatalogProduct(
+        forage.ProductCreation(
+          product: catalogItem(added.id, 'Nouvelle référence'),
+          categoryId: 'new',
+          modelId: 'target',
+        ),
+      );
+      final moved = await database.loadWorkshop();
+      expect(
+        moved.products.singleWhere((product) => product.id == added.id).name,
+        'Nouvelle référence',
+      );
+      expect(
+        moved.categories
+            .singleWhere((item) => item.id == 'new')
+            .models
+            .single
+            .productIds,
+        [added.id],
+      );
+      final legacy = moved.categories.singleWhere(
+        (item) => item.id == 'legacy-category',
+      );
+      expect(legacy.productIds, ['unclassified']);
+      expect(legacy.models.single.productIds, isEmpty);
     },
   );
 
@@ -206,6 +251,10 @@ void main() {
                   catalogItem('legacy', 'OLD-001'),
                 ],
                 categories: [
+                  testCategory('legacy-category', 'Produits existants', [
+                    'tricone',
+                    'legacy',
+                  ]),
                   testCategory('h', 'Marteaux', ['hammer']),
                   testCategory('d', 'Taillants', ['dth']),
                   forage.ProductCategory(
@@ -242,7 +291,16 @@ void main() {
       expect(find.text('Tricônes'), findsOne);
       expect(find.text('TRI-17'), findsNothing);
       expectSquarePhoto(categoryPhoto);
-      expectSquarePhoto(productPhoto);
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is Image &&
+              widget.image is MemoryImage &&
+              identical((widget.image as MemoryImage).bytes, productPhoto),
+        ),
+        findsNothing,
+      );
+      expect(find.text('Produits existants'), findsNothing);
       await tester.tap(find.text('Tricônes'));
       await tester.pump();
       expect(find.text('TRI-17'), findsNothing);
@@ -271,6 +329,92 @@ void main() {
       expect(find.text('OLD-001'), findsOne);
     },
   );
+
+  testWidgets('product editing prefills and preserves the existing entry', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 850));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const original = forage.Product(
+      id: 'hammer-4',
+      name: 'Marteau 4',
+      reference: 'HAM-4',
+      width: 0,
+      lengthMeters: 0,
+      lengthUnit: forage.LengthUnit.meter,
+      thickness: 0,
+      kind: forage.ProductKind.standard,
+      catalogType: forage.CatalogProductType.other,
+      note: 'Pièce en attente',
+      initialStock: 7,
+      initialDepotId: 'depot',
+      material: forage.MaterialType.steel,
+    );
+    forage.ProductCreation? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: forage.atelierTheme(),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                result = await Navigator.of(context)
+                    .push<forage.ProductCreation>(
+                      MaterialPageRoute(
+                        builder: (_) => forage.ProductForm(
+                          kind: original.kind,
+                          catalogType: original.catalogType,
+                          depots: const [
+                            forage.Depot(id: 'depot', name: 'Dépôt A'),
+                          ],
+                          initial: original,
+                          categories: [
+                            forage.ProductCategory(
+                              id: 'marteaux',
+                              name: 'Marteaux',
+                              image: Uint8List(0),
+                              productIds: const ['hammer-4'],
+                              models: const [
+                                forage.ProductModel(
+                                  id: 'dth',
+                                  name: 'Série DTH',
+                                  productIds: ['hammer-4'],
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+              },
+              child: const Text('Ouvrir'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Ouvrir'));
+    await tester.pumpAndSettle();
+    expect(find.text('Modifier le produit'), findsOneWidget);
+    expect(find.text('Marteaux'), findsOneWidget);
+    expect(find.text('Série DTH'), findsOneWidget);
+    expect(find.text('Pièce en attente'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Nom du produit *'),
+      'Marteau 4 · DTH',
+    );
+    final save = find.text('Enregistrer le produit');
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(result?.product.id, original.id);
+    expect(result?.product.name, 'Marteau 4 · DTH');
+    expect(result?.product.note, original.note);
+    expect(result?.product.initialStock, original.initialStock);
+    expect(result?.product.reference, original.reference);
+    expect(result?.product.initialDepotId, original.initialDepotId);
+    expect(result?.modelId, 'dth');
+  });
 
   testWidgets('changing category clears the selected model', (tester) async {
     await tester.binding.setSurfaceSize(const Size(900, 1200));
@@ -697,21 +841,20 @@ forage.Product catalogItem(
   String reference, {
   String? parentId,
   Uint8List? photo,
-}) =>
-    forage.Product(
-      id: id,
-      name: reference,
-      reference: reference,
-      width: 0,
-      lengthMeters: 0,
-      lengthUnit: forage.LengthUnit.meter,
-      thickness: 0,
-      kind: parentId == null
-          ? forage.ProductKind.diameter
-          : forage.ProductKind.manufactured,
-      parentProductId: parentId,
-      image: photo,
-      initialStock: 0,
-      initialDepotId: 'general-depot',
-      material: forage.MaterialType.steel,
-    );
+}) => forage.Product(
+  id: id,
+  name: reference,
+  reference: reference,
+  width: 0,
+  lengthMeters: 0,
+  lengthUnit: forage.LengthUnit.meter,
+  thickness: 0,
+  kind: parentId == null
+      ? forage.ProductKind.diameter
+      : forage.ProductKind.manufactured,
+  parentProductId: parentId,
+  image: photo,
+  initialStock: 0,
+  initialDepotId: 'general-depot',
+  material: forage.MaterialType.steel,
+);

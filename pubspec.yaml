@@ -54,6 +54,8 @@ dependencies:
   excel_plus: ^0.0.3
   url_launcher: ^6.3.3
   phosphoricons_flutter: ^1.1.1
+  camera_windows: 0.3.1
+  camera_platform_interface: ^2.15.1
 
 dev_dependencies:
   flutter_test:

@@ -784,162 +784,6 @@ ThemeData _mobileLoginTheme(ThemeData base, Color accent) {
   );
 }
 
-class _MobileLoginScene extends StatelessWidget {
-  const _MobileLoginScene({required this.signIn});
-
-  final Widget signIn;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final header = dark ? const Color(0xFF241533) : const Color(0xFF183B55);
-    final headerEdge = dark ? const Color(0xFF624477) : const Color(0xFF377A9F);
-    final surface = dark ? const Color(0xFF17111F) : const Color(0xFFF1F6FA);
-    final overlay = SystemUiOverlayStyle.light.copyWith(
-      statusBarColor: Colors.transparent,
-      systemNavigationBarColor: surface,
-      systemNavigationBarIconBrightness: dark
-          ? Brightness.light
-          : Brightness.dark,
-    );
-
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: overlay,
-      child: ColoredBox(
-        color: surface,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            ColoredBox(
-              color: header,
-              child: SizedBox(height: MediaQuery.paddingOf(context).top),
-            ),
-            Expanded(
-              child: SafeArea(
-                top: false,
-                child: SingleChildScrollView(
-                  keyboardDismissBehavior:
-                      ScrollViewKeyboardDismissBehavior.onDrag,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      ClipPath(
-                        clipper: const _MobileLoginHeaderClip(),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomRight,
-                              colors: [header, headerEdge],
-                            ),
-                          ),
-                          child: Align(
-                            alignment: Alignment.center,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 480),
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  28,
-                                  29,
-                                  28,
-                                  66,
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Image.asset(
-                                          'assets/app_logo_dark.png',
-                                          width: 27,
-                                          height: 27,
-                                          color: Colors.white,
-                                          colorBlendMode: BlendMode.srcIn,
-                                          excludeFromSemantics: true,
-                                        ),
-                                        const SizedBox(width: 10),
-                                        Expanded(
-                                          child: Text(
-                                            'FORAGE ZOUHOUR',
-                                            style: theme.textTheme.labelLarge
-                                                ?.copyWith(
-                                                  color: Colors.white,
-                                                  fontWeight: FontWeight.w800,
-                                                  letterSpacing: 1.1,
-                                                ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 29),
-                                    Semantics(
-                                      header: true,
-                                      child: Text(
-                                        'Connexion sécurisée',
-                                        style: theme.textTheme.headlineLarge
-                                            ?.copyWith(
-                                              color: Colors.white,
-                                              fontSize: 34,
-                                              letterSpacing: -1,
-                                              height: 1.07,
-                                              fontWeight: FontWeight.w800,
-                                            ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 480),
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(24, 17, 24, 24),
-                            child: signIn,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _MobileLoginHeaderClip extends CustomClipper<Path> {
-  const _MobileLoginHeaderClip();
-
-  @override
-  Path getClip(Size size) {
-    final width = size.width;
-    final height = size.height;
-    return Path()
-      ..lineTo(width, 0)
-      ..lineTo(width, height - 50)
-      ..cubicTo(
-        width * .75,
-        height + 3,
-        width * .34,
-        height + 15,
-        0,
-        height - 24,
-      )
-      ..close();
-  }
-
-  @override
-  bool shouldReclip(_MobileLoginHeaderClip oldClipper) => false;
-}
-
 class _LoginScene extends StatelessWidget {
   const _LoginScene({required this.wide, required this.signIn});
 
@@ -949,254 +793,265 @@ class _LoginScene extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final scene = SafeArea(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final padding = EdgeInsets.symmetric(
-            horizontal: wide ? 32 : 16,
-            vertical: wide ? 26 : 16,
-          );
-          return SingleChildScrollView(
-            padding: padding,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minHeight: max(0, constraints.maxHeight - padding.vertical),
-              ),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: wide ? 1056 : 464),
-                  child: wide
-                      ? Row(
-                          children: [
-                            Expanded(
-                              flex: 10,
-                              child: SizedBox(
-                                height: (constraints.maxHeight * .52).clamp(
-                                  424.0,
-                                  472.0,
-                                ),
-                                child: const _DesktopLoginIdentity(),
-                              ),
-                            ),
-                            const SizedBox(width: 22),
-                            Expanded(flex: 9, child: signIn),
-                          ],
-                        )
-                      : Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            const _LoginIdentity(wide: false),
-                            const SizedBox(height: 14),
-                            signIn,
-                          ],
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
+          .copyWith(
+            statusBarColor: Colors.transparent,
+            systemNavigationBarColor: dark
+                ? const Color(0xFF170B24)
+                : const Color(0xFFEAF5FC),
+          ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          RepaintBoundary(child: CustomPaint(painter: _LoginBackdrop(dark))),
+          SafeArea(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final padding = EdgeInsets.symmetric(
+                  horizontal: wide ? 28 : 15,
+                  vertical: wide ? 22 : 12,
+                );
+                final art = SizedBox(
+                  height: wide
+                      ? (constraints.maxHeight * .68).clamp(421.0, 496.0)
+                      : 145,
+                  child: _LoginWorkshopPanel(compact: !wide),
+                );
+                return SingleChildScrollView(
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: padding,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: max(
+                        0,
+                        constraints.maxHeight - padding.vertical,
+                      ),
+                    ),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: wide ? 1200 : 482,
                         ),
-                ),
-              ),
+                        child: wide
+                            ? Row(
+                                children: [
+                                  Expanded(flex: 11, child: art),
+                                  const SizedBox(width: 24),
+                                  Expanded(flex: 10, child: signIn),
+                                ],
+                              )
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  art,
+                                  const SizedBox(height: 13),
+                                  signIn,
+                                ],
+                              ),
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
-          );
-        },
+          ),
+        ],
       ),
     );
-    return wide || dark
-        ? Aura(child: scene)
-        : _LoginDaylightGlass(child: scene);
   }
 }
 
-class _DesktopLoginIdentity extends StatelessWidget {
-  const _DesktopLoginIdentity();
+class _LoginWorkshopPanel extends StatelessWidget {
+  const _LoginWorkshopPanel({required this.compact});
+
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
+    final accent = dark ? const Color(0xFFCA6EF6) : const Color(0xFF69B6F4);
+    final radius = compact ? 24.0 : 34.0;
     return ClipRRect(
-      borderRadius: BorderRadius.circular(26),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 424),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            const ColoredBox(color: Color(0xFF182432)),
-            Image.asset(
-              dark
-                  ? 'assets/forage-login-drill.jpg'
-                  : 'assets/forage-login-daylight.jpg',
-              fit: BoxFit.cover,
-              alignment: dark
-                  ? const Alignment(.45, .2)
-                  : const Alignment(.10, .50),
-              excludeFromSemantics: true,
-            ),
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Color(0x1413222F),
-                    Color(0x0020252E),
-                    Color(0xEA121823),
-                  ],
-                  stops: [0, .35, 1],
-                ),
+      borderRadius: BorderRadius.circular(radius),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ColoredBox(
+            color: dark ? const Color(0xFF1E0E32) : const Color(0xFF243D56),
+          ),
+          Image.asset(
+            dark
+                ? 'assets/forage-login-drill.jpg'
+                : 'assets/forage-login-daylight.jpg',
+            fit: BoxFit.cover,
+            alignment: compact
+                ? const Alignment(.30, .52)
+                : Alignment(dark ? .72 : .25, .35),
+            excludeFromSemantics: true,
+          ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: const Alignment(-.85, -1),
+                end: const Alignment(.65, .60),
+                colors: dark
+                    ? const [
+                        Color(0xFA120921),
+                        Color(0xB018082C),
+                        Color(0x120E0520),
+                      ]
+                    : const [
+                        Color(0xFA102D49),
+                        Color(0xA3214260),
+                        Color(0x104D8FB4),
+                      ],
+                stops: compact ? const [0, .57, .92] : const [0, .39, .88],
               ),
             ),
-            PositionedDirectional(
-              start: 25,
-              end: 25,
-              bottom: 25,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: const Color(0x26FFFFFF),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: const Color(0x45FFFFFF)),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(8),
-                      child: Image.asset(
-                        'assets/app_logo_dark.png',
-                        width: 25,
-                        height: 25,
-                        color: Colors.white,
-                        colorBlendMode: BlendMode.srcIn,
-                        excludeFromSemantics: true,
+          ),
+          PositionedDirectional(
+            start: compact ? 16 : 29,
+            end: compact ? 16 : 29,
+            top: compact ? 22 : 32,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(compact ? 13 : 17),
+                        border: Border.all(
+                          color: accent.withValues(alpha: .53),
+                        ),
+                        color: const Color(0x28FFFFFF),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Image.asset(
+                          'assets/app_logo_dark.png',
+                          width: compact ? 29 : 48,
+                          height: compact ? 29 : 48,
+                          excludeFromSemantics: true,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 13),
-                  Text(
-                    'FORAGE ZOUHOUR',
-                    style: theme.textTheme.headlineSmall?.copyWith(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -.45,
+                    SizedBox(width: compact ? 10 : 14),
+                    Expanded(
+                      child: Text(
+                        'FORAGE ZOUHOUR',
+                        style: theme.textTheme.headlineMedium?.copyWith(
+                          color: Colors.white,
+                          fontSize: compact ? 19 : 31,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: compact ? .2 : -.65,
+                          height: 1.04,
+                        ),
+                      ),
                     ),
+                  ],
+                ),
+                SizedBox(height: compact ? 9 : 15),
+                Text(
+                  'Gestion d’atelier',
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    color: dark
+                        ? const Color(0xFFEFDBFA)
+                        : const Color(0xFFE9F6FF),
+                    fontSize: compact ? 13 : 17,
+                    fontWeight: FontWeight.w600,
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Gestion d’atelier',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: const Color(0xFFDCE6F0),
-                    ),
-                  ),
-                ],
+                ),
+              ],
+            ),
+          ),
+          IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(radius),
+                border: Border.all(color: accent.withValues(alpha: .55)),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _LoginDaylightGlass extends StatefulWidget {
-  const _LoginDaylightGlass({required this.child});
+class _LoginBackdrop extends CustomPainter {
+  const _LoginBackdrop(this.dark);
 
-  final Widget child;
-
-  @override
-  State<_LoginDaylightGlass> createState() => _LoginDaylightGlassState();
-}
-
-// Keep the daylight background and the login lenses on the same texture.
-class _LoginDaylightGlassState extends State<_LoginDaylightGlass> {
-  final _anchor = GlobalKey();
-  ImageStream? _stream;
-  ImageInfo? _wallpaper;
-
-  late final _listener = ImageStreamListener(
-    (image, synchronous) {
-      final previous = _wallpaper;
-      if (synchronous) {
-        _wallpaper = image;
-      } else {
-        setState(() => _wallpaper = image);
-      }
-      if (previous != null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
-      }
-    },
-    onError: (error, _) => debugPrint('Daylight wallpaper unavailable: $error'),
-  );
+  final bool dark;
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_stream != null) return;
-    final stream = const AssetImage('assets/atelier-login-daylight.png')
-        .resolve(createLocalImageConfiguration(context));
-    _stream = stream;
-    stream.addListener(_listener);
-  }
-
-  @override
-  void dispose() {
-    _stream?.removeListener(_listener);
-    _wallpaper?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final program = _LiquidSceneData.maybeOf(context)?.program;
-    final texture = _wallpaper?.image;
-    return LayoutBuilder(
-      builder: (_, constraints) => SizedBox.expand(
-        key: _anchor,
-        child: _LiquidSceneData(
-          anchor: _anchor,
-          program: program,
-          wallpaper: texture,
-          reflection: null,
-          size: constraints.biggest,
-          dark: false,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              if (texture == null)
-                const ColoredBox(color: Color(0xFFE7F1F8))
-              else
-                const RepaintBoundary(child: _LiquidWallpaper()),
-              widget.child,
+  void paint(Canvas canvas, Size size) {
+    final bounds = Offset.zero & size;
+    canvas.drawRect(
+      bounds,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: dark
+              ? const [Color(0xFF100719), Color(0xFF210F34), Color(0xFF140A21)]
+              : const [Color(0xFFF5FBFF), Color(0xFFE3F1FE), Color(0xFFB8D9F2)],
+          stops: const [0, .62, 1],
+        ).createShader(bounds),
+    );
+    if (size.isEmpty) return;
+    final w = size.width;
+    final h = size.height;
+    final upper = Path()
+      ..moveTo(w * .57, 0)
+      ..cubicTo(w * .72, h * .15, w * .94, h * .10, w, h * .24)
+      ..lineTo(w, 0)
+      ..close();
+    final lower = Path()
+      ..moveTo(0, h * .63)
+      ..cubicTo(w * .07, h * .98, w * .44, h * .87, w * .65, h)
+      ..lineTo(0, h)
+      ..close();
+    final tint = dark ? const Color(0xFFBE48EF) : const Color(0xFF559EDC);
+    for (final ribbon in [upper, lower]) {
+      final area = ribbon.getBounds();
+      canvas.drawPath(
+        ribbon,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomRight,
+            colors: [
+              tint.withValues(alpha: dark ? .68 : .48),
+              tint.withValues(alpha: dark ? .27 : .30),
+              tint.withValues(alpha: .03),
             ],
-          ),
-        ),
-      ),
-    );
+          ).createShader(area),
+      );
+      canvas.drawPath(
+        ribbon,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.25
+          ..shader = LinearGradient(
+            colors: [
+              tint.withValues(alpha: .05),
+              (dark ? const Color(0xFFE99BFF) : Colors.white).withValues(
+                alpha: .87,
+              ),
+              tint.withValues(alpha: .03),
+            ],
+          ).createShader(area),
+      );
+    }
   }
-}
-
-class _LoginArtwork extends StatelessWidget {
-  const _LoginArtwork();
 
   @override
-  Widget build(BuildContext context) => Stack(
-    fit: StackFit.expand,
-    children: [
-      const ColoredBox(color: Color(0xFF171323)),
-      Image.asset(
-        'assets/forage-login-drill.jpg',
-        fit: BoxFit.cover,
-        alignment: const Alignment(0, .27),
-        excludeFromSemantics: true,
-      ),
-      const DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.centerRight,
-            colors: [Color(0xE410071D), Color(0x8E10071D), Colors.transparent],
-            stops: [0, .54, 1],
-          ),
-        ),
-      ),
-    ],
-  );
+  bool shouldRepaint(_LoginBackdrop oldDelegate) => oldDelegate.dark != dark;
 }
 
 class _LoginGlassPanel extends StatelessWidget {
@@ -1231,7 +1086,8 @@ class _LoginGlassPanel extends StatelessWidget {
         radius: radius,
         accent: accent,
         frosted: true,
-        depth: 1.92,
+        depth: 1.38,
+        opacity: .92,
         child: DecoratedBox(
           decoration: BoxDecoration(
             borderRadius: corners,
@@ -1242,7 +1098,7 @@ class _LoginGlassPanel extends StatelessWidget {
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
               colors: [
-                accent.withValues(alpha: dark ? .24 : .08),
+                accent.withValues(alpha: dark ? .16 : .06),
                 Colors.transparent,
                 accent.withValues(alpha: dark ? .13 : .14),
               ],
@@ -1274,7 +1130,7 @@ class _LoginFeatureMark extends StatelessWidget {
     padding: EdgeInsets.zero,
     child: SizedBox.square(
       dimension: size,
-      child: Icon(icon, size: size * .55),
+      child: Icon(icon, size: size * .55, color: accent),
     ),
   );
 }
@@ -1404,176 +1260,6 @@ class _LoginButtonReflection extends CustomPainter {
       oldDelegate.dark != dark ||
       oldDelegate.accent != accent ||
       oldDelegate.pressure != pressure;
-}
-
-class _LoginIdentity extends StatelessWidget {
-  const _LoginIdentity({required this.wide});
-
-  final bool wide;
-
-  @override
-  Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    if (!dark) return _LoginDaylightIdentity(wide: wide);
-    final accent = dark ? const Color(0xFFE46AFF) : AppPalette.primary;
-    final logo = Image.asset(
-      'assets/app_logo_dark.png',
-      width: wide ? 54 : 36,
-      height: wide ? 54 : 36,
-      excludeFromSemantics: true,
-    );
-    final mark = _LoginGlassPanel(
-      radius: wide ? 24 : 15,
-      accent: accent,
-      padding: EdgeInsets.all(wide ? 12 : 6),
-      child: logo,
-    );
-    final name = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: wide
-          ? CrossAxisAlignment.center
-          : CrossAxisAlignment.start,
-      children: [
-        Text(
-          'FORAGE ZOUHOUR',
-          textAlign: wide ? TextAlign.center : TextAlign.start,
-          style: TextStyle(
-            fontSize: wide ? 36 : 18,
-            fontWeight: FontWeight.w900,
-            height: 1.07,
-            letterSpacing: wide ? -.85 : .15,
-            color: wide && !dark ? AppPalette.text : const Color(0xFFFCF9FF),
-          ),
-        ),
-        const SizedBox(height: 7),
-        Text(
-          'Gestion d’atelier',
-          style: TextStyle(
-            color: wide && !dark ? AppPalette.muted : const Color(0xFFF0DBFA),
-            fontWeight: FontWeight.w700,
-            letterSpacing: wide ? 1.1 : 0,
-            fontSize: wide ? 15 : 13,
-          ),
-        ),
-      ],
-    );
-    if (wide) {
-      return _LoginGlassPanel(
-        radius: 32,
-        accent: accent,
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 23),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [mark, const SizedBox(height: 18), name],
-        ),
-      );
-    }
-    return Glass(
-      radius: 25,
-      accent: accent,
-      frosted: true,
-      padding: const EdgeInsets.all(4),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(21),
-        child: Stack(
-          children: [
-            const Positioned.fill(child: _LoginArtwork()),
-            Container(
-              constraints: const BoxConstraints(minHeight: 128),
-              alignment: Alignment.centerLeft,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              child: Row(
-                children: [
-                  mark,
-                  const SizedBox(width: 11),
-                  Expanded(child: name),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _LoginDaylightIdentity extends StatelessWidget {
-  const _LoginDaylightIdentity({required this.wide});
-
-  final bool wide;
-
-  @override
-  Widget build(BuildContext context) {
-    final brand = Row(
-      children: [
-        Image.asset(
-          'assets/app_logo.png',
-          width: wide ? 70 : 34,
-          height: wide ? 70 : 34,
-          excludeFromSemantics: true,
-        ),
-        if (wide) ...[
-          const SizedBox(width: 16),
-          const SizedBox(
-            height: 58,
-            child: VerticalDivider(width: 1, color: Color(0x805680A8)),
-          ),
-          const SizedBox(width: 17),
-        ] else
-          const SizedBox(width: 9),
-        Expanded(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'FORAGE ZOUHOUR',
-                style: TextStyle(
-                  color: AppPalette.text,
-                  fontSize: wide ? 32 : 16,
-                  fontWeight: FontWeight.w800,
-                  height: 1.13,
-                  letterSpacing: wide ? -.6 : 0,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Gestion d’atelier',
-                style: TextStyle(
-                  color: AppPalette.muted,
-                  fontSize: wide ? 19 : 13,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-    if (wide) return brand;
-    final photo = ClipRRect(
-      borderRadius: BorderRadius.circular(15),
-      child: Image.asset(
-        'assets/forage-login-daylight.jpg',
-        fit: BoxFit.cover,
-        alignment: const Alignment(.25, .53),
-        excludeFromSemantics: true,
-      ),
-    );
-    return Glass(
-      radius: 23,
-      accent: const Color(0xFF6D9CBD),
-      frosted: true,
-      depth: 1.16,
-      padding: const EdgeInsets.all(12),
-      child: Row(
-        children: [
-          Expanded(child: brand),
-          const SizedBox(width: 10),
-          SizedBox(width: 90, height: 70, child: photo),
-        ],
-      ),
-    );
-  }
 }
 
 class _AtelierNavCapsule extends StatelessWidget {

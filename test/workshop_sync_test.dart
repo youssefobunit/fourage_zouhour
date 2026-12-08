@@ -287,6 +287,34 @@ void main() {
     },
   );
 
+  test(
+    'an old category is not recreated after deletion and reopening',
+    () async {
+      final filename = path.join(folder.path, 'desktop.db');
+      await desktop.insertProduct(_product('unclassified'));
+      await desktop.insertCategory(
+        ProductCategory(
+          id: 'legacy-category',
+          name: 'Produits existants',
+          productIds: const ['unclassified'],
+          image: Uint8List(0),
+        ),
+      );
+      await desktop.deleteCategory('legacy-category');
+      await desktop.close();
+      desktop = AppDatabase(databasePath: filename, cloudSync: cloud);
+      final data = await desktop.loadWorkshop();
+      expect(
+        data.categories.any((category) => category.id == 'legacy-category'),
+        isFalse,
+      );
+      expect(
+        data.products.map((product) => product.id),
+        contains('unclassified'),
+      );
+    },
+  );
+
   test('an edit made during upload is sent during the next sync', () async {
     await desktop.synchronizeWithCloud();
     await _seed(desktop, 'existing');

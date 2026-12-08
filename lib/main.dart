@@ -6,6 +6,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
 
+import 'package:camera_platform_interface/camera_platform_interface.dart' as camera;
 import 'package:flutter/foundation.dart' show compute, listEquals, setEquals;
 import 'package:flutter/gestures.dart' show EagerGestureRecognizer;
 import 'package:flutter/material.dart';
@@ -43,6 +44,9 @@ part 'atelier_liquid.dart';
 part 'stock_partners.dart';
 part 'validation_editing.dart';
 part 'workshop_sync.dart';
+part 'workshop_photo.dart';
+part 'workspace_search.dart';
+part 'atelier_settings.dart';
 
 late final DeviceIdentity appDevice;
 
@@ -70,6 +74,7 @@ const _localDatabaseName = String.fromEnvironment(
   defaultValue: 'forage-v2.db',
 );
 // This identity is also verified by Supabase in the owner migration.
+const _legacyCategoryId = 'legacy-category';
 const _maintenanceOwnerEmail = 'owner@younes.com';
 
 // Android CursorWindow cannot read a database row containing multi-megabyte
@@ -909,6 +914,7 @@ class AppUser {
 
   AppUser copyWith({
     String? password,
+    String? fullName,
     Set<UserRole>? roles,
     Set<AppPage>? allowedPages,
     Set<AppPage>? writablePages,
@@ -925,7 +931,7 @@ class AppUser {
     id: id,
     username: username,
     password: password ?? this.password,
-    fullName: fullName,
+    fullName: fullName ?? this.fullName,
     email: email,
     admin: (roles ?? this.roles).contains(UserRole.admin),
     role: (roles ?? this.roles).first,
@@ -3325,6 +3331,63 @@ class AppDatabase {
     });
   }
 
+  Future<void> updateCatalogProduct(ProductCreation result) async {
+    await (await _database).transaction((transaction) async {
+      final categories = (await transaction.query('categories'))
+          .map(_categoryFromRow)
+          .toList();
+      final destination = categories
+          .where((category) => category.id == result.categoryId)
+          .firstOrNull;
+      if (destination == null ||
+          !destination.models.any((model) => model.id == result.modelId)) {
+        throw StateError(
+          'La catégorie ou le modèle a changé. Rouvrez le produit.',
+        );
+      }
+      final product = result.product;
+      final changed = await transaction.update(
+        'products',
+        _productToRow(product),
+        where: 'id = ?',
+        whereArgs: [product.id],
+      );
+      if (changed != 1) throw StateError('Ce produit n’existe plus.');
+      final id = _catalogMembershipId(product);
+      for (final category in categories) {
+        final ProductCategory updated;
+        if (category.id == destination.id) {
+          updated = category.withProductInModel(id, result.modelId);
+        } else {
+          final hasMembership =
+              category.productIds.contains(id) ||
+              category.models.any((model) => model.productIds.contains(id));
+          if (!hasMembership) continue;
+          updated = category.copyWith(
+            productIds: category.productIds
+                .where((value) => value != id)
+                .toList(),
+            models: [
+              for (final model in category.models)
+                model.withProducts(
+                  model.productIds.where((value) => value != id),
+                ),
+            ],
+          );
+        }
+        await transaction.update(
+          'categories',
+          {
+            'product_ids': jsonEncode(updated.productIds),
+            'families': jsonEncode(updated.models),
+          },
+          where: 'id = ?',
+          whereArgs: [category.id],
+        );
+      }
+    });
+  }
+
   Future<ProductCategory> saveCatalogModel(
     String categoryId,
     ProductModel model,
@@ -3455,7 +3518,7 @@ class AppDatabase {
   Future<void> updateCategory(ProductCategory category) async =>
       (await _database).update(
         'categories',
-        _categoryToRow(category),
+        {'name': category.name, 'image': category.image},
         where: 'id = ?',
         whereArgs: [category.id],
       );
@@ -3566,10 +3629,19 @@ class AppDatabase {
     );
   }
 
-  Future<void> updateStockAddition(StockAddition addition) async =>
+  Future<void> updateStockAddition(
+    StockAddition addition, {
+    bool replaceDetails = false,
+  }) async =>
       (await _database).update(
         'stock_additions',
         {
+          if (replaceDetails) ...{
+            'product_id': addition.productId,
+            'depot_id': addition.depotId,
+            'supplier_id': addition.supplierId,
+            'images': _imagesToJson(addition.images),
+          },
           'pieces': addition.pieces,
           'receipt_number': addition.receiptNumber,
           'quantity': addition.quantity,
@@ -3749,6 +3821,38 @@ class AppDatabase {
       'images': '[]',
       'created_at': DateTime.now().millisecondsSinceEpoch,
       'draft': 0,
+    });
+  }
+
+  Future<void> _updateOperationCompletion(
+    Operation operation,
+    Completion result,
+    String? scrapId,
+    Product? scrap,
+  ) async {
+    await (await _database).transaction((transaction) async {
+      if (scrap != null) {
+        await transaction.insert('products', _productToRow(scrap),
+            conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+      final changed = await transaction.update(
+        'operations',
+        {
+          'output_pieces': result.outputPieces,
+          'output_depot_id': result.outputPieces == 0 ? null : result.outputDepotId,
+          'final_image': result.outputPieces == 0 ? null : result.image,
+          'remainder_pieces': result.remainderPieces,
+          'remainder_depot_id': result.remainderPieces == 0 ? null : result.remainderDepotId,
+          'remainder_image': result.remainderPieces == 0 ? null : result.remainderImage,
+          'scrap_pieces': result.scrapPieces,
+          'scrap_depot_id': result.scrapPieces == 0 ? null : result.scrapDepotId,
+          'scrap_image': result.scrapPieces == 0 ? null : result.scrapImage,
+          'scrap_product_id': scrapId,
+        },
+        where: 'id = ? AND finished_at = ?',
+        whereArgs: [operation.id, operation.finishedAt!.millisecondsSinceEpoch],
+      );
+      if (changed != 1) throw StateError('Cette opération a changé. Rouvrez-la.');
     });
   }
 
@@ -4138,7 +4242,7 @@ class AppDatabase {
     id: row['id'] as String,
     name: row['name'] as String,
     type: MachineType.values.byName(row['type'] as String),
-    categoryId: row['category_id'] as String? ?? 'legacy-category',
+    categoryId: row['category_id'] as String? ?? _legacyCategoryId,
     outputId: row['output'] as String,
     units: _unitsFromJson(row['units'] as String? ?? '[]'),
     operatorIds: List<String>.from(
@@ -4235,38 +4339,7 @@ class AppDatabase {
   );
 
   Future<void> _migrateLegacyRecords(Database database) async {
-    const categoryId = 'legacy-category';
-    final category = await database.query(
-      'categories',
-      where: 'id = ?',
-      whereArgs: [categoryId],
-    );
     final machines = await database.query('machines');
-    if (category.isEmpty) {
-      final catalog = await database.query(
-        'categories',
-        columns: ['product_ids'],
-      );
-      final classifiedProducts = {
-        for (final row in catalog)
-          ...(jsonDecode(row['product_ids'] as String) as List).cast<String>(),
-      };
-      final products = await database.query('products', columns: ['id']);
-      final unclassified = products
-          .map((row) => row['id'] as String)
-          .where((id) => !classifiedProducts.contains(id))
-          .toList();
-      if (catalog.isEmpty ||
-          unclassified.isNotEmpty ||
-          machines.any((machine) => machine['category_id'] == null)) {
-        await database.insert('categories', {
-          'id': categoryId,
-          'name': 'Produits existants',
-          'product_ids': jsonEncode(unclassified),
-          'image': Uint8List(0),
-        });
-      }
-    }
     for (final machine in machines) {
       final copies = machine['copies'] as int;
       final rawUnits = machine['units'] as String? ?? '[]';
@@ -4280,7 +4353,7 @@ class AppDatabase {
         await database.update(
           'machines',
           {
-            'category_id': machine['category_id'] ?? categoryId,
+            'category_id': machine['category_id'] ?? _legacyCategoryId,
             'units': jsonEncode(units),
           },
           where: 'id = ?',
@@ -4498,6 +4571,39 @@ class _ForageAppState extends State<ForageApp> {
     });
   }
 
+  Future<void> _renameOwnProfile(String name) async {
+    final account = current;
+    final value = name.trim();
+    if (account == null || !account.isAdmin || !_validProfileName(value)) {
+      throw StateError('Modification du profil indisponible.');
+    }
+    if (_usesCloud) {
+      await SupabaseAccounts._client
+          .from('profiles')
+          .update({'full_name': value})
+          .eq('id', account.id)
+          .select('id')
+          .single();
+    } else {
+      final local = await database._database;
+      final changed = await local.update(
+        'users',
+        {'full_name': value},
+        where: 'id = ?',
+        whereArgs: [account.id],
+      );
+      if (changed != 1) throw StateError('Compte introuvable.');
+    }
+    final active = current;
+    if (!mounted || active?.id != account.id) return;
+    _cloudUsersRequest++;
+    setState(() {
+      current = active!.copyWith(fullName: value);
+      final index = users.indexWhere((user) => user.id == account.id);
+      if (index >= 0) users[index] = users[index].copyWith(fullName: value);
+    });
+  }
+
   Future<void> _refreshCloudUsers() async {
     final account = current;
     if (!_usesCloud || account == null) return;
@@ -4653,6 +4759,7 @@ class _ForageAppState extends State<ForageApp> {
             database: database,
             onUserAdded: addUser,
             onUserUpdated: updateUser,
+            onRenameProfile: current!.isAdmin ? _renameOwnProfile : null,
             onRefreshUsers: _usesCloud && current!.isAdmin
                 ? _refreshCloudUsers
                 : null,
@@ -5077,40 +5184,24 @@ class _LoginPageState extends State<LoginPage> {
     final ios = baseTheme.platform == TargetPlatform.iOS;
     final mobile =
         !wide && (ios || baseTheme.platform == TargetPlatform.android);
-    final accent = mobile
-        ? (dark ? const Color(0xFF704A9A) : const Color(0xFF205D83))
-        : (dark ? const Color(0xFFE46AFF) : const Color(0xFF427CAA));
+    final accent = dark ? const Color(0xFFDA82F8) : AppPalette.primaryDark;
     final foreground = dark ? const Color(0xFFFFF4FF) : AppPalette.text;
     final muted = dark ? const Color(0xFFDFC3E9) : AppPalette.muted;
-    final spaciousDaylight = wide && !dark;
     final credentialMode = SegmentedButton<bool>(
-      expandedInsets: mobile ? EdgeInsets.zero : null,
-      style: mobile
-          ? SegmentedButton.styleFrom(
-              backgroundColor: dark
-                  ? const Color(0xFF241B30)
-                  : const Color(0xFFE5EEF5),
-              foregroundColor: foreground,
-              selectedBackgroundColor: dark
-                  ? const Color(0xFF46315E)
-                  : const Color(0xFFD0E4F1),
-              selectedForegroundColor: foreground,
-              side: BorderSide.none,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              minimumSize: const Size(0, 44),
-            )
-          : dark
-          ? null
-          : SegmentedButton.styleFrom(
-              backgroundColor: const Color(0xAEEBF8FF),
-              selectedBackgroundColor: const Color(0xEB1261C4),
-              selectedForegroundColor: Colors.white,
-              side: const BorderSide(color: Color(0xA5FFFFFF)),
-              shape: const StadiumBorder(),
-              minimumSize: Size(0, spaciousDaylight ? 52 : 44),
-            ),
+      expandedInsets: EdgeInsets.zero,
+      style: SegmentedButton.styleFrom(
+        backgroundColor: dark
+            ? const Color(0xCB21102F)
+            : const Color(0xC6DDEDFC),
+        foregroundColor: foreground,
+        selectedBackgroundColor: dark
+            ? const Color(0xFF56257B)
+            : const Color(0xFF165FA8),
+        selectedForegroundColor: Colors.white,
+        side: BorderSide(color: accent.withValues(alpha: .37)),
+        shape: const StadiumBorder(),
+        minimumSize: Size(0, wide ? 45 : 42),
+      ),
       segments: [
         ButtonSegment(
           value: false,
@@ -5132,64 +5223,46 @@ class _LoginPageState extends State<LoginPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!mobile) ...[
-            Row(
-              children: [
-                if (dark) ...[
-                  _LoginFeatureMark(
-                    Icons.shield_outlined,
-                    accent: accent,
-                    size: wide ? 64 : 48,
-                  ),
-                  SizedBox(width: wide ? 18 : 12),
-                ],
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: dark
-                        ? CrossAxisAlignment.start
-                        : CrossAxisAlignment.center,
-                    children: [
-                      Text(
+          Row(
+            children: [
+              _LoginFeatureMark(
+                PhosphorIconsRegular.shieldCheck,
+                accent: accent,
+                size: wide ? 62 : 44,
+              ),
+              SizedBox(width: wide ? 15 : 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Semantics(
+                      header: true,
+                      child: Text(
                         'Connexion sécurisée',
-                        textAlign: dark ? TextAlign.start : TextAlign.center,
                         style: TextStyle(
-                          fontSize: spaciousDaylight
-                              ? 38
-                              : wide
-                              ? 30
-                              : 23,
+                          fontSize: wide ? 29 : 21,
+                          height: 1.12,
                           letterSpacing: -.55,
                           fontWeight: FontWeight.w800,
                           color: foreground,
                         ),
                       ),
-                      SizedBox(height: 3),
-                      Text(
-                        'Accédez à votre espace atelier',
-                        textAlign: dark ? TextAlign.start : TextAlign.center,
-                        style: TextStyle(
-                          color: muted,
-                          fontSize: spaciousDaylight
-                              ? 18
-                              : wide
-                              ? 15
-                              : 13,
-                          fontWeight: FontWeight.w600,
-                        ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Accédez à votre espace atelier',
+                      style: TextStyle(
+                        color: muted,
+                        fontSize: wide ? 15 : 12,
+                        fontWeight: FontWeight.w600,
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-            SizedBox(
-              height: spaciousDaylight
-                  ? 35
-                  : wide
-                  ? 30
-                  : 20,
-            ),
-          ],
+              ),
+            ],
+          ),
+          SizedBox(height: wide ? 28 : 17),
           TextField(
             controller: email,
             enabled: !authenticating && !awaitingApproval,
@@ -5209,12 +5282,9 @@ class _LoginPageState extends State<LoginPage> {
               ),
             ),
           ),
-          SizedBox(height: spaciousDaylight ? 16 : 12),
-          if (mobile)
-            credentialMode
-          else
-            Glass(accent: accent, child: credentialMode),
-          SizedBox(height: spaciousDaylight ? 16 : 12),
+          SizedBox(height: wide ? 15 : 11),
+          credentialMode,
+          SizedBox(height: wide ? 15 : 11),
           if (usesPattern)
             PatternPad(
               pattern: pattern,
@@ -5280,13 +5350,10 @@ class _LoginPageState extends State<LoginPage> {
               ),
             ),
           Padding(
-            padding: EdgeInsets.symmetric(vertical: spaciousDaylight ? 18 : 5),
+            padding: EdgeInsets.symmetric(vertical: wide ? 14 : 5),
             child: Text(
               'Contactez un administrateur pour toute récupération d’accès.',
-              style: TextStyle(
-                fontSize: spaciousDaylight ? 14 : 12,
-                color: muted,
-              ),
+              style: TextStyle(fontSize: wide ? 13 : 11, color: muted),
               textAlign: TextAlign.center,
             ),
           ),
@@ -5295,51 +5362,17 @@ class _LoginPageState extends State<LoginPage> {
             width: double.infinity,
             child: FilledButton(
               onPressed: authenticating || awaitingApproval ? null : login,
-              style:
-                  FilledButton.styleFrom(
-                    backgroundColor: mobile ? accent : Colors.transparent,
-                    disabledBackgroundColor: mobile
-                        ? accent.withValues(alpha: .50)
-                        : null,
-                    disabledForegroundColor: mobile ? Colors.white : null,
-                    foregroundColor: Colors.white,
-                    minimumSize: Size.fromHeight(
-                      spaciousDaylight
-                          ? 68
-                          : wide
-                          ? 58
-                          : 52,
-                    ),
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      fontSize: wide ? 19 : 16,
-                      fontWeight: FontWeight.w800,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(mobile ? 16 : 28),
-                    ),
-                  ).copyWith(
-                    backgroundBuilder: mobile
-                        ? (_, states, child) => DecoratedBox(
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(16),
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [
-                                  Colors.white.withValues(
-                                    alpha: states.contains(WidgetState.pressed)
-                                        ? .07
-                                        : .16,
-                                  ),
-                                  Colors.transparent,
-                                ],
-                              ),
-                            ),
-                            child: child,
-                          )
-                        : _loginButtonSurface,
-                  ),
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.transparent,
+                foregroundColor: Colors.white,
+                minimumSize: Size.fromHeight(wide ? 60 : 52),
+                padding: const EdgeInsets.symmetric(horizontal: 19),
+                textStyle: baseTheme.textTheme.labelLarge?.copyWith(
+                  fontSize: wide ? 19 : 16,
+                  fontWeight: FontWeight.w800,
+                ),
+                shape: const StadiumBorder(),
+              ).copyWith(backgroundBuilder: _loginButtonSurface),
               child: authenticating
                   ? SizedBox(
                       height: 22,
@@ -5365,78 +5398,40 @@ class _LoginPageState extends State<LoginPage> {
         ],
       ),
     );
-    final signIn = mobile
-        ? fields
-        : _LoginGlassPanel(
-            radius: spaciousDaylight
-                ? 54
-                : wide
-                ? 40
-                : 30,
-            accent: accent,
-            padding: EdgeInsets.all(
-              spaciousDaylight
-                  ? 42
-                  : wide
-                  ? 34
-                  : 20,
-            ),
-            child: fields,
-          );
-    final daylightBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(28),
-      borderSide: const BorderSide(color: Color(0xD9FFFFFF), width: 1.4),
+    final signIn = _LoginGlassPanel(
+      radius: wide ? 38 : 25,
+      accent: accent,
+      padding: EdgeInsets.symmetric(
+        horizontal: wide ? 30 : 17,
+        vertical: wide ? 32 : 19,
+      ),
+      child: fields,
     );
-    final pageTheme = dark
-        ? baseTheme.copyWith(
-            colorScheme: const ColorScheme.dark(
-              primary: Color(0xFFE46AFF),
-              onPrimary: Colors.white,
-              surface: Color(0xFF22052E),
-              onSurface: Color(0xFFFFF4FF),
-              outline: Color(0xFFCE94E6),
-            ),
-            textTheme: baseTheme.textTheme.apply(
-              bodyColor: foreground,
-              displayColor: foreground,
-            ),
-            inputDecorationTheme: baseTheme.inputDecorationTheme.copyWith(
-              filled: true,
-              fillColor: const Color(0xCC2A0B39),
-              labelStyle: TextStyle(color: muted),
-              floatingLabelStyle: TextStyle(color: accent),
-              prefixIconColor: accent,
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: const BorderSide(color: Color(0xFFAE61C9)),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: const BorderSide(
-                  color: Color(0xFFF0B2FF),
-                  width: 1.5,
-                ),
-              ),
-            ),
-          )
-        : baseTheme.copyWith(
-            inputDecorationTheme: baseTheme.inputDecorationTheme.copyWith(
-              fillColor: const Color(0xAEEBF7FF),
-              constraints: BoxConstraints(
-                minHeight: spaciousDaylight ? 56 : 53,
-              ),
-              prefixIconColor: accent,
-              enabledBorder: daylightBorder,
-              focusedBorder: daylightBorder.copyWith(
-                borderSide: BorderSide(color: accent, width: 1.5),
-              ),
-            ),
-          );
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(wide ? 26 : 17),
+      borderSide: BorderSide(
+        color: dark ? const Color(0xFF75468B) : const Color(0xFF9DC7EC),
+      ),
+    );
+    final theme = mobile ? _mobileLoginTheme(baseTheme, accent) : baseTheme;
+    final pageTheme = theme.copyWith(
+      inputDecorationTheme: theme.inputDecorationTheme.copyWith(
+        filled: true,
+        fillColor: dark ? const Color(0xC6241132) : const Color(0xDAEDF7FF),
+        constraints: BoxConstraints(minHeight: wide ? 55 : 51),
+        labelStyle: TextStyle(color: muted),
+        floatingLabelStyle: TextStyle(color: accent),
+        prefixIconColor: accent,
+        border: border,
+        enabledBorder: border,
+        focusedBorder: border.copyWith(
+          borderSide: BorderSide(color: accent, width: 1.5),
+        ),
+      ),
+    );
     return Theme(
-      data: mobile ? _mobileLoginTheme(baseTheme, accent) : pageTheme,
-      child: mobile
-          ? _MobileLoginScene(signIn: signIn)
-          : _LoginScene(wide: wide, signIn: signIn),
+      data: pageTheme,
+      child: _LoginScene(wide: wide, signIn: signIn),
     );
   }
 }
@@ -5451,6 +5446,7 @@ class ForageHome extends StatefulWidget {
     required this.onUserUpdated,
     required this.onLogout,
     this.onRefreshUsers,
+    this.onRenameProfile,
     this.signInWithEmail = true,
   });
   final AppUser user;
@@ -5459,6 +5455,7 @@ class ForageHome extends StatefulWidget {
   final Future<AppUser> Function(AppUser) onUserAdded;
   final Future<void> Function(AppUser) onUserUpdated;
   final Future<void> Function()? onRefreshUsers;
+  final Future<void> Function(String)? onRenameProfile;
   final VoidCallback onLogout;
   final bool signInWithEmail;
   @override
@@ -5995,12 +5992,8 @@ class _ForageHomeState extends State<ForageHome> {
     return null;
   }
 
-  ProductCategory? category(String id) {
-    for (final item in categories) {
-      if (item.id == id) return item;
-    }
-    return null;
-  }
+  ProductCategory? category(String id) =>
+      _lookupMachineCategory(id, categories, products);
 
   Depot? depot(String id) {
     for (final item in depots) {
@@ -6162,9 +6155,6 @@ class _ForageHomeState extends State<ForageHome> {
           depots: depots,
           suppliers: suppliers,
           onAddSupplier: addSupplier,
-          // Purchase documents are selected from the device gallery for every
-          // user; they are not evidence that must be taken live.
-          allowGallery: true,
           canPreviewAttachments: widget.user.isAdmin,
           initialProductId: initialProductId,
         ),
@@ -6283,7 +6273,6 @@ class _ForageHomeState extends State<ForageHome> {
           clients: clients,
           available: depotStock,
           onAddClient: addClient,
-          allowGallery: widget.user.isAdmin,
           canPreviewAttachments: widget.user.isAdmin,
         ),
       ),
@@ -6581,7 +6570,7 @@ class _ForageHomeState extends State<ForageHome> {
     final item = await Navigator.push<Depot>(
       context,
       MaterialPageRoute(
-        builder: (_) => DepotForm(allowGallery: widget.user.isAdmin),
+        builder: (_) => const DepotForm(),
       ),
     );
     if (item != null) {
@@ -6796,7 +6785,7 @@ class _ForageHomeState extends State<ForageHome> {
         builder: (_) => StartOperation(
           machine: item,
           available: depotStock,
-          user: widget.user,
+          operatorId: widget.user.id,
           category: category(item.categoryId),
           products: products,
           depots: depots,
@@ -7071,7 +7060,6 @@ class _ForageHomeState extends State<ForageHome> {
         depots: depots,
         suppliers: suppliers,
         onAddSupplier: widget.user.canWritePage(AppPage.stock) ? addSupplier : null,
-        allowGallery: true,
         canPreviewAttachments: widget.user.isAdmin,
         initialDraft: widget.database._stockAdditionFromRow(draft.row),
         existingPhotos: draft.attachments,
@@ -7105,7 +7093,6 @@ class _ForageHomeState extends State<ForageHome> {
       clients: clients,
       available: depotStock,
       onAddClient: widget.user.canWritePage(AppPage.stock) ? addClient : null,
-      allowGallery: widget.user.isAdmin,
       canPreviewAttachments: widget.user.isAdmin,
       initialDraft: widget.database._saleFromRow(draft.row),
       existingPhotos: draft.attachments,
@@ -7652,22 +7639,7 @@ class _ForageHomeState extends State<ForageHome> {
         onOpenPayments: openTransactionPayments,
         onOpenPartners: _openStockPartners,
       ),
-      MachinesPage(
-        machines: machines,
-        operations: visibleOperations,
-        user: widget.user,
-        userName: (id) => appUser(id)?.fullName ?? '—',
-        categoryName: (id) => category(id)?.name ?? 'Sans catégorie',
-        productName: (id) =>
-            product(id)?.displayReference ?? 'Produit introuvable',
-        hasActive: hasMyActiveOperation,
-        onAdd: addMachine,
-        onStart: start,
-        onFinish: finish,
-        onManage: manageMachine,
-        pendingReviews: operations.where((op) => op.needsReview).length,
-        onOpenReviews: () => _openReviews(context),
-      ),
+      _machinesPage(context, visibleOperations),
       UsersPage(
         users: widget.user.isAdmin ? widget.users : [widget.user],
         signInWithEmail: widget.signInWithEmail,
@@ -7750,6 +7722,8 @@ class _ForageHomeState extends State<ForageHome> {
                       : null,
                   onOpenCategories: () => _openCategories(context),
                   onOpenDepots: () => _openDepots(context),
+                  searchItems: _workspaceSearchItems(context, visibleOperations),
+                  onRenameProfile: widget.onRenameProfile,
                   canAccessAnalytics: widget.user.canAccess(AppPage.analytics),
                   canExport: widget.user.isAdmin || widget.user.canExport,
                   onOpenExport: openExcelExport,
@@ -7772,6 +7746,7 @@ class _ForageHomeState extends State<ForageHome> {
                       canExport: widget.user.isAdmin || widget.user.canExport,
                       onOpenExport: openExcelExport,
                       onOpenDeveloper: () => _openDeveloper(context),
+                      onRenameProfile: widget.onRenameProfile,
                     ),
                     Expanded(child: currentPage),
                   ],
@@ -7787,6 +7762,72 @@ class _ForageHomeState extends State<ForageHome> {
             ),
     );
   }
+
+  Widget _machinesPage(
+    BuildContext context,
+    List<Operation> visibleOperations, {
+    FactoryMachine? target,
+  }) => MachinesPage(
+    machines: target == null ? machines : [target],
+    operations: visibleOperations,
+    user: widget.user,
+    userName: (id) => appUser(id)?.fullName ?? '—',
+    categoryName: (id) => category(id)?.name ?? 'Sans catégorie',
+    productName: (id) => product(id)?.displayReference ?? 'Produit introuvable',
+    hasActive: hasMyActiveOperation,
+    onAdd: addMachine,
+    onStart: start,
+    onFinish: finish,
+    onManage: manageMachine,
+    pendingReviews: operations.where((op) => op.needsReview).length,
+    onOpenReviews: () => _openReviews(context),
+  );
+
+  List<WorkspaceSearchItem> _workspaceSearchItems(
+    BuildContext context,
+    List<Operation> visibleOperations,
+  ) => [
+    if (widget.user.canAccess(AppPage.products))
+      for (final item in products)
+        (
+          title: item.displayReference,
+          detail: item.typeLabel,
+          keywords: '${item.name} ${item.reference}',
+          icon: _WorkspaceIcons.products,
+          open: () => Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (_) => ProductDetailsPage(
+                product: item,
+                stockPieces: stock(item.id),
+                allProducts: products,
+                stock: stock,
+                categories: categories,
+                depots: depots,
+                depotStock: depotStock,
+                canEdit: widget.user.canWritePage(AppPage.products),
+                onAddStock: addStockFor,
+              ),
+            ),
+          ),
+        ),
+    if (widget.user.canAccess(AppPage.machines))
+      for (final item in machines)
+        (
+          title: item.name,
+          detail:
+              'Machine · ${category(item.categoryId)?.name ?? 'Sans catégorie'}',
+          keywords: item.name,
+          icon: _WorkspaceIcons.machines,
+          open: () => Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (_) => ManagementScreen(
+                title: item.name,
+                child: _machinesPage(context, visibleOperations, target: item),
+              ),
+            ),
+          ),
+        ),
+  ];
 
   Future<void> _openCategories(BuildContext context) => Navigator.push<void>(
     context,
@@ -7889,7 +7930,26 @@ class _ForageHomeState extends State<ForageHome> {
           transfers: stockTransfers,
           returns: saleReturns,
           database: widget.database,
-          onChanged: loadWorkshop,
+          available: depotStock,
+          users: widget.users,
+          clients: clients,
+          suppliers: suppliers,
+          catalogFamilies: catalogFamilies,
+          onAddClient: addClient,
+          onAddSupplier: addSupplier,
+          onAddUser: widget.onUserAdded,
+          scrapVariant: _scrapVariant,
+          signInWithEmail: widget.signInWithEmail,
+          onManageCatalog: () async {
+            await _openCategories(context);
+            return categories;
+          },
+          onChanged: () async {
+            await loadWorkshop();
+            if (widget.database.cloudSync != null) {
+              unawaited(_synchronizeWorkshop());
+            }
+          },
         ),
       ),
     );
@@ -8692,6 +8752,7 @@ class AppHeader extends StatelessWidget {
     required this.onOpenExport,
     this.onOpenActivity,
     this.onOpenDeveloper,
+    this.onRenameProfile,
   });
   final String title;
   final AppUser user;
@@ -8705,35 +8766,20 @@ class AppHeader extends StatelessWidget {
   final VoidCallback? onOpenActivity;
   final VoidCallback? onOpenDeveloper;
 
-  void _showProfile(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * .85,
-      ),
-      builder: (sheetContext) {
-        VoidCallback closeThen(VoidCallback action) => () {
-          Navigator.pop(sheetContext);
-          action();
-        };
-        return ProfileSheet(
-          user: user,
-          onOpenTeam: closeThen(onOpenTeam),
-          onOpenBackups: closeThen(onOpenBackups),
-          onOpenExport: onOpenActivity != null && canExport
-              ? closeThen(onOpenExport)
-              : null,
-          onOpenDeveloper:
-              onOpenActivity != null &&
-                  user.isDeveloper &&
-                  onOpenDeveloper != null
-              ? closeThen(onOpenDeveloper!)
-              : null,
-          onLogout: closeThen(onLogout),
-        );
-      },
+  final Future<void> Function(String)? onRenameProfile;
+
+  void _showSettings(BuildContext context) {
+    _openWorkspaceSettings(
+      context,
+      user: user,
+      onOpenTeam: onOpenTeam,
+      onOpenBackups: onOpenBackups,
+      onOpenExport: onOpenActivity != null && canExport ? onOpenExport : null,
+      onOpenDeveloper: onOpenActivity != null && user.isDeveloper
+          ? onOpenDeveloper
+          : null,
+      onRenameProfile: onRenameProfile,
+      onLogout: onLogout,
     );
   }
 
@@ -8743,331 +8789,93 @@ class AppHeader extends StatelessWidget {
     final foreground = dark ? const Color(0xFFFFF5FF) : AppPalette.text;
     final secondary = dark ? const Color(0xFFE0BFEA) : AppPalette.muted;
     return Padding(
-    padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
-    child: IconTheme(
-      data: IconThemeData(color: foreground),
-      child: Glass(
-      radius: 28,
-      frosted: true,
-      depth: 1.72,
-      opacity: .80,
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 20,
-                    letterSpacing: -.6,
-                    fontWeight: FontWeight.w800,
-                    color: foreground,
-                  ),
-                ),
-                Text(
-                  user.effectiveRole.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: secondary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 4),
-          if (canAccessAnalytics) ...[
-            _DashboardHeaderButton(
-              label: 'Analyses',
-              onTap: onOpenAnalytics,
-              child: const Icon(_WorkspaceIcons.analytics, size: 21),
-            ),
-            const SizedBox(width: 7),
-          ],
-          if (onOpenActivity case final openActivity?) ...[
-            _DashboardHeaderButton(
-              label: 'Notifications et contrôles',
-              onTap: openActivity,
-              child: const Icon(_WorkspaceIcons.activity, size: 21),
-            ),
-            const SizedBox(width: 7),
-          ],
-          if (onOpenActivity == null &&
-              user.isDeveloper &&
-              onOpenDeveloper != null) ...[
-            Tooltip(
-              message: 'Mode développeur',
-              child: IconButton(
-                onPressed: onOpenDeveloper,
-                icon: const Icon(Icons.admin_panel_settings_rounded),
-                color: AppPalette.coral,
-                style: IconButton.styleFrom(
-                  side: const BorderSide(color: AppPalette.coral),
-                ),
-              ),
-            ),
-            const SizedBox(width: 4),
-          ],
-          Builder(
-            builder: (context) {
-              final appearance = ForageAppearanceScope.of(context);
-              return _DashboardHeaderButton(
-                label: appearance.isDark ? 'Mode clair' : 'Mode sombre',
-                onTap: appearance.toggle,
-                child: Icon(
-                  appearance.isDark
-                      ? _WorkspaceIcons.light
-                      : _WorkspaceIcons.dark,
-                  size: 20,
-                ),
-              );
-            },
-          ),
-          const SizedBox(width: 7),
-          _DashboardHeaderButton(
-            label: 'Profil',
-            onTap: () => _showProfile(context),
-            child: Text(
-              user.fullName.characters.first.toUpperCase(),
-              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: foreground),
-            ),
-          ),
-        ],
-      ),
-    ),
-    ),
-  );
-  }
-}
-
-class ProfileSheet extends StatelessWidget {
-  const ProfileSheet({
-    super.key,
-    required this.user,
-    required this.onOpenTeam,
-    required this.onOpenBackups,
-    required this.onLogout,
-    this.onOpenExport,
-    this.onOpenDeveloper,
-  });
-  final AppUser user;
-  final VoidCallback onOpenTeam;
-  final VoidCallback onOpenBackups;
-  final VoidCallback onLogout;
-  final VoidCallback? onOpenExport;
-  final VoidCallback? onOpenDeveloper;
-
-  @override
-  Widget build(BuildContext context) {
-    final dark = ForageAppearanceScope.of(context).isDark;
-    final foreground = dark ? const Color(0xFFFFF3FF) : AppPalette.text;
-    final muted = dark ? const Color(0xFFE3C5ED) : AppPalette.muted;
-    final accent = dark ? const Color(0xFFE46AFF) : AppPalette.primary;
-    final tileSurface = dark
-        ? const Color(0xE8280638)
-        : AppPalette.surfaceRaised.withValues(alpha: .82);
-    return SafeArea(
-    top: false,
-    child: TweenAnimationBuilder<double>(
-      duration: const Duration(milliseconds: 340),
-      curve: Curves.easeOutCubic,
-      tween: Tween(begin: 0, end: 1),
-      builder: (context, value, child) => Transform.translate(
-        offset: Offset(0, 28 * (1 - value)),
-        child: Opacity(opacity: value, child: child),
-      ),
-      child: SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+      child: IconTheme(
+        data: IconThemeData(color: foreground),
         child: Glass(
-          radius: 32,
+          radius: 28,
           frosted: true,
-          padding: const EdgeInsets.fromLTRB(22, 12, 22, 22),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          depth: 1.72,
+          opacity: .80,
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+          child: Row(
             children: [
-              Container(
-                width: 44,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: dark ? const Color(0xFFBC76D6) : AppPalette.line,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              const SizedBox(height: 22),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      dark
-                          ? const Color(0xFF351047)
-                          : AppPalette.desktopAccentSoft,
-                      dark ? const Color(0xFF21052F) : AppPalette.surfaceRaised,
-                    ],
-                  ),
-                  borderRadius: BorderRadius.circular(24),
-                ),
-                child: Row(
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    CircleAvatar(
-                      radius: 29,
-                      backgroundColor: accent.withValues(
-                        alpha: .16,
-                      ),
-                      foregroundColor: accent,
-                      child: Text(
-                        user.fullName.substring(0, 1).toUpperCase(),
-                        style: const TextStyle(
-                          fontSize: 24,
-                          fontWeight: FontWeight.w900,
-                        ),
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 20,
+                        letterSpacing: -.6,
+                        fontWeight: FontWeight.w800,
+                        color: foreground,
                       ),
                     ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            user.fullName,
-                            style: TextStyle(
-                              color: foreground,
-                              fontSize: 18,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            '@${user.username}',
-                            style: TextStyle(color: muted),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            user.effectiveRole.label,
-                            style: TextStyle(
-                              color: muted,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ],
+                    Text(
+                      user.effectiveRole.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: secondary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
-              Builder(
-                builder: (context) {
-                  final appearance = ForageAppearanceScope.of(context);
-                  return ListTile(
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
+              const SizedBox(width: 4),
+              if (canAccessAnalytics) ...[
+                _DashboardHeaderButton(
+                  label: 'Analyses',
+                  onTap: onOpenAnalytics,
+                  child: const Icon(_WorkspaceIcons.analytics, size: 21),
+                ),
+                const SizedBox(width: 7),
+              ],
+              if (onOpenActivity case final openActivity?) ...[
+                _DashboardHeaderButton(
+                  label: 'Notifications et contrôles',
+                  onTap: openActivity,
+                  child: const Icon(_WorkspaceIcons.activity, size: 21),
+                ),
+                const SizedBox(width: 7),
+              ],
+              if (onOpenActivity == null &&
+                  user.isDeveloper &&
+                  onOpenDeveloper != null) ...[
+                Tooltip(
+                  message: 'Mode développeur',
+                  child: IconButton(
+                    onPressed: onOpenDeveloper,
+                    icon: const Icon(Icons.admin_panel_settings_rounded),
+                    color: AppPalette.coral,
+                    style: IconButton.styleFrom(
+                      side: const BorderSide(color: AppPalette.coral),
                     ),
-                    tileColor: tileSurface,
-                    leading: Icon(
-                      appearance.isDark
-                          ? _WorkspaceIcons.dark
-                          : _WorkspaceIcons.light,
-                      color: accent,
-                    ),
-                    title: const Text(
-                      'Apparence',
-                      style: TextStyle(fontWeight: FontWeight.w800),
-                    ),
-                    subtitle: Text(
-                      appearance.isDark
-                          ? 'Mode sombre violet'
-                          : 'Mode clair bleu',
-                    ),
-                    trailing: Switch.adaptive(
-                      value: appearance.isDark,
-                      onChanged: appearance.setDark,
-                    ),
-                    onTap: appearance.toggle,
-                  );
-                },
+                  ),
+                ),
+                const SizedBox(width: 4),
+              ],
+              _DashboardHeaderButton(
+                label: 'Paramètres',
+                onTap: () => _showSettings(context),
+                child: const Icon(PhosphorIconsRegular.gearSix, size: 20),
               ),
-              const SizedBox(height: 8),
-              if (user.isAdmin) ...[
-                ListTile(
-                  onTap: onOpenTeam,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(18),
-                  ),
-                  tileColor: tileSurface,
-                  leading: Icon(
-                    _WorkspaceIcons.team,
-                    color: accent,
-                  ),
-                  title: const Text(
-                    'Équipe',
-                    style: TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  subtitle: const Text('Gérer les membres de l’atelier'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                ),
-                const SizedBox(height: 8),
-              ],
-              if (user.isAdmin) ...[
-                ListTile(
-                  onTap: onOpenBackups,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(18),
-                  ),
-                  tileColor: tileSurface,
-                  leading: Icon(
-                    Icons.backup_rounded,
-                    color: accent,
-                  ),
-                  title: const Text(
-                    'Sauvegardes',
-                    style: TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  subtitle: const Text(
-                    'Télécharger, restaurer ou supprimer les données',
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                ),
-                const SizedBox(height: 8),
-              ],
-              if (onOpenExport case final export?)
-                ListTile(
-                  onTap: export,
-                  leading: Icon(
-                    _WorkspaceIcons.excel,
-                    color: accent,
-                  ),
-                  title: const Text('Exporter vers Excel'),
-                ),
-              if (onOpenDeveloper case final developer?)
-                ListTile(
-                  onTap: developer,
-                  leading: const Icon(
-                    Icons.admin_panel_settings_rounded,
-                    color: AppPalette.coral,
-                  ),
-                  title: const Text('Mode développeur'),
-                ),
-              ListTile(
-                onTap: onLogout,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(18),
-                ),
-                leading: const Icon(
-                  PhosphorIconsRegular.signOut,
-                  color: AppPalette.coral,
-                ),
-                title: const Text(
-                  'Se déconnecter',
+              const SizedBox(width: 7),
+              _DashboardHeaderButton(
+                label: 'Profil',
+                onTap: () => _showSettings(context),
+                child: Text(
+                  user.fullName.characters.first.toUpperCase(),
                   style: TextStyle(
-                    color: AppPalette.coral,
-                    fontWeight: FontWeight.w800,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: foreground,
                   ),
                 ),
               ),
@@ -9075,7 +8883,6 @@ class ProfileSheet extends StatelessWidget {
           ),
         ),
       ),
-    ),
     );
   }
 }
@@ -9459,6 +9266,8 @@ class WindowsWorkspaceShell extends StatefulWidget {
     this.onOpenReviews,
     this.onOpenCategories,
     this.onOpenDepots,
+    this.searchItems = const [],
+    this.onRenameProfile,
     required this.child,
   });
 
@@ -9477,6 +9286,8 @@ class WindowsWorkspaceShell extends StatefulWidget {
   final VoidCallback? onOpenReviews;
   final VoidCallback? onOpenCategories;
   final VoidCallback? onOpenDepots;
+  final List<WorkspaceSearchItem> searchItems;
+  final Future<void> Function(String)? onRenameProfile;
   final Widget child;
 
   @override
@@ -9489,7 +9300,7 @@ class _WindowsWorkspaceShellState extends State<WindowsWorkspaceShell> {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    return Stack(
+    final workspace = Stack(
       fit: StackFit.expand,
       children: [
         IgnorePointer(
@@ -9506,7 +9317,7 @@ class _WindowsWorkspaceShellState extends State<WindowsWorkspaceShell> {
               compact: collapsed,
               onToggle: () => setState(() => collapsed = !collapsed),
               onSelected: widget.onSectionChanged,
-              onOpenProfile: () => _showWindowsProfile(context),
+              onOpenProfile: () => _showSettings(context),
               onOpenReviews: widget.onOpenReviews,
               onOpenCategories: widget.onOpenCategories,
               onOpenDepots: widget.onOpenDepots,
@@ -9526,7 +9337,8 @@ class _WindowsWorkspaceShellState extends State<WindowsWorkspaceShell> {
                       canExport: widget.canExport,
                       onOpenExport: widget.onOpenExport,
                       onOpenReviews: widget.onOpenReviews,
-                      onOpenProfile: () => _showWindowsProfile(context),
+                      onSearch: _openSearch,
+                      onOpenProfile: () => _showSettings(context),
                     ),
                   ),
                   Expanded(
@@ -9546,31 +9358,33 @@ class _WindowsWorkspaceShellState extends State<WindowsWorkspaceShell> {
         ),
       ],
     );
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+            _openSearch,
+      },
+      child: Focus(autofocus: true, child: workspace),
+    );
   }
 
-  void _showWindowsProfile(BuildContext context) {
-    showModalBottomSheet<void>(
+  Future<void> _openSearch() async {
+    final choice = await showDialog<WorkspaceSearchItem>(
       context: context,
-      backgroundColor: Colors.transparent,
-      constraints: const BoxConstraints(maxWidth: 460),
-      builder: (sheetContext) {
-        VoidCallback closeThen(VoidCallback action) => () {
-          Navigator.pop(sheetContext);
-          action();
-        };
-        return ProfileSheet(
-          user: widget.user,
-          onOpenTeam: closeThen(widget.onOpenTeam),
-          onOpenBackups: closeThen(widget.onOpenBackups),
-          onOpenExport: widget.canExport
-              ? closeThen(widget.onOpenExport)
-              : null,
-          onOpenDeveloper: widget.user.isDeveloper
-              ? closeThen(widget.onOpenDeveloper)
-              : null,
-          onLogout: closeThen(widget.onLogout),
-        );
-      },
+      builder: (_) => _WorkspaceSearchDialog(items: widget.searchItems),
+    );
+    if (mounted) choice?.open();
+  }
+
+  void _showSettings(BuildContext context) {
+    _openWorkspaceSettings(
+      context,
+      user: widget.user,
+      onOpenTeam: widget.onOpenTeam,
+      onOpenBackups: widget.onOpenBackups,
+      onOpenExport: widget.canExport ? widget.onOpenExport : null,
+      onOpenDeveloper: widget.user.isDeveloper ? widget.onOpenDeveloper : null,
+      onRenameProfile: widget.onRenameProfile,
+      onLogout: widget.onLogout,
     );
   }
 }
@@ -9633,7 +9447,7 @@ class _WindowsWorkspaceBackdrop extends CustomPainter {
   bool shouldRepaint(_WindowsWorkspaceBackdrop old) => old.dark != dark;
 }
 
-class _WindowsTopBar extends StatefulWidget {
+class _WindowsTopBar extends StatelessWidget {
   const _WindowsTopBar({
     required this.title,
     required this.user,
@@ -9643,6 +9457,7 @@ class _WindowsTopBar extends StatefulWidget {
     required this.onOpenExport,
     required this.onOpenProfile,
     this.onOpenReviews,
+    required this.onSearch,
   });
 
   final String title;
@@ -9654,186 +9469,148 @@ class _WindowsTopBar extends StatefulWidget {
   final VoidCallback onOpenProfile;
   final VoidCallback? onOpenReviews;
 
-  @override
-  State<_WindowsTopBar> createState() => _WindowsTopBarState();
-}
-
-class _WindowsTopBarState extends State<_WindowsTopBar> {
-  final searchFocus = FocusNode();
-
-  @override
-  void dispose() {
-    searchFocus.dispose();
-    super.dispose();
-  }
+  final VoidCallback onSearch;
 
   @override
   Widget build(BuildContext context) {
     final dark = ForageAppearanceScope.of(context).isDark;
     final foreground = dark ? const Color(0xFFFFF5FF) : AppPalette.text;
     final muted = dark ? const Color(0xFFDDBFE8) : AppPalette.muted;
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyK, control: true):
-            searchFocus.requestFocus,
-      },
-      child: Focus(
-        // Do not steal keyboard focus during login/page changes on Windows.
-        // The previous autofocus could race the native text-input channel.
-        autofocus: false,
-        child: Glass(
-          radius: 22,
-          accent: AppPalette.primary,
-          depth: .75,
-          opacity: .84,
-          padding: const EdgeInsets.fromLTRB(15, 10, 12, 10),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 112,
-                child: Text(
-                  widget.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: foreground,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-              Expanded(
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 470),
-                    child: SizedBox(
-                      height: 42,
-                      child: TextField(
-                        focusNode: searchFocus,
-                        textInputAction: TextInputAction.search,
-                        style: const TextStyle(fontSize: 13),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          filled: true,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24),
-                            borderSide: BorderSide(
-                              color: Theme.of(context).colorScheme.outline
-                                  .withValues(alpha: .38),
+    return Glass(
+      radius: 22,
+      accent: AppPalette.primary,
+      depth: .75,
+      opacity: .84,
+      padding: const EdgeInsets.fromLTRB(15, 10, 12, 10),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 112,
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(color: foreground, fontWeight: FontWeight.w800),
+            ),
+          ),
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 470),
+                child: SizedBox(
+                  height: 42,
+                  child: TextField(
+                    readOnly: true,
+                    onTap: onSearch,
+                    mouseCursor: SystemMouseCursors.click,
+                    textInputAction: TextInputAction.search,
+                    style: const TextStyle(fontSize: 13),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(24),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(24),
+                        borderSide: BorderSide(
+                          color: Theme.of(context).colorScheme.outline
+                              .withValues(alpha: .38),
+                        ),
+                      ),
+                      fillColor: dark
+                          ? const Color(0x55340B50)
+                          : AppPalette.surface.withValues(alpha: .48),
+                      hintText: 'Rechercher un produit, une machine, …',
+                      hintStyle: TextStyle(
+                        color: muted,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      prefixIcon: const Icon(_WorkspaceIcons.search, size: 20),
+                      suffixIcon: SizedBox(
+                        width: 58,
+                        child: Container(
+                          margin: const EdgeInsets.all(7),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color:
+                                (dark
+                                        ? const Color(0xFFCA69EF)
+                                        : AppPalette.primary)
+                                    .withValues(alpha: .18),
+                            borderRadius: BorderRadius.circular(7),
+                            border: Border.all(
+                              color:
+                                  (dark
+                                          ? const Color(0xFFCA69EF)
+                                          : AppPalette.primary)
+                                      .withValues(alpha: .42),
                             ),
                           ),
-                          fillColor: dark
-                              ? const Color(0x55340B50)
-                              : AppPalette.surface.withValues(alpha: .48),
-                          hintText: 'Rechercher un produit, une machine, …',
-                          hintStyle: TextStyle(
-                            color: muted,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          prefixIcon: const Icon(
-                            _WorkspaceIcons.search,
-                            size: 20,
-                          ),
-                          suffixIcon: SizedBox(
-                            width: 58,
-                            child: Container(
-                              margin: const EdgeInsets.all(7),
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color:
-                                    (dark
-                                            ? const Color(0xFFCA69EF)
-                                            : AppPalette.primary)
-                                        .withValues(alpha: .18),
-                                borderRadius: BorderRadius.circular(7),
-                                border: Border.all(
-                                  color:
-                                      (dark
-                                              ? const Color(0xFFCA69EF)
-                                              : AppPalette.primary)
-                                          .withValues(alpha: .42),
-                                ),
-                              ),
-                              child: Text(
-                                'Ctrl K',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w800,
-                                  color: foreground,
-                                ),
-                              ),
+                          child: Text(
+                            'Ctrl K',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                              color: foreground,
                             ),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 9,
                           ),
                         ),
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 9,
                       ),
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              if (widget.onOpenReviews case final open?) ...[
-                _DashboardHeaderButton(
-                  label: 'Contrôles de l’atelier',
-                  onTap: open,
-                  child: const Icon(_WorkspaceIcons.activity, size: 21),
-                ),
-                const SizedBox(width: 7),
-              ],
-              if (widget.canExport)
-                _DashboardHeaderButton(
-                  label: 'Exporter vers Excel',
-                  onTap: widget.onOpenExport,
-                  child: const Icon(_WorkspaceIcons.excel, size: 21),
-                ),
-              if (widget.canAccessAnalytics) ...[
-                const SizedBox(width: 7),
-                _DashboardHeaderButton(
-                  label: 'Analyses',
-                  onTap: widget.onOpenAnalytics,
-                  child: const Icon(_WorkspaceIcons.analytics, size: 21),
-                ),
-              ],
-              const SizedBox(width: 7),
-              Builder(
-                builder: (context) {
-                  final appearance = ForageAppearanceScope.of(context);
-                  return _DashboardHeaderButton(
-                    label: appearance.isDark ? 'Mode clair' : 'Mode sombre',
-                    onTap: appearance.toggle,
-                    child: Icon(
-                      appearance.isDark
-                          ? _WorkspaceIcons.light
-                          : _WorkspaceIcons.dark,
-                      size: 20,
-                    ),
-                  );
-                },
-              ),
-              const SizedBox(width: 7),
-              _DashboardHeaderButton(
-                label: 'Profil',
-                onTap: widget.onOpenProfile,
-                child: Text(
-                  (widget.user.fullName.trim().characters.firstOrNull ??
-                          widget.user.username.characters.firstOrNull ??
-                          '?')
-                      .toUpperCase(),
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
+          const SizedBox(width: 8),
+          if (onOpenReviews case final open?) ...[
+            _DashboardHeaderButton(
+              label: 'Contrôles de l’atelier',
+              onTap: open,
+              child: const Icon(_WorkspaceIcons.activity, size: 21),
+            ),
+            const SizedBox(width: 7),
+          ],
+          if (canExport)
+            _DashboardHeaderButton(
+              label: 'Exporter vers Excel',
+              onTap: onOpenExport,
+              child: const Icon(_WorkspaceIcons.excel, size: 21),
+            ),
+          if (canAccessAnalytics) ...[
+            const SizedBox(width: 7),
+            _DashboardHeaderButton(
+              label: 'Analyses',
+              onTap: onOpenAnalytics,
+              child: const Icon(_WorkspaceIcons.analytics, size: 21),
+            ),
+          ],
+          const SizedBox(width: 7),
+          _DashboardHeaderButton(
+            label: 'Paramètres',
+            onTap: onOpenProfile,
+            child: const Icon(PhosphorIconsRegular.gearSix, size: 20),
+          ),
+          const SizedBox(width: 7),
+          _DashboardHeaderButton(
+            label: 'Profil',
+            onTap: onOpenProfile,
+            child: Text(
+              (user.fullName.trim().characters.firstOrNull ??
+                      user.username.characters.firstOrNull ??
+                      '?')
+                  .toUpperCase(),
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -13982,21 +13759,8 @@ class _CategoryFormState extends State<CategoryForm> {
   }
 
   Future<void> pickImage() async {
-    final file = await ImagePicker().pickImage(
-      source: ImageSource.gallery,
-      imageQuality: 82,
-      maxWidth: 1600,
-    );
-    if (file == null) return;
-    final bytes = await readAcceptedImage(file, maximumBytes: 600 * 1024);
-    if (!mounted) return;
-    if (bytes == null) {
-      return message(
-        context,
-        'Cette image est trop grande. Choisissez-en une autre.',
-      );
-    }
-    setState(() => image = bytes);
+    final photo = await _pickWorkshopPhoto(context, ImageSource.gallery);
+    if (photo != null && mounted) setState(() => image = photo);
   }
 
   void save() {
@@ -14040,7 +13804,12 @@ class _CategoryFormState extends State<CategoryForm> {
           label: 'Photo de la catégorie',
           onTap: pickImage,
         ),
-        const SizedBox(height: 12),
+        if (image != null)
+          TextButton.icon(
+            onPressed: () => setState(() => image = null),
+            icon: const Icon(Icons.delete_outline_rounded),
+            label: const Text('Retirer la photo'),
+          ),
         const SizedBox(height: 20),
         SizedBox(
           width: double.infinity,
@@ -14953,6 +14722,17 @@ class DeveloperModePage extends StatefulWidget {
     required this.returns,
     required this.database,
     required this.onChanged,
+    required this.available,
+    this.users = const [],
+    this.clients = const [],
+    this.suppliers = const [],
+    this.catalogFamilies = const [],
+    this.onAddClient,
+    this.onAddSupplier,
+    this.onAddUser,
+    this.scrapVariant,
+    this.onManageCatalog,
+    this.signInWithEmail = true,
   });
   final List<Product> products;
   final List<ProductCategory> categories;
@@ -14965,6 +14745,17 @@ class DeveloperModePage extends StatefulWidget {
   final List<SaleReturn> returns;
   final AppDatabase database;
   final Future<void> Function() onChanged;
+  final int Function(String productId, String depotId) available;
+  final List<AppUser> users;
+  final List<Client> clients;
+  final List<Supplier> suppliers;
+  final List<CatalogFamily> catalogFamilies;
+  final Future<Client?> Function()? onAddClient;
+  final Future<Supplier?> Function()? onAddSupplier;
+  final Future<AppUser> Function(AppUser)? onAddUser;
+  final Product Function(Product)? scrapVariant;
+  final Future<List<ProductCategory>> Function()? onManageCatalog;
+  final bool signInWithEmail;
   @override
   State<DeveloperModePage> createState() => _DeveloperModePageState();
 }
@@ -15040,6 +14831,55 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
     Navigator.pop(context);
   }
 
+  Future<T?> _openForm<T>(Widget form) =>
+      Navigator.push<T>(context, MaterialPageRoute(builder: (_) => form));
+
+  Future<void> _saveEdit(Future<void> Function() save, String success) async {
+    try {
+      await save();
+      if (mounted) await _finish(success);
+    } on StateError catch (error) {
+      if (mounted) message(context, error.message);
+    } on Exception {
+      if (mounted) {
+        message(context, 'Impossible d’enregistrer la modification.');
+      }
+    }
+  }
+
+  Future<ValidationDraftPhotos?> _editPhotos(
+    String id,
+    List<Uint8List> local, {
+    required bool sale,
+  }) async {
+    try {
+      final cloud = widget.database.cloudSync;
+      final images = local.isEmpty && cloud is SupabaseCloudSyncClient
+          ? await cloud
+                .loadTransactionPhotos(sale: sale, id: id)
+                .timeout(const Duration(seconds: 12))
+          : local;
+      return ValidationDraftPhotos(count: images.length, previews: images);
+    } catch (_) {
+      if (mounted) {
+        message(
+          context,
+          'Les photos existantes sont indisponibles. Réessayez après la synchronisation.',
+        );
+      }
+      return null;
+    }
+  }
+
+  List<Uint8List> _savedPhotos(
+    ValidationDraftPhotos previous,
+    List<Uint8List> added,
+  ) => [
+    for (final (index, image) in previous.previews.indexed)
+      if (!previous.removed.contains(index)) image,
+    ...added,
+  ];
+
   Future<void> _deleteProduct() async {
     final product = await _select(
       title: 'Supprimer un produit',
@@ -15096,11 +14936,13 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
     final (category, model) = selected;
     final updated = await Navigator.push<ProductModel>(
       context,
-      MaterialPageRoute(builder: (_) => _CatalogModelEditor(
-        category: category,
-        initial: model,
-        products: widget.products,
-      )),
+      MaterialPageRoute(
+        builder: (_) => _CatalogModelEditor(
+          category: category,
+          initial: model,
+          products: widget.products,
+        ),
+      ),
     );
     if (updated == null || !mounted) return;
     try {
@@ -15115,7 +14957,11 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
     final selected = await _selectModel('Supprimer un modèle');
     if (selected == null || !mounted) return;
     final (category, model) = selected;
-    if (!await _confirm('Supprimer « ${model.name} » ? Ses produits resteront dans « ${category.name} », sous « Sans modèle ».')) return;
+    if (!await _confirm(
+      'Supprimer « ${model.name} » ? Ses produits resteront dans « ${category.name} », sous « Sans modèle ».',
+    )) {
+      return;
+    }
     try {
       await widget.database.deleteCatalogModel(category.id, model.id);
       if (mounted) await _finish('Modèle supprimé.');
@@ -15144,27 +14990,142 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
       values: widget.purchases,
       label: (item) => 'Achat #${item.id ?? '—'} · ${item.pieces} pièce(s)',
     );
-    if (item == null) return;
-    final pieces = await _editPieces('Modifier l’achat', item.pieces);
-    if (pieces == null || pieces <= 0) return;
-    await widget.database.updateStockAddition(
-      StockAddition(
-        id: item.id,
-        productId: item.productId,
-        depotId: item.depotId,
-        pieces: pieces,
-        receiptNumber: item.receiptNumber,
-        supplierId: item.supplierId,
-        returnOfPurchaseId: item.returnOfPurchaseId,
-        quantity: pieces.toDouble(),
-        unit: InventoryUnit.piece,
-        images: item.images,
-        addedAt: item.addedAt,
-        draft: item.draft,
-        transportCharge: item.transportCharge,
+    if (item == null || item.id == null || !mounted) return;
+    if (item.returnOfPurchaseId != null) {
+      await _editSupplierReturn(item);
+      return;
+    }
+    if (item.pieces < 0 || item.receiptNumber == 'Correction développeur') {
+      message(context, 'Ce mouvement est une correction de stock.');
+      return;
+    }
+    final photos = await _editPhotos(
+      item.id.toString(),
+      item.images,
+      sale: false,
+    );
+    if (photos == null || !mounted) return;
+    final updated = await _openForm<StockAddition>(
+      StockForm(
+        products: widget.products
+            .where(
+              (product) =>
+                  product.canBePurchased || product.id == item.productId,
+            )
+            .toList(),
+        categories: widget.categories,
+        catalogFamilies: widget.catalogFamilies,
+        stock: (id) => widget.depots.fold(
+          0,
+          (total, depot) => total + widget.available(id, depot.id),
+        ),
+        depots: widget.depots,
+        suppliers: widget.suppliers,
+        onAddSupplier: widget.onAddSupplier,
+        canPreviewAttachments: true,
+        initialDraft: item,
+        existingPhotos: photos,
       ),
     );
-    await _finish('Achat modifié.');
+    if (updated == null || !mounted) return;
+    final returns = widget.purchases.where(
+      (entry) => entry.returnOfPurchaseId == item.id,
+    );
+    final movesStock =
+        item.productId != updated.productId || item.depotId != updated.depotId;
+    final changesSupplier = item.supplierId != updated.supplierId;
+    if (returns.isNotEmpty &&
+        (movesStock ||
+            changesSupplier ||
+            updated.pieces <
+                returns.fold(0, (sum, entry) => sum + entry.pieces.abs()))) {
+      return message(
+        context,
+        'Cet achat a des retours liés. Le produit, le dépôt, le fournisseur et la quantité retournée doivent rester cohérents.',
+      );
+    }
+    final decrease = movesStock ? item.pieces : item.pieces - updated.pieces;
+    if (!item.draft &&
+        decrease > 0 &&
+        decrease > widget.available(item.productId, item.depotId)) {
+      return message(
+        context,
+        'La modification laisserait un stock négatif dans le dépôt d’origine.',
+      );
+    }
+    await _saveEdit(
+      () => widget.database.updateStockAddition(
+        StockAddition(
+          id: item.id,
+          productId: updated.productId,
+          depotId: updated.depotId,
+          supplierId: updated.supplierId,
+          receiptNumber: updated.receiptNumber,
+          pieces: updated.pieces,
+          quantity: updated.quantity,
+          unit: updated.unit,
+          images: _savedPhotos(photos, updated.images),
+          addedAt: item.addedAt,
+          draft: item.draft,
+          transportCharge: updated.transportCharge,
+        ),
+        replaceDetails: true,
+      ),
+      'Achat modifié.',
+    );
+  }
+
+  Future<void> _editSupplierReturn(StockAddition item) async {
+    final origin = widget.purchases
+        .where((entry) => entry.id == item.returnOfPurchaseId)
+        .firstOrNull;
+    if (origin == null) return message(context, 'Achat d’origine introuvable.');
+    final others = widget.purchases
+        .where(
+          (entry) =>
+              entry.returnOfPurchaseId == origin.id && entry.id != item.id,
+        )
+        .fold(0, (sum, entry) => sum + entry.pieces.abs());
+    final available =
+        widget.available(item.productId, item.depotId) +
+        (item.draft ? 0 : item.pieces.abs());
+    var receipt = item.receiptNumber;
+    final pieces = await _openForm<int>(
+      _ReturnQuantityForm(
+        title: 'Modifier le retour fournisseur',
+        summary:
+            widget.products
+                .where((p) => p.id == item.productId)
+                .firstOrNull
+                ?.displayReference ??
+            'Produit',
+        maximum: min(origin.pieces - others, available),
+        initial: item.pieces.abs(),
+        receipt: receipt,
+        onSaveReceipt: (value) => receipt = value,
+      ),
+    );
+    if (pieces == null || !mounted) return;
+    await _saveEdit(
+      () => widget.database.updateStockAddition(
+        StockAddition(
+          id: item.id,
+          productId: item.productId,
+          depotId: item.depotId,
+          supplierId: item.supplierId,
+          returnOfPurchaseId: item.returnOfPurchaseId,
+          receiptNumber: receipt,
+          pieces: -pieces,
+          quantity: -pieces.toDouble(),
+          unit: item.unit,
+          images: item.images,
+          addedAt: item.addedAt,
+          draft: item.draft,
+          transportCharge: item.transportCharge,
+        ),
+      ),
+      'Retour fournisseur modifié.',
+    );
   }
 
   Future<void> _deleteSale() async {
@@ -15191,56 +15152,63 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
       label: (item) =>
           'Vente · ${item.pieces} pièce(s) · ${dateText(item.createdAt)}',
     );
-    if (item == null) return;
-    final pieces = await _editPieces('Modifier la vente', item.pieces);
-    if (pieces == null || pieces <= 0) return;
-    await widget.database.updateSale(
-      Sale(
-        id: item.id,
-        productId: item.productId,
-        depotId: item.depotId,
-        clientId: item.clientId,
-        pieces: pieces,
-        quantity: pieces.toDouble(),
-        unit: InventoryUnit.piece,
-        images: item.images,
-        createdAt: item.createdAt,
-        draft: item.draft,
-        transportCharge: item.transportCharge,
+    if (item == null || !mounted) return;
+    final photos = await _editPhotos(item.id, item.images, sale: true);
+    if (photos == null || !mounted) return;
+    final updated = await _openForm<Sale>(
+      SaleForm(
+        products: widget.products,
+        categories: widget.categories,
+        catalogFamilies: widget.catalogFamilies,
+        depots: widget.depots,
+        clients: widget.clients,
+        available: (product, depot) =>
+            widget.available(product, depot) +
+            (!item.draft && item.productId == product && item.depotId == depot
+                ? item.pieces
+                : 0),
+        onAddClient: widget.onAddClient,
+        canPreviewAttachments: true,
+        initialDraft: item,
+        existingPhotos: photos,
       ),
     );
-    await _finish('Vente modifiée.');
-  }
-
-  Future<String?> _editText(String title, String initial, String label) async {
-    final controller = TextEditingController(text: initial);
-    return showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(labelText: label),
+    if (updated == null || !mounted) return;
+    final returns = widget.returns.where((entry) => entry.saleId == item.id);
+    if (returns.isNotEmpty &&
+        (item.productId != updated.productId ||
+            item.depotId != updated.depotId ||
+            item.clientId != updated.clientId ||
+            updated.pieces <
+                returns
+                    .where(
+                      (entry) =>
+                          entry.status != ReturnValidationStatus.rejected,
+                    )
+                    .fold(0, (sum, entry) => sum + entry.pieces))) {
+      return message(
+        context,
+        'Cette vente a des retours liés. Le produit, le dépôt, le client et la quantité retournée doivent rester cohérents.',
+      );
+    }
+    await _saveEdit(
+      () => widget.database.updateSale(
+        Sale(
+          id: item.id,
+          productId: updated.productId,
+          depotId: updated.depotId,
+          clientId: updated.clientId,
+          pieces: updated.pieces,
+          quantity: updated.quantity,
+          unit: updated.unit,
+          images: _savedPhotos(photos, updated.images),
+          createdAt: item.createdAt,
+          draft: item.draft,
+          transportCharge: updated.transportCharge,
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Annuler'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
-            child: const Text('Enregistrer'),
-          ),
-        ],
       ),
+      'Vente modifiée.',
     );
-  }
-
-  Future<int?> _editPieces(String title, int initial) async {
-    final value = await _editText(title, '$initial', 'Quantité en pièces');
-    final pieces = int.tryParse(value ?? '');
-    return pieces != null && pieces >= 0 ? pieces : null;
   }
 
   Future<void> _editCategory() async {
@@ -15249,15 +15217,15 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
       values: widget.categories,
       label: (item) => item.name,
     );
-    if (item == null) return;
-    final name = await _editText(
-      'Modifier la catégorie',
-      item.name,
-      'Nom de la catégorie',
+    if (item == null || !mounted) return;
+    final updated = await _openForm<ProductCategory>(
+      CategoryForm(initial: item),
     );
-    if (name == null || name.isEmpty) return;
-    await widget.database.updateCategory(item.copyWith(name: name));
-    await _finish('Catégorie modifiée.');
+    if (updated == null || !mounted) return;
+    await _saveEdit(
+      () => widget.database.updateCategory(updated),
+      'Catégorie modifiée.',
+    );
   }
 
   Future<void> _editProduct() async {
@@ -15266,40 +15234,23 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
       values: widget.products,
       label: (item) => item.displayReference,
     );
-    if (item == null) return;
-    final name = await _editText(
-      'Modifier le produit',
-      item.name,
-      'Nom du produit',
-    );
-    if (name == null || name.isEmpty) return;
-    await widget.database.updateProduct(
-      Product(
-        id: item.id,
-        name: name,
-        reference: item.reference,
-        width: item.width,
-        lengthMeters: item.lengthMeters,
-        lengthUnit: item.lengthUnit,
-        thickness: item.thickness,
+    if (item == null || !mounted) return;
+    final updated = await _openForm<ProductCreation>(
+      ProductForm(
         kind: item.kind,
-        initialStock: item.initialStock,
-        initialDepotId: item.initialDepotId,
-        material: item.material,
-        hoseUnit: item.hoseUnit,
-        metersPerPiece: item.metersPerPiece,
-        diameter: item.diameter,
-        diameterIsExternal: item.diameterIsExternal,
-        diameterCalculatedFromDimensions: item.diameterCalculatedFromDimensions,
-        image: item.image,
-        parentProductId: item.parentProductId,
-        productionInput: item.productionInput,
-        productionOutput: item.productionOutput,
         catalogType: item.catalogType,
-        note: item.note,
+        depots: widget.depots,
+        categories: widget.categories,
+        catalogFamilies: widget.catalogFamilies,
+        onManageCatalog: widget.onManageCatalog,
+        initial: item,
       ),
     );
-    await _finish('Produit modifié.');
+    if (updated == null || !mounted) return;
+    await _saveEdit(
+      () => widget.database.updateCatalogProduct(updated),
+      'Produit modifié.',
+    );
   }
 
   Future<void> _editDepot() async {
@@ -15308,17 +15259,13 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
       values: widget.depots,
       label: (item) => item.name,
     );
-    if (item == null) return;
-    final name = await _editText(
-      'Modifier le dépôt',
-      item.name,
-      'Nom du dépôt',
+    if (item == null || !mounted) return;
+    final updated = await _openForm<Depot>(DepotForm(initial: item));
+    if (updated == null || !mounted) return;
+    await _saveEdit(
+      () => widget.database.updateDepot(updated),
+      'Dépôt modifié.',
     );
-    if (name == null || name.isEmpty) return;
-    await widget.database.updateDepot(
-      Depot(id: item.id, name: name, image: item.image),
-    );
-    await _finish('Dépôt modifié.');
   }
 
   Future<void> _deleteDepot() async {
@@ -15365,33 +15312,44 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
       values: widget.machines,
       label: (item) => item.name,
     );
-    if (item == null) return;
-    final name = await _editText(
-      'Modifier la machine',
-      item.name,
-      'Nom de la machine',
-    );
-    if (name == null || name.isEmpty) return;
-    await widget.database.updateMachine(
-      FactoryMachine(
-        id: item.id,
-        name: name,
-        type: item.type,
-        categoryId: item.categoryId,
-        outputId: item.outputId,
-        units: item.units,
-        operatorIds: item.operatorIds,
-        image: item.image,
-        temporary: item.temporary,
-        deadline: item.deadline,
-        plannedPieces: item.plannedPieces,
-        hopperPieces: item.hopperPieces,
-        temporaryInputProductId: item.temporaryInputProductId,
-        temporarySourceDepotId: item.temporarySourceDepotId,
-        temporaryInputPieces: item.temporaryInputPieces,
+    if (item == null || !mounted) return;
+    final updated = await _openForm<FactoryMachine>(
+      MachineForm(
+        categories: widget.categories,
+        products: widget.products,
+        users: widget.users,
+        onUserAdded: widget.onAddUser,
+        canManageUsers: widget.onAddUser != null,
+        canCreateTemporary: true,
+        allowGallery: false,
+        depots: widget.depots,
+        available: widget.available,
+        signInWithEmail: widget.signInWithEmail,
+        initial: item,
       ),
     );
-    await _finish('Machine modifiée.');
+    if (updated == null || !mounted) return;
+    final related = widget.operations.where((op) => op.machineId == item.id);
+    final numbers = updated.units.map((unit) => unit.number).toSet();
+    if (related.any((op) => !numbers.contains(op.machineUnitNumber))) {
+      return message(
+        context,
+        'Des opérations utilisent un exemplaire retiré. Conservez cet exemplaire pour préserver l’historique.',
+      );
+    }
+    if (related.any((op) => op.active || op.completionDraft) &&
+        (updated.type != item.type ||
+            updated.outputId != item.outputId ||
+            updated.temporary != item.temporary)) {
+      return message(
+        context,
+        'Terminez les opérations en cours avant de changer le type ou le produit fabriqué.',
+      );
+    }
+    await _saveEdit(
+      () => widget.database.updateMachine(updated),
+      'Machine modifiée.',
+    );
   }
 
   Future<void> _deleteOperation() async {
@@ -15416,42 +15374,124 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
       values: widget.operations,
       label: (item) => '${item.id} · ${item.pieces} pièce(s)',
     );
-    if (item == null) return;
-    final pieces = await _editPieces(
-      'Modifier la quantité réservée',
-      item.pieces,
-    );
-    if (pieces == null || pieces == 0) return;
-    await widget.database.updateOperation(
-      Operation(
-        id: item.id,
-        machineId: item.machineId,
-        operatorId: item.operatorId,
-        pieces: pieces,
-        productId: item.productId,
-        sourceDepotId: item.sourceDepotId,
-        machineUnitNumber: item.machineUnitNumber,
-        startedAt: item.startedAt,
-        hopperPieces: item.hopperPieces,
-        finishedAt: item.finishedAt,
-        outputPieces: item.outputPieces,
-        finalImage: item.finalImage,
-        remainderImage: item.remainderImage,
-        scrapImage: item.scrapImage,
-        outputDepotId: item.outputDepotId,
-        remainderDepotId: item.remainderDepotId,
-        scrapDepotId: item.scrapDepotId,
-        scrapProductId: item.scrapProductId,
-        remainderPieces: item.remainderPieces,
-        needsReview: item.needsReview,
-        scrapPieces: item.scrapPieces,
-        completionDraft: item.completionDraft,
-        validatedAt: item.validatedAt,
-        outputProductId: item.outputProductId,
-        externalProduction: item.externalProduction,
+    if (item == null || !mounted) return;
+    final machine = widget.machines
+        .where((entry) => entry.id == item.machineId)
+        .firstOrNull;
+    if (machine == null) {
+      return message(context, 'La machine de cette opération est introuvable.');
+    }
+    if (item.active) {
+      final updated = await _openForm<Operation>(
+        StartOperation(
+          machine: machine,
+          available: (product, depot) =>
+              widget.available(product, depot) +
+              (item.productId == product && item.sourceDepotId == depot
+                  ? item.pieces
+                  : 0),
+          operatorId: item.operatorId,
+          category: _lookupMachineCategory(
+            machine.categoryId,
+            widget.categories,
+            widget.products,
+          ),
+          products: widget.products,
+          depots: widget.depots,
+          unitNumber: item.machineUnitNumber,
+          initial: item,
+        ),
+      );
+      if (updated == null || !mounted) return;
+      await _saveEdit(
+        () => widget.database.updateOperation(updated),
+        'Opération modifiée.',
+      );
+      return;
+    }
+
+    final output = widget.products
+        .where(
+          (entry) => entry.id == (item.outputProductId ?? machine.outputId),
+        )
+        .firstOrNull;
+    if (output == null) {
+      return message(
+        context,
+        'Le produit fabriqué de cette opération est introuvable.',
+      );
+    }
+    final result = await _openForm<Completion>(
+      FinishOperation(
+        operation: item,
+        machine: machine,
+        output: output,
+        depots: widget.depots,
+        editing: true,
       ),
     );
-    await _finish('Opération modifiée.');
+    if (result == null || !mounted) return;
+    final source = widget.products
+        .where((entry) => entry.id == item.productId)
+        .firstOrNull;
+    final scrap =
+        result.scrapPieces > 0 && item.scrapProductId == null && source != null
+        ? widget.scrapVariant?.call(source)
+        : null;
+    final scrapId = result.scrapPieces == 0
+        ? null
+        : item.scrapProductId ?? scrap?.id;
+    if (result.scrapPieces > 0 && scrapId == null) {
+      return message(context, 'Le produit des déchets est introuvable.');
+    }
+    if (!item.completionDraft) {
+      bool reducesAvailable(
+        int previous,
+        String? oldDepot,
+        int updated,
+        String? newDepot,
+        String productId,
+      ) =>
+          oldDepot != null &&
+          previous - (oldDepot == newDepot ? updated : 0) >
+              widget.available(productId, oldDepot);
+      if (reducesAvailable(
+            item.outputPieces ?? 0,
+            item.outputDepotId,
+            result.outputPieces,
+            result.outputDepotId,
+            output.id,
+          ) ||
+          reducesAvailable(
+            item.remainderPieces,
+            item.remainderDepotId,
+            result.remainderPieces,
+            result.remainderDepotId,
+            item.productId,
+          ) ||
+          (item.scrapProductId != null &&
+              reducesAvailable(
+                item.scrapPieces,
+                item.scrapDepotId,
+                result.scrapPieces,
+                result.scrapDepotId,
+                item.scrapProductId!,
+              ))) {
+        return message(
+          context,
+          'Une partie de la production a déjà quitté le dépôt. Cette correction laisserait un stock négatif.',
+        );
+      }
+    }
+    await _saveEdit(
+      () => widget.database._updateOperationCompletion(
+        item,
+        result,
+        scrapId,
+        scrap,
+      ),
+      'Opération modifiée.',
+    );
   }
 
   Future<void> _deleteTransfer() async {
@@ -15474,21 +15514,44 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
       values: widget.transfers,
       label: (item) => '${item.pieces} pièce(s) · ${dateText(item.createdAt)}',
     );
-    if (item == null) return;
-    final pieces = await _editPieces('Modifier le transfert', item.pieces);
-    if (pieces == null || pieces == 0) return;
-    await widget.database.updateStockTransfer(
-      StockTransfer(
-        id: item.id,
-        productId: item.productId,
-        sourceDepotId: item.sourceDepotId,
-        destinationDepotId: item.destinationDepotId,
-        pieces: pieces,
-        createdAt: item.createdAt,
-        draft: item.draft,
+    if (item == null || !mounted) return;
+    final updated = await _openForm<StockTransfer>(
+      StockTransferForm(
+        products: widget.products,
+        categories: widget.categories,
+        catalogFamilies: widget.catalogFamilies,
+        depots: widget.depots,
+        available: (product, depot) =>
+            widget.available(product, depot) +
+            (!item.draft &&
+                    item.productId == product &&
+                    item.sourceDepotId == depot
+                ? item.pieces
+                : 0),
+        initialDraft: item,
       ),
     );
-    await _finish('Transfert modifié.');
+    if (updated == null || !mounted) return;
+    if (!item.draft) {
+      final sameDestination =
+          item.productId == updated.productId &&
+          item.destinationDepotId == updated.destinationDepotId;
+      final decrease = sameDestination
+          ? item.pieces - updated.pieces
+          : item.pieces;
+      if (decrease > 0 &&
+          decrease >
+              widget.available(item.productId, item.destinationDepotId)) {
+        return message(
+          context,
+          'Le dépôt d’arrivée n’a plus assez de stock pour modifier ce transfert.',
+        );
+      }
+    }
+    await _saveEdit(
+      () => widget.database.updateStockTransfer(updated),
+      'Transfert modifié.',
+    );
   }
 
   Future<void> _deleteReturn() async {
@@ -15511,21 +15574,55 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
       values: widget.returns,
       label: (item) => '${item.pieces} pièce(s) · ${dateText(item.createdAt)}',
     );
-    if (item == null) return;
-    final pieces = await _editPieces('Modifier le retour', item.pieces);
-    if (pieces == null || pieces == 0) return;
-    await widget.database.updateSaleReturn(
-      SaleReturn(
-        id: item.id,
-        saleId: item.saleId,
-        productId: item.productId,
-        depotId: item.depotId,
-        pieces: pieces,
-        createdAt: item.createdAt,
-        status: item.status,
+    if (item == null || !mounted) return;
+    final sale = widget.sales
+        .where((entry) => entry.id == item.saleId)
+        .firstOrNull;
+    if (sale == null) return message(context, 'Vente d’origine introuvable.');
+    final otherReturns = widget.returns
+        .where(
+          (entry) =>
+              entry.saleId == item.saleId &&
+              entry.id != item.id &&
+              entry.status != ReturnValidationStatus.rejected,
+        )
+        .fold(0, (sum, entry) => sum + entry.pieces);
+    final pieces = await _openForm<int>(
+      _ReturnQuantityForm(
+        title: 'Modifier le retour client',
+        summary:
+            widget.products
+                .where((p) => p.id == item.productId)
+                .firstOrNull
+                ?.displayReference ??
+            'Produit',
+        maximum: max(0, sale.pieces - otherReturns),
+        initial: item.pieces,
       ),
     );
-    await _finish('Retour modifié.');
+    if (pieces == null || !mounted) return;
+    if (item.status == ReturnValidationStatus.approved &&
+        pieces < item.pieces &&
+        item.pieces - pieces > widget.available(item.productId, item.depotId)) {
+      return message(
+        context,
+        'La modification laisserait un stock négatif dans ce dépôt.',
+      );
+    }
+    await _saveEdit(
+      () => widget.database.updateSaleReturn(
+        SaleReturn(
+          id: item.id,
+          saleId: item.saleId,
+          productId: item.productId,
+          depotId: item.depotId,
+          pieces: pieces,
+          createdAt: item.createdAt,
+          status: item.status,
+        ),
+      ),
+      'Retour modifié.',
+    );
   }
 
   Future<void> _adjustStock() async {
@@ -15619,7 +15716,10 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
             children: [
               IconButton(
                 onPressed: () => Navigator.pop(context),
-                icon: Icon(Icons.arrow_back, color: Theme.of(context).colorScheme.primary),
+                icon: Icon(
+                  Icons.arrow_back,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
               ),
               Text(
                 'Mode développeur',
@@ -15711,9 +15811,14 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                     ),
                     const Divider(),
                     ListTile(
-                      leading: const Icon(Icons.delete_outline_rounded, color: Color(0xFFB91C1C)),
+                      leading: const Icon(
+                        Icons.delete_outline_rounded,
+                        color: Color(0xFFB91C1C),
+                      ),
                       title: const Text('Supprimer un modèle'),
-                      subtitle: const Text('Les produits restent dans la catégorie.'),
+                      subtitle: const Text(
+                        'Les produits restent dans la catégorie.',
+                      ),
                       onTap: _deleteModel,
                     ),
                     const Divider(),
@@ -15916,134 +16021,134 @@ class _DeviceRequestsPageState extends State<DeviceRequestsPage> {
   );
 
   Widget _buildBody() => FutureBuilder<List<DeviceAccessRequest>>(
-      future: requests,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (snapshot.hasError) {
-          return Center(
-            child: FilledButton.icon(
-              onPressed: reload,
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('Réessayer'),
-            ),
-          );
-        }
-        final values = snapshot.data ?? const <DeviceAccessRequest>[];
-        return ListView.separated(
-          padding: const EdgeInsets.all(16),
-          itemCount: values.length + 1,
-          separatorBuilder: (_, _) => const SizedBox(height: 10),
-          itemBuilder: (context, index) {
-            if (index == values.length) {
-              return FutureBuilder<List<TrustedDevice>>(
-                future: devices,
-                builder: (context, deviceSnapshot) {
-                  final items = deviceSnapshot.data ?? const <TrustedDevice>[];
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Appareils autorisés',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w900,
-                          fontSize: 18,
-                        ),
+    future: requests,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      if (snapshot.hasError) {
+        return Center(
+          child: FilledButton.icon(
+            onPressed: reload,
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('Réessayer'),
+          ),
+        );
+      }
+      final values = snapshot.data ?? const <DeviceAccessRequest>[];
+      return ListView.separated(
+        padding: const EdgeInsets.all(16),
+        itemCount: values.length + 1,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (context, index) {
+          if (index == values.length) {
+            return FutureBuilder<List<TrustedDevice>>(
+              future: devices,
+              builder: (context, deviceSnapshot) {
+                final items = deviceSnapshot.data ?? const <TrustedDevice>[];
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Appareils autorisés',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 18,
                       ),
-                      const SizedBox(height: 8),
-                      if (items.isEmpty) const Text('Aucun appareil approuvé.'),
-                      ...items.map(
-                        (device) => Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: Glass(
-                            radius: 22,
-                            frosted: true,
-                            padding: const EdgeInsets.all(4),
-                            child: ListTile(
-                              leading: Icon(
-                                device.primary
-                                    ? Icons.star_rounded
-                                    : Icons.phone_android_rounded,
-                              ),
-                              title: Text(device.label),
-                              subtitle: Text(
-                                '${device.email}\n'
-                                '${device.primary ? 'Principal' : 'Secondaire'} · ${device.status}\n'
-                                'Entrée : ${device.lastLoginAt == null ? '—' : dateText(device.lastLoginAt!)} · '
-                                'Sortie : ${device.lastLogoutAt == null ? 'En cours' : dateText(device.lastLogoutAt!)}',
-                              ),
-                              isThreeLine: true,
-                              trailing: PopupMenuButton<String>(
-                                onSelected: (value) =>
-                                    changeStatus(device, value),
-                                itemBuilder: (_) => const [
-                                  PopupMenuItem(
-                                    value: 'active',
-                                    child: Text('Autoriser'),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'suspended',
-                                    child: Text('Suspendre'),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'blocked',
-                                    child: Text('Bloquer'),
-                                  ),
-                                ],
-                              ),
+                    ),
+                    const SizedBox(height: 8),
+                    if (items.isEmpty) const Text('Aucun appareil approuvé.'),
+                    ...items.map(
+                      (device) => Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Glass(
+                          radius: 22,
+                          frosted: true,
+                          padding: const EdgeInsets.all(4),
+                          child: ListTile(
+                            leading: Icon(
+                              device.primary
+                                  ? Icons.star_rounded
+                                  : Icons.phone_android_rounded,
+                            ),
+                            title: Text(device.label),
+                            subtitle: Text(
+                              '${device.email}\n'
+                              '${device.primary ? 'Principal' : 'Secondaire'} · ${device.status}\n'
+                              'Entrée : ${device.lastLoginAt == null ? '—' : dateText(device.lastLoginAt!)} · '
+                              'Sortie : ${device.lastLogoutAt == null ? 'En cours' : dateText(device.lastLogoutAt!)}',
+                            ),
+                            isThreeLine: true,
+                            trailing: PopupMenuButton<String>(
+                              onSelected: (value) =>
+                                  changeStatus(device, value),
+                              itemBuilder: (_) => const [
+                                PopupMenuItem(
+                                  value: 'active',
+                                  child: Text('Autoriser'),
+                                ),
+                                PopupMenuItem(
+                                  value: 'suspended',
+                                  child: Text('Suspendre'),
+                                ),
+                                PopupMenuItem(
+                                  value: 'blocked',
+                                  child: Text('Bloquer'),
+                                ),
+                              ],
                             ),
                           ),
                         ),
                       ),
-                    ],
-                  );
-                },
-              );
-            }
-            final request = values[index];
-            return Glass(
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Column(
-                  children: [
-                    ListTile(
-                      leading: const Icon(Icons.phonelink_lock_outlined),
-                      title: Text(widget.userName(request.userId)),
-                      subtitle: Text(
-                        '${request.deviceLabel}\nDemandé le ${dateText(request.requestedAt)}',
-                      ),
-                    ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      alignment: WrapAlignment.end,
-                      children: [
-                        OutlinedButton.icon(
-                          onPressed: () => decide(request, approve: false),
-                          icon: const Icon(Icons.close_rounded),
-                          label: const Text('Refuser'),
-                        ),
-                        FilledButton.icon(
-                          onPressed: () => decide(request, approve: true),
-                          icon: const Icon(Icons.check_rounded),
-                          label: const Text('Autoriser cet appareil'),
-                        ),
-                        FilledButton.icon(
-                          onPressed: () =>
-                              decide(request, approve: true, makePrimary: true),
-                          icon: const Icon(Icons.star_rounded),
-                          label: const Text('Rendre principal'),
-                        ),
-                      ],
                     ),
                   ],
-                ),
-              ),
+                );
+              },
             );
-          },
-        );
-      },
+          }
+          final request = values[index];
+          return Glass(
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Column(
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.phonelink_lock_outlined),
+                    title: Text(widget.userName(request.userId)),
+                    subtitle: Text(
+                      '${request.deviceLabel}\nDemandé le ${dateText(request.requestedAt)}',
+                    ),
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.end,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () => decide(request, approve: false),
+                        icon: const Icon(Icons.close_rounded),
+                        label: const Text('Refuser'),
+                      ),
+                      FilledButton.icon(
+                        onPressed: () => decide(request, approve: true),
+                        icon: const Icon(Icons.check_rounded),
+                        label: const Text('Autoriser cet appareil'),
+                      ),
+                      FilledButton.icon(
+                        onPressed: () =>
+                            decide(request, approve: true, makePrimary: true),
+                        icon: const Icon(Icons.star_rounded),
+                        label: const Text('Rendre principal'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    },
   );
 }
 
@@ -16203,8 +16308,8 @@ class _UsersPageState extends State<UsersPage> {
 }
 
 class DepotForm extends StatefulWidget {
-  const DepotForm({super.key, required this.allowGallery});
-  final bool allowGallery;
+  const DepotForm({super.key, this.initial});
+  final Depot? initial;
   @override
   State<DepotForm> createState() => _DepotFormState();
 }
@@ -16271,21 +16376,28 @@ class _StockTransferFormState extends State<StockTransferForm> {
     Navigator.pop(
       context,
       StockTransfer(
-        id: widget.initialDraft?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
+        id:
+            widget.initialDraft?.id ??
+            DateTime.now().microsecondsSinceEpoch.toString(),
         productId: productId!,
         sourceDepotId: sourceDepotId!,
         destinationDepotId: destinationDepotId!,
         pieces: quantity,
         createdAt: widget.initialDraft?.createdAt ?? DateTime.now(),
+        draft: widget.initialDraft?.draft ?? true,
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) => FormShell(
-    title: widget.initialDraft == null ? 'Transférer le stock' : 'Modifier le transfert',
+    title: widget.initialDraft == null
+        ? 'Transférer le stock'
+        : 'Modifier le transfert',
     icon: PhosphorIconsRegular.arrowsLeftRight,
-    subtitle: 'Le transfert reste en brouillon jusqu’à sa validation.',
+    subtitle: widget.initialDraft?.draft == false
+        ? null
+        : 'Le transfert reste en brouillon jusqu’à sa validation.',
     child: Form(
       key: form,
       child: Column(
@@ -16358,7 +16470,11 @@ class _StockTransferFormState extends State<StockTransferForm> {
             child: FilledButton.icon(
               onPressed: save,
               icon: const Icon(Icons.send_rounded),
-              label: Text(widget.initialDraft == null ? 'Envoyer à la validation' : 'Enregistrer les modifications'),
+              label: Text(
+                widget.initialDraft == null
+                    ? 'Envoyer à la validation'
+                    : 'Enregistrer les modifications',
+              ),
             ),
           ),
         ],
@@ -16369,37 +16485,34 @@ class _StockTransferFormState extends State<StockTransferForm> {
 
 class _DepotFormState extends State<DepotForm> {
   final form = GlobalKey<FormState>();
-  final name = TextEditingController();
-  Uint8List? image;
+  late final name = TextEditingController(text: widget.initial?.name);
+  late Uint8List? image = widget.initial?.image;
+
+  @override
+  void dispose() {
+    name.dispose();
+    super.dispose();
+  }
 
   Future<void> pick() async {
-    final file = await ImagePicker().pickImage(
-      source: widget.allowGallery ? ImageSource.gallery : ImageSource.camera,
-      imageQuality: 82,
-      maxWidth: 1600,
-    );
-    if (file != null) {
-      final bytes = await readAcceptedImage(file, maximumBytes: 600 * 1024);
-      if (!mounted) return;
-      if (bytes == null) {
-        return message(
-          context,
-          'Cette image est trop grande. Choisissez-en une autre.',
-        );
-      }
-      setState(() => image = bytes);
-    }
+    final source = await _chooseWorkshopPhotoSource(context);
+    if (source == null || !mounted) return;
+    final photo = await _pickWorkshopPhoto(context, source);
+    if (photo != null && mounted) setState(() => image = photo);
   }
 
   void save() {
-    if (!(form.currentState?.validate() ?? false) || image == null) {
+    if (!(form.currentState?.validate() ?? false) ||
+        (widget.initial == null && image == null)) {
       message(context, 'Prenez une photo du dépôt avant de continuer.');
       return;
     }
     Navigator.pop(
       context,
       Depot(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        id:
+            widget.initial?.id ??
+            DateTime.now().microsecondsSinceEpoch.toString(),
         name: name.text.trim(),
         image: image,
       ),
@@ -16408,7 +16521,7 @@ class _DepotFormState extends State<DepotForm> {
 
   @override
   Widget build(BuildContext context) => FormShell(
-    title: 'Ajouter un dépôt',
+    title: widget.initial == null ? 'Ajouter un dépôt' : 'Modifier le dépôt',
     icon: _WorkspaceIcons.stock,
     child: Form(
       key: form,
@@ -16425,9 +16538,9 @@ class _DepotFormState extends State<DepotForm> {
           const SizedBox(height: 14),
           ImageInput(
             bytes: image,
-            label: widget.allowGallery
-                ? 'Photo du dépôt * (galerie)'
-                : 'Photo du dépôt * (caméra)',
+            label: widget.initial == null
+                ? 'Photo du dépôt *'
+                : 'Photo du dépôt',
             onTap: pick,
           ),
           const SizedBox(height: 20),
@@ -16501,8 +16614,10 @@ class ProductForm extends StatefulWidget {
     this.catalogFamilies = const [],
     this.catalogType,
     this.onManageCatalog,
+    this.initial,
   });
   final ProductKind kind;
+  final Product? initial;
   final List<Depot> depots;
   final List<ProductCategory> categories;
   final List<CatalogFamily> catalogFamilies;
@@ -16529,7 +16644,8 @@ class _ProductFormState extends State<ProductForm> {
   String? categoryId;
   String? modelId;
   late var _categories = widget.categories;
-  late MaterialType material = widget.catalogType?.fixedMaterial ??
+  late MaterialType material =
+      widget.catalogType?.fixedMaterial ??
       (isManufactured ? MaterialType.pvc : MaterialType.steel);
   late bool productionInput = hasStandardMeasurements && !isPerforatedSheet;
   late bool productionOutput = isManufactured || isPerforatedSheet;
@@ -16537,6 +16653,45 @@ class _ProductFormState extends State<ProductForm> {
   LengthUnit widthUnit = LengthUnit.meter;
   ThicknessUnit thicknessUnit = ThicknessUnit.millimeter;
   HoseUnit hoseUnit = HoseUnit.piece;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initial;
+    if (initial == null) return;
+    productNameInput.text = initial.name;
+    reference.text = initial.reference;
+    lengthUnit = initial.lengthUnit;
+    length.text = (initial.lengthMeters / lengthUnit.metres).toString();
+    width.text = initial.width.toString();
+    thickness.text = initial.thickness.toString();
+    diameter.text = initial.diameter?.toString() ?? '';
+    metersPerPiece.text = (initial.metersPerPiece ?? initial.lengthMeters)
+        .toString();
+    note.text = initial.note ?? '';
+    initialStock.text = initial.initialStock.toString();
+    initialDepotId =
+        widget.depots.any((depot) => depot.id == initial.initialDepotId)
+        ? initial.initialDepotId
+        : null;
+    image = initial.image;
+    material = initial.material;
+    hoseUnit = initial.hoseUnit;
+    productionInput = initial.canBeUsedInMachine;
+    productionOutput = initial.productionOutput ?? initial.manufactured;
+    final id = _catalogMembershipId(initial);
+    final candidates = widget.categories.where(
+      (category) => category.productIds.contains(id),
+    );
+    final category =
+        candidates.where((item) => item.id != _legacyCategoryId).firstOrNull ??
+        candidates.firstOrNull;
+    categoryId = category?.id;
+    modelId = category?.models
+        .where((model) => model.productIds.contains(id))
+        .firstOrNull
+        ?.id;
+  }
 
   @override
   void dispose() {
@@ -16554,8 +16709,10 @@ class _ProductFormState extends State<ProductForm> {
 
   bool get isManufactured => widget.kind == ProductKind.manufactured;
   bool get isOther => widget.catalogType == CatalogProductType.other;
-  bool get isPerforatedSheet => widget.catalogType == CatalogProductType.perforatedSheet;
-  bool get hasStandardMeasurements => widget.kind == ProductKind.standard && !isOther;
+  bool get isPerforatedSheet =>
+      widget.catalogType == CatalogProductType.perforatedSheet;
+  bool get hasStandardMeasurements =>
+      widget.kind == ProductKind.standard && !isOther;
   bool get isHose => widget.kind == ProductKind.hose;
   bool get isDiameterBased => widget.kind == ProductKind.diameter;
   bool get usesDimensionFields => hasStandardMeasurements || isManufactured;
@@ -16583,9 +16740,8 @@ class _ProductFormState extends State<ProductForm> {
   double? get calculatedInsideDiameter => calculatedOutsideDiameter == null
       ? null
       : calculatedOutsideDiameter! - (2 * enteredThicknessCentimetres);
-  ProductCategory? get selectedCategory => _categories
-      .where((category) => category.id == categoryId)
-      .firstOrNull;
+  ProductCategory? get selectedCategory =>
+      _categories.where((category) => category.id == categoryId).firstOrNull;
 
   Future<void> _manageCatalog() async {
     final refreshed = await widget.onManageCatalog!();
@@ -16603,49 +16759,22 @@ class _ProductFormState extends State<ProductForm> {
   String get productName => productNameInput.text.trim();
 
   Future<void> pick() async {
-    final source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      builder: (sheetContext) => SafeArea(
-        child: Wrap(
-          children: [
-            ListTile(
-              leading: const Icon(PhosphorIconsRegular.camera),
-              title: const Text('Prendre une photo'),
-              onTap: () => Navigator.pop(sheetContext, ImageSource.camera),
-            ),
-            ListTile(
-              leading: const Icon(PhosphorIconsRegular.images),
-              title: const Text('Choisir depuis le téléphone'),
-              onTap: () => Navigator.pop(sheetContext, ImageSource.gallery),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (source == null) return;
-    final file = await ImagePicker().pickImage(
-      source: source,
-      imageQuality: 82,
-      maxWidth: 1600,
-    );
-    if (file != null) {
-      final bytes = await readAcceptedImage(file, maximumBytes: 600 * 1024);
-      if (!mounted) return;
-      if (bytes == null) {
-        return message(
-          context,
-          'Cette image est trop grande. Choisissez-en une autre.',
-        );
-      }
-      setState(() => image = bytes);
-    }
+    final source = await _chooseWorkshopPhotoSource(context);
+    if (source == null || !mounted) return;
+    final photo = await _pickWorkshopPhoto(context, source);
+    if (photo != null && mounted) setState(() => image = photo);
   }
 
   void save() {
     final validFields = form.currentState?.validate() ?? false;
     final category = selectedCategory;
-    final model = category?.models.where((item) => item.id == modelId).firstOrNull;
-    if (!validFields || image == null || category == null || model == null) {
+    final model = category?.models
+        .where((item) => item.id == modelId)
+        .firstOrNull;
+    if (!validFields ||
+        (widget.initial == null && image == null) ||
+        category == null ||
+        model == null) {
       message(
         context,
         'Ajoutez une photo et remplissez les champs obligatoires.',
@@ -16658,31 +16787,52 @@ class _ProductFormState extends State<ProductForm> {
         categoryId: category.id,
         modelId: model.id,
         product: Product(
-          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          id:
+              widget.initial?.id ??
+              DateTime.now().microsecondsSinceEpoch.toString(),
           name: productName,
           reference: widget.catalogType != null
-              ? ''
+              ? widget.initial?.reference ?? ''
+              : hasStandardMeasurements && widget.initial != null
+              ? widget.initial!.reference
               : reference.text.trim().isEmpty
               ? productName
               : reference.text.trim(),
-          width: usesDimensionFields ? widthMeters : 0,
+          width: usesDimensionFields ? widthMeters : widget.initial?.width ?? 0,
           lengthMeters: lengthMeters,
           lengthUnit: isHose ? LengthUnit.meter : lengthUnit,
-          thickness: hasStandardMeasurements ? thicknessMillimetres : 0,
+          thickness: hasStandardMeasurements
+              ? thicknessMillimetres
+              : widget.initial?.thickness ?? 0,
           kind: widget.kind,
           hoseUnit: hoseUnit,
           metersPerPiece: isHose && hoseUnit == HoseUnit.piece
               ? lengthMeters
               : null,
-          diameter: isDiameterBased || isManufactured ? number(diameter.text) : null,
-          diameterIsExternal: true,
+          diameter: isDiameterBased || isManufactured
+              ? number(diameter.text)
+              : widget.initial?.diameter,
+          diameterIsExternal: widget.initial?.diameterIsExternal ?? true,
+          diameterCalculatedFromDimensions:
+              widget.initial?.diameterCalculatedFromDimensions ?? false,
+          parentProductId: widget.initial?.parentProductId,
           initialStock: int.parse(initialStock.text),
           initialDepotId: initialDepotId ?? 'general-depot',
-          material: isHose ? MaterialType.pvc : material,
-          productionInput: isOther ? false : (usesDimensionFields ? productionInput : null),
-          productionOutput: isOther ? false : (usesDimensionFields ? productionOutput : null),
+          material: isHose
+              ? widget.initial?.material ?? MaterialType.pvc
+              : material,
+          productionInput: isOther
+              ? false
+              : (usesDimensionFields
+                    ? productionInput
+                    : widget.initial?.productionInput),
+          productionOutput: isOther
+              ? false
+              : (usesDimensionFields
+                    ? productionOutput
+                    : widget.initial?.productionOutput),
           catalogType: widget.catalogType,
-          note: isOther ? note.text.trim() : null,
+          note: isOther ? note.text.trim() : widget.initial?.note,
           image: image,
         ),
       ),
@@ -16694,7 +16844,9 @@ class _ProductFormState extends State<ProductForm> {
     final hasSpecifications =
         isHose || usesDimensionFields || isDiameterBased || isOther;
     return FormShell(
-      title: 'Ajouter un produit',
+      title: widget.initial == null
+          ? 'Ajouter un produit'
+          : 'Modifier le produit',
       icon: _WorkspaceIcons.products,
       subtitle: widget.catalogType?.label ?? widget.kind.label,
       maxWidth: 900,
@@ -16711,7 +16863,9 @@ class _ProductFormState extends State<ProductForm> {
                 secondFlex: 2,
                 first: ImageInput(
                   bytes: image,
-                  label: 'Photo du produit *',
+                  label: widget.initial == null
+                      ? 'Photo du produit *'
+                      : 'Photo du produit',
                   onTap: pick,
                 ),
                 second: Column(
@@ -17103,7 +17257,6 @@ class StockForm extends StatefulWidget {
     required this.depots,
     required this.suppliers,
     required this.onAddSupplier,
-    required this.allowGallery,
     this.canPreviewAttachments = false,
     this.initialProductId,
     this.initialDraft,
@@ -17116,7 +17269,6 @@ class StockForm extends StatefulWidget {
   final List<Depot> depots;
   final List<Supplier> suppliers;
   final Future<Supplier?> Function()? onAddSupplier;
-  final bool allowGallery;
   final bool canPreviewAttachments;
   final String? initialProductId;
   final StockAddition? initialDraft;
@@ -17400,7 +17552,6 @@ class SaleForm extends StatefulWidget {
     required this.clients,
     required this.available,
     required this.onAddClient,
-    required this.allowGallery,
     this.canPreviewAttachments = false,
     this.initialDraft,
     this.existingPhotos,
@@ -17412,7 +17563,6 @@ class SaleForm extends StatefulWidget {
   final List<Client> clients;
   final int Function(String, String) available;
   final Future<Client?> Function()? onAddClient;
-  final bool allowGallery;
   final bool canPreviewAttachments;
   final Sale? initialDraft;
   final ValidationDraftPhotos? existingPhotos;
@@ -17432,7 +17582,8 @@ class _SaleFormState extends State<SaleForm> {
   TransportCharge transportCharge = TransportCharge.none;
 
   int get photoCount => (widget.existingPhotos?.remaining ?? 0) + images.length;
-  bool get requiresPhoto => widget.existingPhotos == null || widget.existingPhotos!.count > 0;
+  bool get requiresPhoto =>
+      widget.existingPhotos == null || widget.existingPhotos!.count > 0;
 
   @override
   void initState() {
@@ -17504,7 +17655,8 @@ class _SaleFormState extends State<SaleForm> {
 
   List<InventoryUnit> get availableUnits {
     final product = selectedProduct;
-    if (product?.isOther == true || product?.catalogType == CatalogProductType.drillBit) {
+    if (product?.isOther == true ||
+        product?.catalogType == CatalogProductType.drillBit) {
       return const [InventoryUnit.piece];
     }
     if (product?.isHose != true) return InventoryUnit.values;
@@ -17519,32 +17671,13 @@ class _SaleFormState extends State<SaleForm> {
   }
 
   Future<void> pickImages() async {
-    final available = 10 - photoCount;
-    if (available <= 0) return message(context, 'Maximum : 10 photos.');
-    final selectedImages = widget.allowGallery
-        ? await Future.wait(
-            (await ImagePicker().pickMultiImage(
-                  imageQuality: 82,
-                  maxWidth: 1600,
-                ))
-                .take(available)
-                .map(
-                  (file) => readAcceptedImage(file, maximumBytes: 120 * 1024),
-                ),
-          )
-        : await (() async {
-            final file = await ImagePicker().pickImage(
-              source: ImageSource.camera,
-              imageQuality: 82,
-              maxWidth: 1600,
-            );
-            return file == null
-                ? <Uint8List?>[]
-                : [await readAcceptedImage(file, maximumBytes: 120 * 1024)];
-          })();
-    final bytes = selectedImages.whereType<Uint8List>().toList();
-    if (bytes.isEmpty) return;
-    if (mounted) setState(() => images.addAll(bytes));
+    if (photoCount >= 10) {
+      return message(context, 'Vous pouvez ajouter au maximum 10 photos.');
+    }
+    final photo = await _pickWorkshopPhoto(context, ImageSource.camera);
+    if (photo != null && mounted && photoCount < 10) {
+      setState(() => images.add(photo));
+    }
   }
 
   void save() {
@@ -17569,7 +17702,9 @@ class _SaleFormState extends State<SaleForm> {
     Navigator.pop(
       context,
       Sale(
-        id: widget.initialDraft?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
+        id:
+            widget.initialDraft?.id ??
+            DateTime.now().microsecondsSinceEpoch.toString(),
         productId: productId!,
         depotId: depotId!,
         clientId: clientId!,
@@ -17761,12 +17896,13 @@ class _SaleFormState extends State<SaleForm> {
           ),
         MultiImageInput(
           images: images,
-          label: widget.allowGallery
-              ? 'Photos des pièces / accessoires ($photoCount/10)'
-              : 'Prendre une photo ($photoCount/10)',
+          label: 'Prendre une photo ($photoCount/10)',
           showPreviews: widget.canPreviewAttachments,
           onPreview: widget.canPreviewAttachments
-              ? () => _showTransactionPhotos(context, Future.value(List.of(images)))
+              ? () => _showTransactionPhotos(
+                  context,
+                  Future.value(List.of(images)),
+                )
               : null,
           onTap: pickImages,
           onRemove: (index) => setState(() => images.removeAt(index)),
@@ -17777,7 +17913,11 @@ class _SaleFormState extends State<SaleForm> {
           child: FilledButton.icon(
             onPressed: save,
             icon: const Icon(_WorkspaceIcons.sale),
-            label: Text(widget.initialDraft == null ? 'Enregistrer la vente' : 'Enregistrer les modifications'),
+            label: Text(
+              widget.initialDraft == null
+                  ? 'Enregistrer la vente'
+                  : 'Enregistrer les modifications',
+            ),
           ),
         ),
       ],
@@ -17796,7 +17936,8 @@ class _StockFormState extends State<StockForm> {
   TransportCharge transportCharge = TransportCharge.none;
 
   int get photoCount => (widget.existingPhotos?.remaining ?? 0) + images.length;
-  bool get requiresPhoto => widget.existingPhotos == null || widget.existingPhotos!.count > 0;
+  bool get requiresPhoto =>
+      widget.existingPhotos == null || widget.existingPhotos!.count > 0;
 
   @override
   void dispose() {
@@ -17819,7 +17960,8 @@ class _StockFormState extends State<StockForm> {
 
   List<InventoryUnit> get availableUnits {
     final product = selectedProduct;
-    if (product?.isOther == true || product?.catalogType == CatalogProductType.drillBit) {
+    if (product?.isOther == true ||
+        product?.catalogType == CatalogProductType.drillBit) {
       return const [InventoryUnit.piece];
     }
     if (product?.isHose != true) return InventoryUnit.values;
@@ -17834,35 +17976,13 @@ class _StockFormState extends State<StockForm> {
   }
 
   Future<void> pickImages() async {
-    final available = 10 - photoCount;
-    if (available <= 0) {
-      message(context, 'Vous pouvez ajouter au maximum 10 photos.');
-      return;
+    if (photoCount >= 10) {
+      return message(context, 'Vous pouvez ajouter au maximum 10 photos.');
     }
-    final selectedImages = widget.allowGallery
-        ? await Future.wait(
-            (await ImagePicker().pickMultiImage(
-                  imageQuality: 82,
-                  maxWidth: 1600,
-                ))
-                .take(available)
-                .map(
-                  (file) => readAcceptedImage(file, maximumBytes: 120 * 1024),
-                ),
-          )
-        : await (() async {
-            final file = await ImagePicker().pickImage(
-              source: ImageSource.camera,
-              imageQuality: 82,
-              maxWidth: 1600,
-            );
-            return file == null
-                ? <Uint8List?>[]
-                : [await readAcceptedImage(file, maximumBytes: 120 * 1024)];
-          })();
-    final newImages = selectedImages.whereType<Uint8List>().toList();
-    if (newImages.isEmpty) return;
-    if (mounted) setState(() => images.addAll(newImages));
+    final photo = await _pickWorkshopPhoto(context, ImageSource.camera);
+    if (photo != null && mounted && photoCount < 10) {
+      setState(() => images.add(photo));
+    }
   }
 
   @override
@@ -17925,7 +18045,9 @@ class _StockFormState extends State<StockForm> {
 
   @override
   Widget build(BuildContext context) => FormShell(
-    title: widget.initialDraft == null ? 'Achat · Ajouter au stock' : 'Modifier l’achat',
+    title: widget.initialDraft == null
+        ? 'Achat · Ajouter au stock'
+        : 'Modifier l’achat',
     icon: _WorkspaceIcons.purchase,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -17939,7 +18061,8 @@ class _StockFormState extends State<StockForm> {
           products: widget.products,
           categories: widget.categories,
           catalogFamilies: widget.catalogFamilies,
-          initialProductId: widget.initialDraft?.productId ?? widget.initialProductId,
+          initialProductId:
+              widget.initialDraft?.productId ?? widget.initialProductId,
           buildProducts: (products) => ProductPicker(
             products: products,
             selected: selected == null ? <String>{} : {selected!},
@@ -18065,12 +18188,13 @@ class _StockFormState extends State<StockForm> {
           ),
         MultiImageInput(
           images: images,
-          label: widget.allowGallery
-              ? 'Photos des pièces / accessoires ($photoCount/10)'
-              : 'Prendre une photo ($photoCount/10)',
+          label: 'Prendre une photo ($photoCount/10)',
           showPreviews: widget.canPreviewAttachments,
           onPreview: widget.canPreviewAttachments
-              ? () => _showTransactionPhotos(context, Future.value(List.of(images)))
+              ? () => _showTransactionPhotos(
+                  context,
+                  Future.value(List.of(images)),
+                )
               : null,
           onTap: pickImages,
           onRemove: (index) => setState(() => images.removeAt(index)),
@@ -18101,7 +18225,8 @@ class _StockFormState extends State<StockForm> {
                     width: double.infinity,
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.primary.withValues(alpha: .14),
+                      color: Theme.of(context).colorScheme.primary
+                          .withValues(alpha: .14),
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
@@ -18131,7 +18256,11 @@ class _StockFormState extends State<StockForm> {
           width: double.infinity,
           child: FilledButton(
             onPressed: save,
-            child: Text(widget.initialDraft == null ? 'Ajouter au stock' : 'Enregistrer les modifications'),
+            child: Text(
+              widget.initialDraft == null
+                  ? 'Ajouter au stock'
+                  : 'Enregistrer les modifications',
+            ),
           ),
         ),
       ],
@@ -18153,6 +18282,7 @@ class _CompetitorPaymentLine {
 
 /// The payment step is shared by purchases and sales. Each selected source
 /// gets its own mode and amount, which makes split payments explicit.
+
 class PaymentForm extends StatefulWidget {
   const PaymentForm({super.key, required this.competitors});
   final List<Competitor> competitors;
@@ -18470,11 +18600,13 @@ class MachineForm extends StatefulWidget {
     required this.depots,
     required this.available,
     this.signInWithEmail = true,
+    this.initial,
   });
   final List<ProductCategory> categories;
   final List<Product> products;
   final List<AppUser> users;
-  final Future<AppUser> Function(AppUser) onUserAdded;
+  final Future<AppUser> Function(AppUser)? onUserAdded;
+  final FactoryMachine? initial;
   final bool canManageUsers;
   final bool canCreateTemporary;
   final bool allowGallery;
@@ -18510,10 +18642,42 @@ class _MachineFormState extends State<MachineForm> {
     // Keep a local list so that the new operator becomes selectable
     // immediately, without waiting for the parent page to be rebuilt.
     availableUsers = List<AppUser>.of(widget.users);
+    final initial = widget.initial;
+    if (initial == null) return;
+    name.text = initial.name;
+    copies.text = max(1, initial.copies).toString();
+    plannedPieces.text = initial.plannedPieces?.toString() ?? '';
+    temporaryInputPieces.text = initial.temporaryInputPieces?.toString() ?? '';
+    hopperPieces.text = initial.hopperPieces?.toString() ?? '';
+    operators.addAll(initial.operatorIds);
+    categoryId = initial.categoryId;
+    outputId = initial.outputId;
+    temporaryInputProductId = initial.temporaryInputProductId;
+    temporarySourceDepotId = initial.temporarySourceDepotId;
+    unitImages = initial.units.isEmpty
+        ? [initial.image]
+        : [for (final unit in initial.units) unit.image ?? initial.image];
+    type = initial.type;
+    temporary = initial.temporary;
+    deadline = initial.deadline;
+  }
+
+  @override
+  void dispose() {
+    name.dispose();
+    copies.dispose();
+    plannedPieces.dispose();
+    temporaryInputPieces.dispose();
+    hopperPieces.dispose();
+    super.dispose();
   }
 
   List<Product> get manufacturedProducts => widget.products
-      .where((product) => product.isManufacturedTemplate)
+      .where(
+        (product) =>
+            product.isManufacturedTemplate ||
+            product.id == widget.initial?.outputId,
+      )
       .toList();
 
   List<Product> get temporaryMaterials => widget.products
@@ -18537,36 +18701,32 @@ class _MachineFormState extends State<MachineForm> {
   }
 
   Future<void> pickUnitImage(int index) async {
-    final file = await ImagePicker().pickImage(
-      source: widget.allowGallery ? ImageSource.gallery : ImageSource.camera,
-      imageQuality: 82,
-      maxWidth: 1600,
+    final bytes = await _pickWorkshopPhoto(
+      context,
+      widget.allowGallery ? ImageSource.gallery : ImageSource.camera,
     );
-    if (file != null) {
-      final bytes = await readAcceptedImage(file, maximumBytes: 600 * 1024);
-      if (!mounted) return;
-      if (bytes == null) {
-        return message(
-          context,
-          'Cette image est trop grande. Choisissez-en une autre.',
-        );
-      }
+    if (bytes != null && mounted && index < unitImages.length) {
       setState(() => unitImages[index] = bytes);
     }
   }
 
   Future<void> selectDeadline() async {
+    final today = DateTime.now();
+    final saved = deadline;
     final value = await showDatePicker(
       context: context,
-      initialDate: deadline ?? DateTime.now(),
-      firstDate: DateTime.now().subtract(const Duration(days: 1)),
+      initialDate: saved ?? today,
+      firstDate: saved != null && saved.isBefore(today)
+          ? saved
+          : today.subtract(const Duration(days: 1)),
       lastDate: DateTime.now().add(const Duration(days: 3650)),
     );
     if (value != null && mounted) setState(() => deadline = value);
   }
 
   Future<void> addUser() async {
-    if (!widget.canManageUsers) return;
+    final add = widget.onUserAdded;
+    if (!widget.canManageUsers || add == null) return;
     final user = await Navigator.push<AppUser>(
       context,
       MaterialPageRoute(
@@ -18574,7 +18734,7 @@ class _MachineFormState extends State<MachineForm> {
       ),
     );
     if (user != null && mounted) {
-      final created = await widget.onUserAdded(user);
+      final created = await add(user);
       if (!mounted) return;
       if (!created.isOperator) {
         message(
@@ -18595,8 +18755,13 @@ class _MachineFormState extends State<MachineForm> {
   void save() {
     if (!(form.currentState?.validate() ?? false)) return;
     syncUnitImages();
+    final initial = widget.initial;
+    final oldUnits = initial?.units ?? const <MachineUnit>[];
+    final count = temporary ? 1 : int.parse(copies.text);
     final missing = <String>[
-      if (unitImages.any((image) => image == null))
+      if (Iterable<int>.generate(
+        count,
+      ).any((index) => index >= oldUnits.length && unitImages[index] == null))
         'photo de chaque exemplaire',
       if (categoryId == null) 'catégorie',
       if (outputId == null) 'produit fabriqué',
@@ -18617,7 +18782,13 @@ class _MachineFormState extends State<MachineForm> {
       message(context, 'Il manque : ${missing.join(', ')}.');
       return;
     }
+    final unchangedInput =
+        initial?.temporary == true &&
+        initial!.temporaryInputProductId == temporaryInputProductId &&
+        initial.temporarySourceDepotId == temporarySourceDepotId &&
+        initial.temporaryInputPieces == int.tryParse(temporaryInputPieces.text);
     if (temporary &&
+        !unchangedInput &&
         int.parse(temporaryInputPieces.text) >
             widget.available(
               temporaryInputProductId!,
@@ -18632,15 +18803,24 @@ class _MachineFormState extends State<MachineForm> {
     Navigator.pop(
       context,
       FactoryMachine(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        id: initial?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
         name: name.text.trim(),
         type: type,
         categoryId: categoryId ?? '',
         outputId: outputId!,
-        units: List.generate(
-          temporary ? 1 : int.parse(copies.text),
-          (index) => MachineUnit(number: index + 1, image: unitImages[index]),
-        ),
+        units: List.generate(count, (index) {
+          final old = index < oldUnits.length ? oldUnits[index] : null;
+          final lastNumber = oldUnits.fold(
+            0,
+            (number, unit) => max(number, unit.number),
+          );
+          return MachineUnit(
+            number: old?.number ?? lastNumber + index - oldUnits.length + 1,
+            image: unitImages[index],
+            state: old?.state ?? MachineUnitState.ready,
+            unavailableUntil: old?.unavailableUntil,
+          );
+        }),
         operatorIds: operators.toList(),
         image: unitImages.first,
         temporary: temporary,
@@ -18661,7 +18841,9 @@ class _MachineFormState extends State<MachineForm> {
   @override
   Widget build(BuildContext context) {
     return FormShell(
-      title: 'Ajouter une machine',
+      title: widget.initial == null
+          ? 'Ajouter une machine'
+          : 'Modifier la machine',
       icon: _WorkspaceIcons.machines,
       child: Form(
         key: form,
@@ -18889,7 +19071,9 @@ class _MachineFormState extends State<MachineForm> {
                 selected: outputId == null ? <String>{} : {outputId!},
                 onTap: (product) => setState(() {
                   outputId = product.id;
-                  if (temporaryInputProductId == outputId) temporaryInputProductId = null;
+                  if (temporaryInputProductId == outputId) {
+                    temporaryInputProductId = null;
+                  }
                 }),
               ),
             const SizedBox(height: 18),
@@ -19065,22 +19249,6 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
   @override
   Widget build(BuildContext context) {
     final availableIds = widget.products.map(_catalogMembershipId).toSet();
-    final productPhotos = <String, Uint8List>{};
-    for (final product in widget.products) {
-      final photo = product.image;
-      if (photo != null && photo.isNotEmpty) {
-        productPhotos.putIfAbsent(_catalogMembershipId(product), () => photo);
-      }
-    }
-
-    Uint8List? catalogPhoto(Uint8List? photo, Iterable<String> ids) {
-      if (photo != null && photo.isNotEmpty) return photo;
-      for (final id in ids) {
-        if (productPhotos[id] case final productPhoto?) return productPhoto;
-      }
-      return null;
-    }
-
     final allGroups = groups;
     final family = allGroups.where((group) => group.id == familyId).firstOrNull;
     if (family == null) {
@@ -19092,10 +19260,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
               ))
             _CatalogGroupCard(
               name: group.name,
-              image: catalogPhoto(
-                group.sections.single.category.image,
-                group.sections.single.productIds,
-              ),
+              image: group.sections.single.category.image,
               onTap: () => setState(() {
                 familyId = group.id;
                 categoryId = group.sections.single.category.id;
@@ -19154,7 +19319,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
                   _CatalogGroupCard(
                     name: item.name,
                     icon: _WorkspaceIcons.products,
-                    image: catalogPhoto(item.image, item.productIds),
+                    image: item.image,
                     onTap: () => setState(() => modelId = item.id),
                   ),
             ])
@@ -19167,7 +19332,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
                   item.productIds.any(availableIds.contains))
                 _CatalogGroupCard(
                   name: item.category.name,
-                  image: catalogPhoto(item.category.image, item.productIds),
+                  image: item.category.image,
                   onTap: () => setState(() {
                     categoryId = item.category.id;
                     modelId = null;
@@ -19288,7 +19453,8 @@ class StartOperation extends StatefulWidget {
     super.key,
     required this.machine,
     required this.available,
-    required this.user,
+    required this.operatorId,
+    this.initial,
     required this.category,
     required this.products,
     required this.depots,
@@ -19296,7 +19462,8 @@ class StartOperation extends StatefulWidget {
   });
   final FactoryMachine machine;
   final int Function(String, String) available;
-  final AppUser user;
+  final String operatorId;
+  final Operation? initial;
   final ProductCategory? category;
   final List<Product> products;
   final List<Depot> depots;
@@ -19310,12 +19477,31 @@ class _StartOperationState extends State<StartOperation> {
   final hopper = TextEditingController();
   String? productId;
   String? depotId;
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initial;
+    if (initial == null) return;
+    pieces.text = initial.pieces.toString();
+    hopper.text = initial.hopperPieces?.toString() ?? '';
+    productId = initial.productId;
+    depotId = initial.sourceDepotId;
+  }
+
+  @override
+  void dispose() {
+    pieces.dispose();
+    hopper.dispose();
+    super.dispose();
+  }
+
   List<Product> get categoryProducts => widget.products
       .where(
         (product) =>
-            product.canBeUsedInMachine &&
-            product.id != widget.machine.outputId &&
-            (widget.category?.productIds.contains(product.id) ?? false),
+            product.id == widget.initial?.productId ||
+            (product.canBeUsedInMachine &&
+                product.id != widget.machine.outputId &&
+                (widget.category?.productIds.contains(product.id) ?? false)),
       )
       .toList();
 
@@ -19344,22 +19530,27 @@ class _StartOperationState extends State<StartOperation> {
     Navigator.pop(
       context,
       Operation(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        id:
+            widget.initial?.id ??
+            DateTime.now().microsecondsSinceEpoch.toString(),
         machineId: widget.machine.id,
-        operatorId: widget.user.id,
+        operatorId: widget.operatorId,
         pieces: n,
         productId: productId!,
         sourceDepotId: depotId!,
         machineUnitNumber: widget.unitNumber,
         hopperPieces: widget.machine.type == MachineType.roulage ? h : null,
-        startedAt: DateTime.now(),
+        startedAt: widget.initial?.startedAt ?? DateTime.now(),
+        externalProduction: widget.initial?.externalProduction ?? false,
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) => FormShell(
-    title: 'Démarrer une opération',
+    title: widget.initial == null
+        ? 'Démarrer une opération'
+        : 'Modifier l’opération',
     icon: PhosphorIconsRegular.playCircle,
     subtitle: widget.machine.name,
     child: Column(

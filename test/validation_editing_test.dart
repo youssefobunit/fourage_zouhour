@@ -1,3 +1,7 @@
+import 'dart:io';
+
+import 'package:camera_platform_interface/camera_platform_interface.dart'
+    as camera;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:forage/main.dart' as forage;
@@ -64,7 +68,6 @@ void main() {
                         ],
                         available: (_, _) => 100,
                         onAddClient: null,
-                        allowGallery: false,
                         initialDraft: original,
                         existingPhotos: photos,
                       ),
@@ -99,6 +102,58 @@ void main() {
       expect(corrected?.quantity, original.quantity);
       expect(corrected?.draft, isTrue);
     },
+  );
+
+  testWidgets(
+    'a purchase opens the webcam and the depot offers both photo sources',
+    (tester) async {
+      final platform = camera.CameraPlatform.instance;
+      final fake = _NoWindowsCamera();
+      camera.CameraPlatform.instance = fake;
+      addTearDown(() => camera.CameraPlatform.instance = platform);
+      await tester.binding.setSurfaceSize(const Size(950, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: forage.atelierTheme(),
+          home: forage.StockForm(
+            products: const [],
+            categories: const [],
+            stock: (_) => 0,
+            depots: const [],
+            suppliers: const [],
+            onAddSupplier: null,
+          ),
+        ),
+      );
+      final addPhoto = find.text('Prendre une photo (0/10)');
+      await tester.ensureVisible(addPhoto);
+      await tester.tap(addPhoto);
+      await tester.pumpAndSettle();
+      expect(fake.opens, 1);
+      expect(
+        find.text('Aucune caméra détectée sur cet ordinateur.'),
+        findsOneWidget,
+      );
+      expect(find.text('Choisir dans la galerie'), findsNothing);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('depot-form'),
+          theme: forage.atelierTheme(),
+          home: const forage.DepotForm(
+            initial: forage.Depot(id: 'd', name: 'Dépôt Casablanca'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Dépôt Casablanca'), findsOneWidget);
+      await tester.tap(find.text('Photo du dépôt'));
+      await tester.pumpAndSettle();
+      expect(find.text('Prendre une photo'), findsOneWidget);
+      expect(find.text('Choisir dans la galerie'), findsOneWidget);
+    },
+    skip: !Platform.isWindows,
   );
 
   testWidgets(
@@ -163,4 +218,14 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+}
+
+class _NoWindowsCamera extends camera.CameraPlatform {
+  int opens = 0;
+
+  @override
+  Future<List<camera.CameraDescription>> availableCameras() async {
+    opens++;
+    return const [];
+  }
 }

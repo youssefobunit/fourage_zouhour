@@ -167,21 +167,8 @@ class _CatalogModelEditorState extends State<_CatalogModelEditor> {
   late Uint8List? _image = widget.initial?.image;
 
   Future<void> _pickImage() async {
-    final file = await ImagePicker().pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 720,
-      imageQuality: 75,
-    );
-    if (file == null || !mounted) return;
-    final bytes = await readAcceptedImage(file, maximumBytes: 600 * 1024);
-    if (!mounted) return;
-    if (bytes == null) return message(context, 'Cette photo est invalide ou trop grande.');
-    final compact = await compute(compactImageForStorage, bytes);
-    if (!mounted) return;
-    if (compact.length > 120 * 1024) {
-      return message(context, 'Cette photo est trop grande. Choisissez-en une autre.');
-    }
-    setState(() => _image = compact);
+    final photo = await _pickWorkshopPhoto(context, ImageSource.gallery);
+    if (photo != null && mounted) setState(() => _image = photo);
   }
 
   @override
@@ -457,15 +444,31 @@ List<_CatalogGroup> _catalogGroups(
   List<Product> products = const [],
 }) {
   // Families are legacy-only. The visible hierarchy is Category → Model → Product.
-  final groups = [
+  final explicitlyClassified = {
     for (final category in categories)
+      if (category.id != _legacyCategoryId) ...category.productIds,
+  };
+  final groups = <_CatalogGroup>[];
+  for (final category in categories) {
+    final members = category.productIds.toSet();
+    if (category.id == _legacyCategoryId) {
+      members.removeAll(explicitlyClassified);
+      if (category.name == 'Produits existants' &&
+          category.image.isEmpty &&
+          category.models.isEmpty) {
+        continue;
+      }
+    }
+    groups.add(
       _CatalogGroup(category.id, category.name, [
-        _CatalogSection(category, category.productIds.toSet()),
+        _CatalogSection(category, members),
       ]),
-  ];
+    );
+  }
   if (products.isNotEmpty) {
-    final categorized = categories
-        .expand((category) => category.productIds)
+    final categorized = groups
+        .expand((group) => group.sections)
+        .expand((section) => section.productIds)
         .toSet();
     final loose = products
         .map(_catalogMembershipId)
@@ -488,6 +491,26 @@ List<_CatalogGroup> _catalogGroups(
     }
   }
   return groups;
+}
+
+ProductCategory? _lookupMachineCategory(
+  String id,
+  List<ProductCategory> categories,
+  List<Product> products,
+) {
+  final saved = categories.where((category) => category.id == id).firstOrNull;
+  if (saved != null || id != _legacyCategoryId) return saved;
+  // Preserve the inputs available to older machines without recreating a row.
+  final classified = categories.expand((category) => category.productIds).toSet();
+  return ProductCategory(
+    id: id,
+    name: 'Sans catégorie',
+    productIds: [
+      for (final product in products)
+        if (!classified.contains(product.id)) product.id,
+    ],
+    image: Uint8List(0),
+  );
 }
 
 String _catalogMembershipId(Product product) =>
