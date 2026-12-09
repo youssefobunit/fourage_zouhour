@@ -156,6 +156,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        expect(find.text('Consommer'), admin ? findsOneWidget : findsNothing);
         await tester.tap(find.text('Fournisseurs et clients'));
         await tester.pumpAndSettle();
 

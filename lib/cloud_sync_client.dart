@@ -37,6 +37,38 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
   @override
   String? get accountId => _client.auth.currentUser?.id;
 
+  Future<Map<String, Object?>> recordStockConsumption({
+    required String id,
+    required String productId,
+    required String depotId,
+    required String machineId,
+    required int pieces,
+    required List<String> photos,
+  }) async {
+    final response = await _client
+        .rpc(
+          'record_forage_stock_consumption',
+          params: {
+            'p_id': id,
+            'p_product': productId,
+            'p_depot': depotId,
+            'p_machine': machineId,
+            'p_pieces': pieces,
+            'p_photos': photos,
+          },
+        )
+        .timeout(const Duration(seconds: 30));
+    return Map<String, Object?>.from(response as Map);
+  }
+
+  Future<List<Uint8List>> loadStockConsumptionPhotos(String id) async {
+    final photos = await _client.rpc(
+      'get_forage_stock_consumption_photos',
+      params: {'p_id': id},
+    );
+    return (photos as List).cast<String>().map(base64Decode).toList();
+  }
+
   Future<Map<String, dynamic>?> validationDraft(String table, String id) async {
     final result = await _client.rpc(
       'get_forage_validation_draft',
@@ -104,7 +136,10 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
       params: {
         'p_account': account,
         'p_expected_revision': expectedRevision,
-        'p_snapshot': snapshot,
+        'p_snapshot': {
+          for (final entry in snapshot.entries)
+            if (entry.key != 'stock_consumptions') entry.key: entry.value,
+        },
       },
     );
     return response == null ? null : _parseWorkshop(response);

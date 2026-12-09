@@ -18,6 +18,7 @@ class SecurityActivityPage extends StatefulWidget {
 
 const _actions = {
   'validation_edit': 'Correction de validation',
+  'stock_consumption': 'Consommation interne',
   'admin_rate_limit': 'Trop de tentatives de création de comptes',
   'device_rate_limit': 'Trop de demandes d’appareil',
   'device_requested': 'Nouvel appareil en attente',

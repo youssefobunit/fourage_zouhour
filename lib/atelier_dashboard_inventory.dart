@@ -8,6 +8,7 @@ class DashboardInventory {
     this.sales = const [],
     this.returns = const [],
     this.transfers = const [],
+    this.consumptions = const [],
     this.operations = const [],
     this.machines = const [],
   });
@@ -18,6 +19,7 @@ class DashboardInventory {
   final List<Sale> sales;
   final List<SaleReturn> returns;
   final List<StockTransfer> transfers;
+  final List<StockConsumption> consumptions;
   final List<Operation> operations;
   final List<FactoryMachine> machines;
 
@@ -55,6 +57,17 @@ class DashboardInventory {
         fromDepot: null,
         quantity: entry.pieces,
         label: 'Retour client',
+      );
+    }
+    for (final entry in consumptions) {
+      yield (
+        date: entry.createdAt,
+        reference: entry.reference,
+        productId: entry.productId,
+        depotId: entry.depotId,
+        fromDepot: null,
+        quantity: -entry.pieces,
+        label: 'Consommation interne',
       );
     }
     for (final transfer in transfers.where((transfer) => !transfer.draft)) {

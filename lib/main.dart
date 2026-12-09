@@ -43,6 +43,7 @@ part 'atelier_dashboard_inventory.dart';
 part 'atelier_forms.dart';
 part 'atelier_liquid.dart';
 part 'stock_partners.dart';
+part 'stock_consumption.dart';
 part 'validation_editing.dart';
 part 'workshop_sync.dart';
 part 'workshop_photo.dart';
@@ -2133,6 +2134,7 @@ class WorkshopData {
     required this.transactionPayments,
     required this.sales,
     required this.stockTransfers,
+    this.stockConsumptions = const [],
     required this.saleReturns,
     required this.payments,
     required this.received,
@@ -2151,6 +2153,7 @@ class WorkshopData {
   final List<TransactionPayment> transactionPayments;
   final List<Sale> sales;
   final List<StockTransfer> stockTransfers;
+  final List<StockConsumption> stockConsumptions;
   final List<SaleReturn> saleReturns;
   final List<OperatorPayment> payments;
   final Map<String, int> received;
@@ -2163,7 +2166,7 @@ class AppDatabase {
   static const _generalDepotId = 'general-depot';
   static const _backupFormat = 'forage-zouhour-backup';
   static const _encryptedBackupFormat = 'forage-zouhour-encrypted-backup';
-  static const _backupVersion = 8;
+  static const _backupVersion = 9;
   static const _maximumFailedLogins = 5;
   static const _lockoutDuration = Duration(minutes: 15);
   static const _backupTables = [
@@ -2180,6 +2183,7 @@ class AppDatabase {
     'transaction_payments',
     'stock_transfers',
     'sale_returns',
+    _consumptionTable,
     'operator_payments',
     'depots',
   ];
@@ -2201,7 +2205,7 @@ class AppDatabase {
   Future<Database> _open() async {
     final database = await openDatabase(
       _databasePath ?? join(await getDatabasesPath(), _databaseName),
-      version: 39,
+      version: 40,
       onCreate: (database, version) async {
         await database.execute(
           "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL, full_name TEXT NOT NULL, admin INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'operator', roles TEXT NOT NULL DEFAULT '[\"operator\"]', allowed_pages TEXT NOT NULL DEFAULT '[]', writable_pages TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', leave_until INTEGER, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, is_private_owner INTEGER NOT NULL DEFAULT 0)",
@@ -2237,6 +2241,7 @@ class AppDatabase {
         await _createPaymentTables(database);
         await _createStockTransfersTable(database);
         await _createSaleReturnsTable(database);
+        await _createStockConsumptions(database);
         await _createPayrollTable(database);
       },
       onUpgrade: (database, oldVersion, newVersion) async {
@@ -2565,6 +2570,7 @@ class AppDatabase {
         if (oldVersion < 37) await _createCatalogFamiliesTable(database);
         if (oldVersion < 38) await _addProductionRoles(database);
         if (oldVersion < 39) await _addCatalogProductMetadata(database);
+        if (oldVersion < 40) await _createStockConsumptions(database);
       },
     );
     await database.insert('depots', const {
@@ -2754,8 +2760,12 @@ class AppDatabase {
     );
   }
 
-  Future<WorkshopData> loadWorkshop() async {
-    final database = await _database;
+  Future<WorkshopData> loadWorkshop() async => _loadWorkshop(await _database);
+
+  Future<WorkshopData> _loadWorkshop(DatabaseExecutor database) async {
+    final stockConsumptions = (await database.query(
+      _consumptionTable, orderBy: 'created_at DESC, id DESC',
+    )).map(StockConsumption.fromRow).toList();
     final products = (await database.query(
       'products',
       orderBy: 'name',
@@ -2837,6 +2847,7 @@ class AppDatabase {
       transactionPayments: transactionPayments,
       sales: sales,
       stockTransfers: stockTransfers,
+      stockConsumptions: stockConsumptions,
       saleReturns: saleReturns,
       payments: payments,
       received: received,
@@ -2966,6 +2977,7 @@ class AppDatabase {
             'transaction_payments',
             'stock_transfers',
             'sale_returns',
+            _consumptionTable,
             'operator_payments',
             'catalog_families',
           }.contains(table)) {
@@ -4195,7 +4207,7 @@ class AppDatabase {
 
   String _imagesToJson(List<Uint8List> images) =>
       jsonEncode(images.map(base64Encode).toList());
-  List<Uint8List> _imagesFromJson(String value) {
+  static List<Uint8List> _imagesFromJson(String value) {
     try {
       return (jsonDecode(value) as List)
           .whereType<String>()
@@ -5478,6 +5490,7 @@ class _ForageHomeState extends State<ForageHome> {
   var transactionPayments = <TransactionPayment>[];
   var sales = <Sale>[];
   var stockTransfers = <StockTransfer>[];
+  var stockConsumptions = <StockConsumption>[];
   var saleReturns = <SaleReturn>[];
   var payments = <OperatorPayment>[];
   var meterRate = 7.0;
@@ -5701,6 +5714,7 @@ class _ForageHomeState extends State<ForageHome> {
         transactionPayments = data.transactionPayments;
         sales = data.sales;
         stockTransfers = data.stockTransfers;
+        stockConsumptions = data.stockConsumptions;
         saleReturns = data.saleReturns;
         payments = data.payments;
         meterRate = savedMeterRate > 0 ? savedMeterRate : 7;
@@ -5967,7 +5981,10 @@ class _ForageHomeState extends State<ForageHome> {
               item.destinationDepotId == depotId,
         )
         .fold(0, (total, item) => total + item.pieces);
-    return initial +
+    final usedInternally = stockConsumptions
+        .where((item) => item.productId == productId && item.depotId == depotId)
+        .fold(0, (total, item) => total + item.pieces);
+    return initial - usedInternally +
         added +
         manufactured -
         consumed +
@@ -6413,6 +6430,63 @@ class _ForageHomeState extends State<ForageHome> {
     return max(0, min(purchase.pieces - used, depotStock(purchase.productId, purchase.depotId)));
   }
 
+  Future<void> _openStockConsumption() async {
+    final user = widget.user;
+    if (!user.canAccess(AppPage.stock) || !user.canWritePage(AppPage.stock)) {
+      return forbidden('Vous n’avez pas le droit de sortir du stock.');
+    }
+    final availableProducts = products.where((item) => stock(item.id) > 0).toList();
+    final workshopMachines = machines.where((item) => !item.temporary).toList();
+    if (availableProducts.isEmpty || workshopMachines.isEmpty) {
+      return message(context, 'Un produit en stock et une machine sont nécessaires.');
+    }
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _StockConsumptionForm(
+          products: availableProducts, depots: depots, machines: workshopMachines,
+          actor: user, available: depotStock,
+          onSave: (value) async {
+            final item = await widget.database.recordStockConsumption(
+              id: value.id, actor: user, productId: value.productId,
+              depotId: value.depotId, machineId: value.machineId,
+              pieces: value.pieces, photos: value.photos,
+            );
+            if (!mounted) return;
+            setState(() => stockConsumptions = [
+              item, ...stockConsumptions.where((current) => current.id != item.id),
+            ]);
+            _stockPartnerRevision.value++;
+            if (widget.database.cloudSync != null) unawaited(_synchronizeWorkshop());
+          },
+        ),
+      ),
+    );
+    if (mounted && saved == true) message(context, 'Consommation enregistrée.');
+  }
+
+  void _openStockConsumptionHistory() {
+    if (!widget.user.canAccess(AppPage.stock)) return;
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ListenableBuilder(
+          listenable: _stockPartnerRevision,
+          builder: (_, _) => _StockConsumptionHistory(
+            items: stockConsumptions,
+            loadPhotos: widget.user.isAdmin
+                ? (item) {
+                    final sync = widget.database.cloudSync;
+                    return sync is SupabaseCloudSyncClient
+                        ? sync.loadStockConsumptionPhotos(item.id)
+                        : Future.value(item.images);
+                  }
+                : null,
+          ),
+        ),
+      ),
+    );
+  }
+
   void openStockRecords() {
     Navigator.push<void>(
       context,
@@ -6431,6 +6505,7 @@ class _ForageHomeState extends State<ForageHome> {
           onReturn: returnSale,
           canReturnPurchase: widget.user.canWritePage(AppPage.stock),
           onReturnPurchase: returnPurchase,
+          onOpenConsumptions: _openStockConsumptionHistory,
           onOpenAttachments: widget.user.isAdmin ? _openTransactionPhotos : null,
         ),
       ),
@@ -7601,6 +7676,7 @@ class _ForageHomeState extends State<ForageHome> {
           sales: sales,
           returns: saleReturns,
           transfers: stockTransfers,
+          consumptions: stockConsumptions,
           operations: operations,
           machines: machines,
         ),
@@ -7648,6 +7724,7 @@ class _ForageHomeState extends State<ForageHome> {
         canEdit: widget.user.canWritePage(AppPage.stock),
         onPurchase: addStock,
         onSale: addSale,
+        onConsume: _openStockConsumption,
         onOpenDepots: () => _openDepots(context),
         onOpenRecords: openStockRecords,
         onOpenPayments: openTransactionPayments,
@@ -11821,6 +11898,7 @@ class StockPage extends StatelessWidget {
     required this.onOpenRecords,
     required this.onOpenPayments,
     this.onOpenPartners,
+    this.onConsume,
   });
   final List<Product> products;
   final List<ProductCategory> categories;
@@ -11834,6 +11912,7 @@ class StockPage extends StatelessWidget {
   final VoidCallback onOpenRecords;
   final VoidCallback onOpenPayments;
   final VoidCallback? onOpenPartners;
+  final VoidCallback? onConsume;
   @override
   Widget build(BuildContext context) {
     final muted = _atelierMuted(context);
@@ -11907,28 +11986,48 @@ class StockPage extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: _StockActionButton(
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = onConsume != null && constraints.maxWidth < 550;
+                final actions = [
+                  _StockActionButton(
                     icon: _WorkspaceIcons.purchase,
                     title: 'Nouvel achat',
                     subtitle: 'Entrée de stock',
                     accent: AppPalette.primary,
+                    compact: compact,
                     onTap: onPurchase,
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _StockActionButton(
+                  _StockActionButton(
                     icon: _WorkspaceIcons.sale,
                     title: 'Nouvelle vente',
                     subtitle: 'Sortie de stock',
                     accent: AppPalette.secondary,
+                    compact: compact,
                     onTap: onSale,
                   ),
-                ),
-              ],
+                  if (onConsume case final consume?)
+                    _StockActionButton(
+                      icon: _consumptionIcon,
+                      title: compact ? 'Consommer' : 'Consommation interne',
+                      subtitle: 'Utilisation en atelier',
+                      accent: AppPalette.mint,
+                      compact: compact,
+                      onTap: consume,
+                    ),
+                ];
+                const gap = 12.0;
+                final columns = constraints.maxWidth >= 266 ? actions.length : 2;
+                final width = (constraints.maxWidth - (columns - 1) * gap) / columns;
+                return Wrap(
+                  spacing: gap,
+                  runSpacing: gap,
+                  children: [
+                    for (final action in actions)
+                      SizedBox(width: width, child: action),
+                  ],
+                );
+              },
             ),
             const SizedBox(height: 14),
           ],
@@ -12474,37 +12573,43 @@ class _StockActionButton extends StatelessWidget {
     required this.subtitle,
     required this.accent,
     required this.onTap,
+    this.compact = false,
   });
   final IconData icon;
   final String title;
   final String subtitle;
   final Color accent;
   final VoidCallback onTap;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) => _LiquidTapTarget(
     radius: 22,
     accent: accent,
     onTap: onTap,
-    child: Padding(
-      padding: const EdgeInsets.all(13),
+    child: Container(
+      constraints: BoxConstraints(minHeight: compact ? 95 : 0),
+      padding: EdgeInsets.all(compact ? 9 : 13),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _AtelierIcon(icon, color: accent, size: 36),
-          const SizedBox(height: 12),
+          _AtelierIcon(icon, color: accent, size: compact ? 29 : 36),
+          SizedBox(height: compact ? 8 : 12),
           Text(
             title,
             style: TextStyle(
               color: _atelierForeground(context),
               fontWeight: FontWeight.w800,
+              fontSize: compact ? 12 : null,
             ),
           ),
-          const SizedBox(height: 3),
-          Text(
-            subtitle,
-            style: TextStyle(color: _atelierMuted(context), fontSize: 11),
-          ),
+          if (!compact) ...[
+            const SizedBox(height: 3),
+            Text(
+              subtitle,
+              style: TextStyle(color: _atelierMuted(context), fontSize: 11),
+            ),
+          ],
         ],
       ),
     ),
@@ -12752,9 +12857,11 @@ class StockRecordsPage extends StatefulWidget {
     required this.canReturnPurchase,
     required this.onReturnPurchase,
     this.onOpenAttachments,
+    this.onOpenConsumptions,
   });
 
   final List<Product> products;
+  final VoidCallback? onOpenConsumptions;
   final OpenTransactionPhotos? onOpenAttachments;
   final List<StockAddition> additions;
   final List<Sale> sales;
@@ -12998,6 +13105,14 @@ class _StockRecordsPageState extends State<StockRecordsPage> {
                               setState(() => section = selection.first),
                         ),
                       ),
+                      if (widget.onOpenConsumptions case final open?)
+                        Center(
+                          child: TextButton.icon(
+                            onPressed: open,
+                            icon: const Icon(_consumptionIcon),
+                            label: const Text('Consommations internes'),
+                          ),
+                        ),
                       CheckboxListTile(
                         value: filtering,
                         title: const Text('Filtrer cette section'),
@@ -21143,7 +21258,7 @@ class MultiImageInput extends StatelessWidget {
   });
   final List<Uint8List> images;
   final String label;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final ValueChanged<int> onRemove;
   final bool showPreviews;
   final VoidCallback? onPreview;

@@ -98,7 +98,7 @@ extension _ValidationDraftDatabase on AppDatabase {
       );
     }
     final previews = type.hasAttachments && (canViewPhotos || remote == null)
-        ? _imagesFromJson(row['images'] as String? ?? '[]')
+        ? AppDatabase._imagesFromJson(row['images'] as String? ?? '[]')
         : const <Uint8List>[];
     return _ValidationDraft(
       type: type,
@@ -177,7 +177,7 @@ extension _ValidationDraftDatabase on AppDatabase {
       final row = {...draft.row, ...changes};
       if (draft.type.hasAttachments &&
           (removed.isNotEmpty || addedPhotos.isNotEmpty)) {
-        final original = _imagesFromJson(
+        final original = AppDatabase._imagesFromJson(
           draft.row['images'] as String? ?? '[]',
         );
         row['images'] = _imagesToJson([
@@ -243,6 +243,13 @@ extension _ValidationDraftDatabase on AppDatabase {
     return [
       for (final row in rows)
         jsonDecode(row['value'] as String) as Map<String, dynamic>,
+      if (cloudSync == null)
+        for (final row in await (await _database).query(
+          _consumptionTable,
+          orderBy: 'created_at DESC',
+          limit: 500,
+        ))
+          StockConsumption.fromRow(row)._localAudit,
     ];
   }
 }

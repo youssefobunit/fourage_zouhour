@@ -88,7 +88,10 @@ _SyncRow _encodeWorkshopRow(String table, _SyncRow row) => {
 
 SyncSnapshot _decodeWorkshopSnapshot(SyncSnapshot snapshot) {
   if (AppDatabase._syncTables.any(
-    (table) => table != 'catalog_families' && !snapshot.containsKey(table),
+    (table) =>
+        table != 'catalog_families' &&
+        table != _consumptionTable &&
+        !snapshot.containsKey(table),
   )) {
     throw const FormatException('La sauvegarde distante est incomplète.');
   }
