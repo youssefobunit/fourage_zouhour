@@ -10908,6 +10908,18 @@ class ProductDetailsPage extends StatelessWidget {
             0,
             (total, item) => total + stock(item.id) * item.kilogramsPerPiece,
           );
+    final depotRows = depots
+        .map((depot) {
+          final pieces = derivedProducts.isEmpty
+              ? depotStock(product.id, depot.id)
+              : derivedProducts.fold<int>(
+                  0,
+                  (total, item) => total + depotStock(item.id, depot.id),
+                );
+          return (depot: depot, pieces: pieces);
+        })
+        .where((row) => row.pieces > 0)
+        .toList();
 
     void openProduct(Product item) => Navigator.of(context).push(
       MaterialPageRoute(
@@ -11114,18 +11126,16 @@ class ProductDetailsPage extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(height: 8),
-                            ...depots.map((depot) {
-                              final pieces = derivedProducts.isEmpty
-                                  ? depotStock(product.id, depot.id)
-                                  : derivedProducts.fold<int>(
-                                      0,
-                                      (total, item) =>
-                                          total + depotStock(item.id, depot.id),
-                                    );
+                            if (depotRows.isEmpty)
+                              Text(
+                                'Aucun stock dans les dépôts.',
+                                style: TextStyle(color: _atelierMuted(context)),
+                              ),
+                            ...depotRows.map((row) {
                               return _InfoRow(
                                 icon: _WorkspaceIcons.stock,
-                                label: depot.name,
-                                value: productQuantityLabel(product, pieces),
+                                label: row.depot.name,
+                                value: productQuantityLabel(product, row.pieces),
                               );
                             }),
                             if (derivedProducts.isNotEmpty) ...[
@@ -13316,8 +13326,16 @@ class DepotsPage extends StatelessWidget {
   final VoidCallback onTransfer;
 
   @override
-  Widget build(BuildContext context) => Page(
-    child: Column(
+  Widget build(BuildContext context) {
+    final visibleDepots = depots
+        .where(
+          (depot) => products.any(
+            (product) => stock(product.id, depot.id) > 0,
+          ),
+        )
+        .toList();
+    return Page(
+      child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SectionHero(
@@ -13344,18 +13362,18 @@ class DepotsPage extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 16),
-        if (depots.isEmpty)
+        if (visibleDepots.isEmpty)
           const Empty(
             icon: _WorkspaceIcons.stock,
-            title: 'Aucun dépôt',
-            detail: 'Ajoutez un dépôt avant de répartir le stock.',
+            title: 'Aucun dépôt avec stock',
+            detail: 'Les dépôts vides ne sont pas affichés ici.',
           )
         else
           LayoutBuilder(
             builder: (context, constraints) => Wrap(
               spacing: 14,
               runSpacing: 14,
-              children: depots.map((depot) {
+              children: visibleDepots.map((depot) {
                 final pieces = products.fold(
                   0,
                   (total, product) => total + stock(product.id, depot.id),
@@ -13426,8 +13444,8 @@ class DepotsPage extends StatelessWidget {
             ),
           ),
       ],
-    ),
-  );
+    );
+  }
 }
 
 class DepotDetailsPage extends StatelessWidget {
@@ -13448,7 +13466,7 @@ class DepotDetailsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final stored = products
-        .where((product) => stock(product.id, depot.id) != 0)
+        .where((product) => stock(product.id, depot.id) > 0)
         .toList();
     return Scaffold(
       backgroundColor: Colors.transparent,

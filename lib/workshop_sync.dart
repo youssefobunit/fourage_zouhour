@@ -330,7 +330,9 @@ List<_SyncRow> _syncModels(Object? value) =>
         .toList();
 
 /// Merge the edits since the last verified download into the current cloud
-/// copy. A concurrent edit to the same field stays pending on both devices.
+/// copy. When both sides changed the same field, the local device wins. This
+/// keeps important edits (for example from the device used by Rkia) from
+/// being blocked by a conflict notification.
 SyncSnapshot _mergeWorkshopChanges(
   SyncSnapshot base,
   SyncSnapshot local,
@@ -363,9 +365,10 @@ List<_SyncRow> _mergeSyncRows(
 _SyncRow? _mergeSyncRow(_SyncRow? base, _SyncRow? local, _SyncRow? remote) {
   if (_syncEqual(local, base) || _syncEqual(local, remote)) return remote;
   if (_syncEqual(remote, base)) return local;
-  if (base == null || local == null || remote == null) {
-    throw const _SyncConflict();
-  }
+  // Deletions are also local changes: keep the local row when the remote side
+  // changed or deleted the same row concurrently.
+  if (local == null) return null;
+  if (remote == null || base == null) return local;
   return {
     ...remote,
     for (final field in {...base.keys, ...local.keys})
@@ -406,7 +409,8 @@ Object? _mergeSyncField(
       ),
     );
   }
-  throw const _SyncConflict();
+  // For scalar fields, prefer the local device when both sides changed it.
+  return local;
 }
 
 /// Old Windows releases did not remember the common ancestor. Import only

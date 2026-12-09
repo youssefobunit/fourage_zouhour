@@ -332,7 +332,7 @@ void main() {
   });
 
   test(
-    'conflicting edits are retained locally and never overwrite the server',
+    'conflicting edits prefer the local device and update the server',
     () async {
       await desktop.synchronizeWithCloud();
       await _seed(desktop, 'existing');
@@ -341,9 +341,9 @@ void main() {
       await desktop.updateProduct(_product('existing', 'Desktop'));
       await phone.updateProduct(_product('existing', 'Phone'));
       await desktop.synchronizeWithCloud();
-      await expectLater(phone.synchronizeWithCloud(), throwsException);
+      expect(await phone.synchronizeWithCloud(), isTrue);
       expect((await phone.loadWorkshop()).products.single.name, 'Phone');
-      expect(cloud.snapshot!['products']!.single['name'], 'Desktop');
+      expect(cloud.snapshot!['products']!.single['name'], 'Phone');
     },
   );
 
