@@ -13445,7 +13445,8 @@ class DepotsPage extends StatelessWidget {
             ),
           ),
       ],
-    );
+    ),
+  );
   }
 }
 
