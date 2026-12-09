@@ -7,8 +7,12 @@ class StockConsumption {
       productName = row['product_name'] as String,
       depotId = row['depot_id'] as String,
       depotName = row['depot_name'] as String,
-      machineId = row['machine_id'] as String,
-      machineName = row['machine_name'] as String,
+      machineId = (row['machine_id'] as String?)?.trim().isNotEmpty == true
+          ? (row['machine_id'] as String).trim()
+          : null,
+      machineName = (row['machine_name'] as String?)?.trim().isNotEmpty == true
+          ? (row['machine_name'] as String).trim()
+          : null,
       actorId = row['actor_id'] as String,
       actorName = row['actor_name'] as String,
       pieces = row['pieces'] as int,
@@ -18,7 +22,8 @@ class StockConsumption {
       images = AppDatabase._imagesFromJson(row['images'] as String);
 
   final String id, productId, productName, depotId, depotName;
-  final String machineId, machineName, actorId, actorName;
+  final String? machineId, machineName;
+  final String actorId, actorName;
   final int pieces, photoCount;
   final InventoryUnit unit;
   final DateTime createdAt;
@@ -36,7 +41,7 @@ class StockConsumption {
       'actor_name': actorName,
       'local': true,
       'record':
-          '$productName · $quantityLabel · $depotName → $machineName · $photoCount photo(s)',
+          '$productName · $quantityLabel · $depotName → ${machineName ?? 'Sans machine'} · $photoCount photo(s)',
     },
   };
 }
@@ -45,12 +50,30 @@ const _consumptionTable = 'stock_consumptions';
 const _consumptionPhotoLimit = 4;
 const _consumptionIcon = PhosphorIconsRegular.wrench;
 
+Future<void> _makeStockConsumptionMachineOptional(
+  DatabaseExecutor database,
+) async {
+  await database.execute(
+    'ALTER TABLE stock_consumptions RENAME TO stock_consumptions_v40',
+  );
+  await _createStockConsumptions(database);
+  await database.execute('''
+    INSERT INTO stock_consumptions
+      (id, product_id, product_name, depot_id, depot_name, machine_id, machine_name,
+       actor_id, actor_name, pieces, unit, created_at, photo_count, images)
+    SELECT id, product_id, product_name, depot_id, depot_name, machine_id, machine_name,
+       actor_id, actor_name, pieces, unit, created_at, photo_count, images
+    FROM stock_consumptions_v40
+  ''');
+  await database.execute('DROP TABLE stock_consumptions_v40');
+}
+
 Future<void> _createStockConsumptions(DatabaseExecutor database) =>
     database.execute('''
   CREATE TABLE IF NOT EXISTS stock_consumptions (
     id TEXT PRIMARY KEY, product_id TEXT NOT NULL, product_name TEXT NOT NULL,
     depot_id TEXT NOT NULL, depot_name TEXT NOT NULL,
-    machine_id TEXT NOT NULL, machine_name TEXT NOT NULL,
+    machine_id TEXT, machine_name TEXT,
     actor_id TEXT NOT NULL, actor_name TEXT NOT NULL,
     pieces INTEGER NOT NULL CHECK (pieces > 0), unit TEXT NOT NULL,
     created_at INTEGER NOT NULL, photo_count INTEGER NOT NULL CHECK (photo_count BETWEEN 1 AND 4),
@@ -64,7 +87,7 @@ extension StockConsumptionDatabase on AppDatabase {
     required AppUser actor,
     required String productId,
     required String depotId,
-    required String machineId,
+    String? machineId,
     required int pieces,
     required List<Uint8List> photos,
   }) async {
@@ -129,13 +152,15 @@ extension StockConsumptionDatabase on AppDatabase {
       final product = data.products
           .where((item) => item.id == productId)
           .firstOrNull;
-      final machine = data.machines
-          .where((item) => item.id == machineId && !item.temporary)
-          .firstOrNull;
+      final machine = machineId == null
+          ? null
+          : data.machines
+              .where((item) => item.id == machineId && !item.temporary)
+              .firstOrNull;
       final depot = data.depots.where((item) => item.id == depotId).firstOrNull;
-      if (product == null || depot == null || machine == null) {
+      if (product == null || depot == null || (machineId != null && machine == null)) {
         throw StateError(
-          'Le produit, le dépôt ou la machine est indisponible.',
+          'Le produit ou le dépôt est indisponible.',
         );
       }
       final inventory = DashboardInventory(
@@ -168,8 +193,8 @@ extension StockConsumptionDatabase on AppDatabase {
         'product_name': product.name,
         'depot_id': depot.id,
         'depot_name': depot.name,
-        'machine_id': machine.id,
-        'machine_name': machine.name,
+        'machine_id': machine?.id,
+        'machine_name': machine?.name,
         'actor_id': actor.id,
         'actor_name': actor.fullName,
         'pieces': pieces,
@@ -192,7 +217,7 @@ typedef _ConsumptionInput = ({
   String id,
   String productId,
   String depotId,
-  String machineId,
+  String? machineId,
   int pieces,
   List<Uint8List> photos,
 });
@@ -258,12 +283,11 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
     final pieces = int.tryParse(quantity.text.trim());
     if (productId == null ||
         depotId == null ||
-        machineId == null ||
         pieces == null ||
         pieces <= 0) {
       return message(
         context,
-        'Choisissez le produit, le dépôt, la machine et la quantité.',
+        'Choisissez le produit, le dépôt et la quantité.',
       );
     }
     if (photos.isEmpty) return message(context, 'Ajoutez au moins une photo.');
@@ -279,7 +303,7 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
         id: id,
         productId: productId!,
         depotId: depotId!,
-        machineId: machineId!,
+        machineId: machineId,
         pieces: pieces,
         photos: List.unmodifiable(photos),
       ));
@@ -354,7 +378,7 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
                       setState(() => depotId = selected.firstOrNull),
                 ),
               SearchChoiceField(
-                label: 'Machine *',
+                label: 'Machine (facultatif)',
                 options: _choices(
                   widget.machines,
                   (item) => item.id,
@@ -426,7 +450,7 @@ class _StockConsumptionHistory extends StatelessWidget {
                   leading: const Icon(_consumptionIcon),
                   title: Text('${item.productName} · −${item.quantityLabel}'),
                   subtitle: Text(
-                    '${item.depotName} → ${item.machineName}\n'
+                    '${item.depotName} → ${item.machineName ?? 'Sans machine'}\n'
                     '${item.actorName} · ${dateText(item.createdAt)}\n'
                     '${item.reference} · ${item.photoCount} photo(s)',
                   ),

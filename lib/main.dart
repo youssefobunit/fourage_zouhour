@@ -2205,7 +2205,7 @@ class AppDatabase {
   Future<Database> _open() async {
     final database = await openDatabase(
       _databasePath ?? join(await getDatabasesPath(), _databaseName),
-      version: 40,
+      version: 41,
       onCreate: (database, version) async {
         await database.execute(
           "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL, full_name TEXT NOT NULL, admin INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'operator', roles TEXT NOT NULL DEFAULT '[\"operator\"]', allowed_pages TEXT NOT NULL DEFAULT '[]', writable_pages TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', leave_until INTEGER, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, is_private_owner INTEGER NOT NULL DEFAULT 0)",
@@ -2571,6 +2571,9 @@ class AppDatabase {
         if (oldVersion < 38) await _addProductionRoles(database);
         if (oldVersion < 39) await _addCatalogProductMetadata(database);
         if (oldVersion < 40) await _createStockConsumptions(database);
+        if (oldVersion < 41) {
+          await _makeStockConsumptionMachineOptional(database);
+        }
       },
     );
     await database.insert('depots', const {
@@ -6437,8 +6440,8 @@ class _ForageHomeState extends State<ForageHome> {
     }
     final availableProducts = products.where((item) => stock(item.id) > 0).toList();
     final workshopMachines = machines.where((item) => !item.temporary).toList();
-    if (availableProducts.isEmpty || workshopMachines.isEmpty) {
-      return message(context, 'Un produit en stock et une machine sont nécessaires.');
+    if (availableProducts.isEmpty) {
+      return message(context, 'Un produit en stock est nécessaire.');
     }
     final saved = await Navigator.push<bool>(
       context,
@@ -14896,24 +14899,54 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
     required String Function(T) label,
   }) async {
     T? selected;
+    var filter = '';
     return showDialog<T>(
       context: context,
       builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text(title),
-          content: LiquidSelectFormField<T>(
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Élément'),
-            items: values
-                .map(
-                  (value) => DropdownMenuItem(
-                    value: value,
-                    child: Text(label(value), overflow: TextOverflow.ellipsis),
+        builder: (context, setDialogState) {
+          final visible = values
+              .where(
+                (value) => label(value).toLowerCase().contains(
+                  filter.trim().toLowerCase(),
+                ),
+              )
+              .toList();
+          return AlertDialog(
+            title: Text(title),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    autofocus: true,
+                    onChanged: (value) => setDialogState(() => filter = value),
+                    decoration: const InputDecoration(
+                      labelText: 'Rechercher',
+                      prefixIcon: Icon(PhosphorIconsRegular.magnifyingGlass),
+                    ),
                   ),
-                )
-                .toList(),
-            onChanged: (value) => setDialogState(() => selected = value),
-          ),
+                  const SizedBox(height: 12),
+                  LiquidSelectFormField<T>(
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Élément'),
+                    items: visible
+                        .map(
+                          (value) => DropdownMenuItem(
+                            value: value,
+                            child: Text(
+                              label(value),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) =>
+                        setDialogState(() => selected = value),
+                  ),
+                ],
+              ),
+            ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
@@ -14927,7 +14960,8 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
               child: const Text('Continuer'),
             ),
           ],
-        ),
+          );
+        },
       ),
     );
   }

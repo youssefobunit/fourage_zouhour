@@ -41,7 +41,7 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     required String id,
     required String productId,
     required String depotId,
-    required String machineId,
+    String? machineId,
     required int pieces,
     required List<String> photos,
   }) async {

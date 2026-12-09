@@ -6,8 +6,8 @@ create table if not exists public.forage_stock_consumptions (
   product_name text not null,
   depot_id text not null,
   depot_name text not null,
-  machine_id text not null,
-  machine_name text not null,
+  machine_id text,
+  machine_name text,
   actor_id uuid not null,
   actor_name text not null,
   pieces integer not null check (pieces > 0),
@@ -20,6 +20,10 @@ alter table public.forage_stock_consumptions enable row level security;
 revoke all on public.forage_stock_consumptions from public, anon, authenticated;
 create index if not exists forage_stock_consumptions_stock_idx
   on public.forage_stock_consumptions(product_id, depot_id);
+
+alter table public.forage_stock_consumptions
+  alter column machine_id drop not null,
+  alter column machine_name drop not null;
 
 -- Reconstruct the same stock amounts shown in the app from validated movements.
 create or replace function public.forage_snapshot_stock(p_snapshot jsonb)
@@ -194,9 +198,11 @@ begin
   else
     select p into product from jsonb_array_elements(workshop->'products') p where p->>'id' = p_product;
     select d into depot from jsonb_array_elements(workshop->'depots') d where d->>'id' = p_depot;
-    select m into machine from jsonb_array_elements(workshop->'machines') m
-    where m->>'id' = p_machine and coalesce(m->>'temporary', '0') = '0';
-    if product is null or depot is null or machine is null then
+    if p_machine is not null then
+      select m into machine from jsonb_array_elements(workshop->'machines') m
+      where m->>'id' = p_machine and coalesce(m->>'temporary', '0') = '0';
+    end if;
+    if product is null or depot is null or (p_machine is not null and machine is null) then
       raise exception 'Product, depot or machine unavailable' using errcode = '22023';
     end if;
     select s.pieces into available from public.forage_snapshot_stock(workshop) s
