@@ -65,7 +65,7 @@ void main() {
       );
       for (final label in [
         'Nom du produit *',
-        'Photo du produit *',
+        'Photo du produit (facultative)',
         'Catégorie *',
         'Modèle *',
         'Dépôt du stock initial *',

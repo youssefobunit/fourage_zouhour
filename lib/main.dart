@@ -16934,13 +16934,10 @@ class _ProductFormState extends State<ProductForm> {
     final model = category?.models
         .where((item) => item.id == modelId)
         .firstOrNull;
-    if (!validFields ||
-        (widget.initial == null && image == null) ||
-        category == null ||
-        model == null) {
+    if (!validFields || category == null || model == null) {
       message(
         context,
-        'Ajoutez une photo et remplissez les champs obligatoires.',
+        'Remplissez les champs obligatoires.',
       );
       return;
     }
@@ -17026,9 +17023,7 @@ class _ProductFormState extends State<ProductForm> {
                 secondFlex: 2,
                 first: ImageInput(
                   bytes: image,
-                  label: widget.initial == null
-                      ? 'Photo du produit *'
-                      : 'Photo du produit',
+                  label: 'Photo du produit (facultative)',
                   onTap: pick,
                 ),
                 second: Column(
