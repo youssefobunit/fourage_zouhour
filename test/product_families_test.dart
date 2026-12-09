@@ -452,7 +452,7 @@ void main() {
     expect(find.text('Catégorie *'), findsOne);
     await choose('Catégorie *', 'Forets');
     expect(find.text('Forets'), findsOne);
-    await choose('Modèle *', 'Série 1');
+    await choose('Modèle (facultatif)', 'Série 1');
     expect(find.text('Série 1'), findsOne);
     await choose('Catégorie *', 'Raccords');
     expect(find.text('Série 1'), findsNothing);

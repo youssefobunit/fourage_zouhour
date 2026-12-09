@@ -1237,7 +1237,7 @@ class ProductCreation {
 
   final Product product;
   final String categoryId;
-  final String modelId;
+  final String? modelId;
 }
 
 class Depot {
@@ -3322,7 +3322,7 @@ class AppDatabase {
   Future<ProductCategory> insertCatalogProduct(
     Product product,
     String categoryId,
-    String modelId,
+    String? modelId,
   ) async {
     return (await _database).transaction((transaction) async {
       final rows = await transaction.query(
@@ -3332,7 +3332,7 @@ class AppDatabase {
       );
       if (rows.isEmpty) throw StateError('Catégorie introuvable.');
       final category = _categoryFromRow(rows.single);
-      if (!category.models.any((model) => model.id == modelId)) {
+      if (modelId != null && !category.models.any((model) => model.id == modelId)) {
         throw StateError('Modèle introuvable.');
       }
       await transaction.insert('products', _productToRow(product));
@@ -3356,7 +3356,8 @@ class AppDatabase {
           .where((category) => category.id == result.categoryId)
           .firstOrNull;
       if (destination == null ||
-          !destination.models.any((model) => model.id == result.modelId)) {
+          (result.modelId != null &&
+              !destination.models.any((model) => model.id == result.modelId))) {
         throw StateError(
           'La catégorie ou le modèle a changé. Rouvrez le produit.',
         );
@@ -16949,10 +16950,7 @@ class _ProductFormState extends State<ProductForm> {
   void save() {
     final validFields = form.currentState?.validate() ?? false;
     final category = selectedCategory;
-    final model = category?.models
-        .where((item) => item.id == modelId)
-        .firstOrNull;
-    if (!validFields || category == null || model == null) {
+    if (!validFields || category == null) {
       message(
         context,
         'Remplissez les champs obligatoires.',
@@ -16963,7 +16961,7 @@ class _ProductFormState extends State<ProductForm> {
       context,
       ProductCreation(
         categoryId: category.id,
-        modelId: model.id,
+        modelId: modelId,
         product: Product(
           id:
               widget.initial?.id ??
@@ -17391,7 +17389,7 @@ class _ProductFormState extends State<ProductForm> {
           initialValue: modelId,
           isExpanded: true,
           decoration: const InputDecoration(
-            labelText: 'Modèle *',
+            labelText: 'Modèle (facultatif)',
             prefixIcon: Icon(PhosphorIconsRegular.stack, size: 19),
           ),
           items: [
@@ -17401,17 +17399,13 @@ class _ProductFormState extends State<ProductForm> {
           onChanged: models.isEmpty
               ? null
               : (value) => setState(() => modelId = value),
-          validator: (value) => models.any((model) => model.id == value)
-              ? null
-              : 'Choisissez un modèle.',
+          validator: (_) => null,
         ),
       ),
-      if (_categories.isEmpty || (category != null && models.isEmpty)) ...[
+      if (_categories.isEmpty) ...[
         const SizedBox(height: 8),
         Text(
-          _categories.isEmpty
-              ? 'Créez une catégorie et son modèle pour ajouter un produit.'
-              : 'Créez un modèle dans cette catégorie pour continuer.',
+          'Créez une catégorie pour ajouter un produit.',
         ),
         if (widget.onManageCatalog != null)
           TextButton(

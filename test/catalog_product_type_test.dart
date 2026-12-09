@@ -67,7 +67,7 @@ void main() {
         'Nom du produit *',
         'Photo du produit (facultative)',
         'Catégorie *',
-        'Modèle *',
+        'Modèle (facultatif)',
         'Dépôt du stock initial *',
         'Stock initial (pièces) *',
       ]) {
