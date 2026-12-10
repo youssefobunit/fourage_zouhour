@@ -16,6 +16,10 @@ class CloudSyncAccessDenied implements Exception {
   const CloudSyncAccessDenied();
 }
 
+class CloudSyncStockUnitsUpgradeRequired implements Exception {
+  const CloudSyncStockUnitsUpgradeRequired();
+}
+
 abstract interface class CloudSyncClient {
   String? get accountId;
   Future<CloudWorkshop> read(String account, {String? knownRevision});
@@ -131,15 +135,48 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     SyncSnapshot snapshot, {
     required String? expectedRevision,
   }) async {
+    final SyncSnapshot payload = {...snapshot}..remove('stock_consumptions');
+    try {
+      return await _writeSnapshot(account, expectedRevision, payload);
+    } on PostgrestException catch (error) {
+      if (error.code != '22023' ||
+          error.message != 'Unknown field stock_unit') {
+        rethrow;
+      }
+      final products = payload['products'];
+      if (products == null ||
+          !products.any((product) => product.containsKey('stock_unit'))) {
+        rethrow;
+      }
+      // Older servers already interpret an omitted unit as pieces. Keep all
+      // pending edits when omitting the field would change a product's unit.
+      if (products.any(
+        (product) =>
+            product.containsKey('stock_unit') &&
+            product['stock_unit'] != 'piece',
+      )) {
+        throw const CloudSyncStockUnitsUpgradeRequired();
+      }
+      payload['products'] = [
+        for (final product in products)
+          Map<String, Object?>.of(product)..remove('stock_unit'),
+      ];
+      // The same revision check still protects this retry from concurrent writes.
+      return _writeSnapshot(account, expectedRevision, payload);
+    }
+  }
+
+  Future<CloudWorkshop?> _writeSnapshot(
+    String account,
+    String? expectedRevision,
+    SyncSnapshot payload,
+  ) async {
     final response = await _client.rpc(
       'write_forage_sync',
       params: {
         'p_account': account,
         'p_expected_revision': expectedRevision,
-        'p_snapshot': {
-          for (final entry in snapshot.entries)
-            if (entry.key != 'stock_consumptions') entry.key: entry.value,
-        },
+        'p_snapshot': payload,
       },
     );
     return response == null ? null : _parseWorkshop(response);

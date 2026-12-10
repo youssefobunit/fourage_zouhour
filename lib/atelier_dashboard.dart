@@ -614,7 +614,7 @@ class _DashboardDepots extends StatelessWidget {
     return Column(
       spacing: 13,
       children: [
-        for (final depot in ordered) ...[
+        for (final depot in ordered.take(5)) ...[
           Row(
             children: [
               Expanded(

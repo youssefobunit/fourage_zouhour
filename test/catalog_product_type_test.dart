@@ -33,14 +33,14 @@ void main() {
     await tester.pumpAndSettle();
     for (final label in [
       'Tôles',
-      'Tôles crépinées',
       'Tube TRS',
       'Tube PVC',
-      'Foret',
       'Autre',
     ]) {
       expect(find.text(label), findsOneWidget);
     }
+    expect(find.text('Tôles crépinées'), findsNothing);
+    expect(find.text('Foret'), findsNothing);
     expect(find.text('Produit standard'), findsNothing);
     await tester.tap(find.text('Autre'));
     await tester.pumpAndSettle();
@@ -69,7 +69,11 @@ void main() {
         'Catégorie *',
         'Modèle (facultatif)',
         'Dépôt du stock initial *',
-        'Stock initial (pièces) *',
+        if (type == CatalogProductType.other) ...[
+          'Quantité initiale *',
+          'Unité *',
+        ] else
+          'Stock initial (pièces) *',
       ]) {
         expect(find.text(label), findsOneWidget);
       }

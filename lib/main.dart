@@ -5700,11 +5700,25 @@ class _ForageHomeState extends State<ForageHome> {
       );
     } on CloudSyncAccessDenied {
       if (mounted) widget.onLogout();
+    } on CloudSyncStockUnitsUpgradeRequired {
+      _showSyncNotice(
+        'Le serveur doit être mis à jour pour synchroniser les unités de stock. Vos modifications restent sur cet appareil.',
+        showStatus,
+      );
     } on PostgrestException catch (error) {
       _showSyncNotice(
-        error.code == 'PGRST202'
-            ? 'La synchronisation attend la mise à jour du serveur.'
-            : 'Le serveur a refusé la synchronisation. Les modifications restent sur cet appareil.',
+        switch ((error.code, error.message)) {
+          ('PGRST202', _) =>
+            'La synchronisation attend la mise à jour du serveur.',
+          ('42501', _) =>
+            'Le serveur a refusé l’écriture pour ce compte ou cet appareil. Vos modifications restent sur cet appareil.',
+          ('23514', 'Available stock has changed') =>
+            'Le stock disponible a changé. Vos modifications restent sur cet appareil.',
+          ('22023', _) =>
+            'Des données ont été rejetées par le serveur (22023). Vos modifications restent sur cet appareil.',
+          _ =>
+            'Le serveur a refusé la synchronisation. Les modifications restent sur cet appareil.',
+        },
         showStatus,
       );
     } catch (_) {
@@ -10826,6 +10840,8 @@ class _ProductsPageState extends State<ProductsPage> {
           CatalogProductBrowser(
             key: ValueKey((categoryId, search.text.trim().toLowerCase())),
             products: filteredProducts,
+            stockProducts: widget.products,
+            stock: widget.stock,
             categories: widget.categories,
             catalogFamilies: widget.catalogFamilies,
             showEmptyCategories: !hasFilters,
@@ -12254,6 +12270,7 @@ class StockPage extends StatelessWidget {
           const SizedBox(height: 10),
           CatalogProductBrowser(
             products: products,
+            stock: stock,
             categories: categories,
             catalogFamilies: catalogFamilies,
             buildProducts: (items) => Column(
@@ -16885,6 +16902,13 @@ class _DepotFormState extends State<DepotForm> {
 class ProductKindPage extends StatelessWidget {
   const ProductKindPage({super.key});
 
+  static const _types = [
+    CatalogProductType.sheet,
+    CatalogProductType.trsTube,
+    CatalogProductType.pvcTube,
+    CatalogProductType.other,
+  ];
+
   @override
   Widget build(BuildContext context) => FormShell(
     title: 'Type de produit',
@@ -16892,7 +16916,7 @@ class ProductKindPage extends StatelessWidget {
     subtitle: 'Choisissez le type avant de renseigner le produit.',
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: CatalogProductType.values
+      children: _types
           .map(
             (type) => Padding(
               padding: const EdgeInsets.only(bottom: 12),
@@ -16903,14 +16927,12 @@ class ProductKindPage extends StatelessWidget {
                   padding: const EdgeInsets.all(16),
                   child: Row(
                     children: [
-                      Icon(switch (type) {
-                        CatalogProductType.sheet => Icons.layers_outlined,
-                        CatalogProductType.perforatedSheet => Icons.grid_on,
-                        CatalogProductType.trsTube || CatalogProductType.pvcTube =>
-                          _WorkspaceIcons.products,
-                        CatalogProductType.drillBit => Icons.architecture_outlined,
-                        CatalogProductType.other => _WorkspaceIcons.products,
-                      }, color: Theme.of(context).colorScheme.primary),
+                      Icon(
+                        type == CatalogProductType.sheet
+                            ? Icons.layers_outlined
+                            : _WorkspaceIcons.products,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Text(
@@ -19602,6 +19624,8 @@ class CatalogProductBrowser extends StatefulWidget {
     required this.categories,
     this.catalogFamilies = const [],
     required this.buildProducts,
+    this.stock,
+    this.stockProducts,
     this.initialProductId,
     this.showEmptyCategories = false,
   });
@@ -19610,6 +19634,10 @@ class CatalogProductBrowser extends StatefulWidget {
   final List<ProductCategory> categories;
   final List<CatalogFamily> catalogFamilies;
   final Widget Function(List<Product> products) buildProducts;
+  final int Function(String productId)? stock;
+
+  /// The full inventory when the displayed products are filtered.
+  final List<Product>? stockProducts;
   final String? initialProductId;
   final bool showEmptyCategories;
 
@@ -19625,7 +19653,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
   List<_CatalogGroup> get groups => _catalogGroups(
     widget.categories,
     widget.catalogFamilies,
-    products: widget.products,
+    products: widget.stockProducts ?? widget.products,
   );
 
   @override
@@ -19655,6 +19683,10 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
   @override
   Widget build(BuildContext context) {
     final availableIds = widget.products.map(_catalogMembershipId).toSet();
+    final stock = widget.stock;
+    final totals = stock == null
+        ? null
+        : _CatalogStockTotals(widget.stockProducts ?? widget.products, stock);
     final allGroups = groups;
     final family = allGroups.where((group) => group.id == familyId).firstOrNull;
     if (family == null) {
@@ -19667,6 +19699,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
             _CatalogGroupCard(
               name: group.name,
               image: group.sections.single.category.image,
+              stockLabel: totals?.label(group.sections.single.productIds),
               onTap: () => setState(() {
                 familyId = group.id;
                 categoryId = group.sections.single.category.id;
@@ -19708,6 +19741,11 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
           [section?.category.name ?? family.name, ?model?.name].join(' · '),
           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
         ),
+        if (totals != null && section != null)
+          Text(
+            totals.label(members ?? section.productIds),
+            style: TextStyle(color: _atelierMuted(context)),
+          ),
         const SizedBox(height: 10),
         if (model != null)
           if (products.isEmpty)
@@ -19726,6 +19764,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
                     name: item.name,
                     icon: _WorkspaceIcons.products,
                     image: item.image,
+                    stockLabel: totals?.label(item.productIds),
                     onTap: () => setState(() => modelId = item.id),
                   ),
             ])
@@ -19739,6 +19778,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
                 _CatalogGroupCard(
                   name: item.category.name,
                   image: item.category.image,
+                  stockLabel: totals?.label(item.productIds),
                   onTap: () => setState(() {
                     categoryId = item.category.id;
                     modelId = null;
@@ -19772,12 +19812,14 @@ class _CatalogGroupCard extends StatelessWidget {
     required this.onTap,
     this.icon = _WorkspaceIcons.categories,
     this.image,
+    this.stockLabel,
   });
 
   final String name;
   final VoidCallback onTap;
   final IconData icon;
   final Uint8List? image;
+  final String? stockLabel;
 
   @override
   Widget build(BuildContext context) => InkWell(
@@ -19805,6 +19847,15 @@ class _CatalogGroupCard extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontWeight: FontWeight.w900),
         ),
+        if (stockLabel case final label?)
+          Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: _atelierMuted(context), fontSize: 12),
+            ),
+          ),
       ],
     ),
   );

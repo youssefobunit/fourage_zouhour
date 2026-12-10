@@ -555,6 +555,47 @@ String _catalogMembershipId(Product product) =>
     ? product.parentProductId!
     : product.id;
 
+class _CatalogStockTotals {
+  _CatalogStockTotals(List<Product> products, int Function(String) stock) {
+    final templateIds = {
+      for (final product in products)
+        if (product.isManufacturedVariant) product.parentProductId!,
+    };
+    for (final product in products) {
+      // A template's displayed stock comes from its manufactured variants.
+      if (templateIds.contains(product.id)) continue;
+      final unit = product.isOther
+          ? product.stockUnit
+          : product.hoseManagedByMeter
+          ? InventoryUnit.meter
+          : InventoryUnit.piece;
+      final totals = _byMembership.putIfAbsent(
+        _catalogMembershipId(product),
+        () => {},
+      );
+      final amount = stock(product.id);
+      totals[unit] = (totals[unit] ?? 0) + amount;
+    }
+  }
+
+  final _byMembership = <String, Map<InventoryUnit, int>>{};
+
+  String label(Iterable<String> ids) {
+    final totals = <InventoryUnit, int>{};
+    for (final id in ids) {
+      _byMembership[id]?.forEach((unit, quantity) {
+        totals[unit] = (totals[unit] ?? 0) + quantity;
+      });
+    }
+    final parts = [
+      for (final unit in InventoryUnit.values)
+        if (totals[unit] case final quantity?)
+          '$quantity ${unit.shortLabel}',
+    ];
+    return 'Stock total : ${parts.isEmpty ? '0' : parts.join(' · ')}';
+  }
+}
+
 Map<String, String> _choices<T>(
   Iterable<T> values,
   String Function(T) id,

@@ -217,6 +217,69 @@ void main() {
     },
   );
 
+  testWidgets('catalogue totals include variants and preserve stock units', (
+    tester,
+  ) async {
+    final template = catalogItem('template', 'TEMPLATE');
+    final variant = catalogItem('variant', 'VARIANT', parentId: template.id);
+    final weighted = catalogItem(
+      'weighted',
+      'WEIGHTED',
+      stockUnit: forage.InventoryUnit.kilogram,
+    );
+    final otherModel = catalogItem('other', 'OTHER');
+    const availableStock = {
+      'template': 100,
+      'variant': 12,
+      'weighted': 8,
+      'other': 3,
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: forage.CatalogProductBrowser(
+            products: [template],
+            stockProducts: [template, variant, weighted, otherModel],
+            stock: (id) => availableStock[id]!,
+            categories: [
+              forage.ProductCategory(
+                id: 'consumables',
+                name: 'Consommables',
+                image: Uint8List(0),
+                productIds: [template.id, weighted.id, otherModel.id],
+                models: [
+                  forage.ProductModel(
+                    id: 'first',
+                    name: 'Série A',
+                    productIds: [template.id, weighted.id],
+                  ),
+                  forage.ProductModel(
+                    id: 'second',
+                    name: 'Série B',
+                    productIds: [otherModel.id],
+                  ),
+                ],
+              ),
+            ],
+            buildProducts: (products) => Text(products.single.displayReference),
+          ),
+        ),
+      ),
+    );
+    const categoryTotal = 'Stock total : 15 pièce(s) · 8 kg';
+    const modelTotal = 'Stock total : 12 pièce(s) · 8 kg';
+    expect(find.text(categoryTotal), findsOneWidget);
+    await tester.tap(find.text('Consommables'));
+    await tester.pumpAndSettle();
+    expect(find.text(categoryTotal), findsOneWidget);
+    expect(find.text(modelTotal), findsOneWidget);
+    expect(find.text('Série B'), findsNothing);
+    await tester.tap(find.text('Série A'));
+    await tester.pumpAndSettle();
+    expect(find.text(modelTotal), findsOneWidget);
+    expect(find.text('TEMPLATE'), findsOneWidget);
+  });
+
   testWidgets(
     'opens a model within a category and retains unclassified products',
     (tester) async {
@@ -841,6 +904,7 @@ forage.Product catalogItem(
   String reference, {
   String? parentId,
   Uint8List? photo,
+  forage.InventoryUnit? stockUnit,
 }) => forage.Product(
   id: id,
   name: reference,
@@ -853,6 +917,8 @@ forage.Product catalogItem(
       ? forage.ProductKind.diameter
       : forage.ProductKind.manufactured,
   parentProductId: parentId,
+  catalogType: stockUnit == null ? null : forage.CatalogProductType.other,
+  stockUnit: stockUnit ?? forage.InventoryUnit.piece,
   image: photo,
   initialStock: 0,
   initialDepotId: 'general-depot',

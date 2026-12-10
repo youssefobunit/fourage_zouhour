@@ -128,6 +128,13 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1440, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     var openedReviews = false;
+    var openedDepots = false;
+    const extraDepots = [
+      Depot(id: 'zone-1', name: 'Zone 1'),
+      Depot(id: 'zone-2', name: 'Zone 2'),
+      Depot(id: 'zone-3', name: 'Zone 3'),
+      Depot(id: 'zone-4', name: 'Zone 4'),
+    ];
     final user = AppUser(
       id: 'dashboard-admin',
       username: 'dashboard.admin',
@@ -159,6 +166,7 @@ void main() {
               onValidation: () {},
               onCategories: () {},
               onReviews: () => openedReviews = true,
+              onDepots: () => openedDepots = true,
               inventory: DashboardInventory(
                 products: const [
                   Product(
@@ -177,6 +185,7 @@ void main() {
                 depots: const [
                   Depot(id: 'main', name: 'Dépôt principal'),
                   Depot(id: 'north', name: 'Dépôt nord'),
+                  ...extraDepots,
                 ],
                 additions: [
                   for (final (amount, draft) in [(8, false), (50, true)])
@@ -230,8 +239,27 @@ void main() {
     expect(find.text('Suivez votre stock et vos opérations.'), findsOneWidget);
     expect(find.text('Évolution du stock'), findsOneWidget);
     expect(find.text('Stock par dépôt'), findsOneWidget);
+    final depotNames = {
+      'Dépôt principal',
+      'Dépôt nord',
+      for (final depot in extraDepots) depot.name,
+    };
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is LinearProgressIndicator &&
+            depotNames.contains(widget.semanticsLabel),
+      ),
+      findsNWidgets(5),
+    );
+    final seeDepots = find.text('Voir les dépôts');
+    await tester.ensureVisible(seeDepots);
+    await tester.tap(seeDepots);
+    expect(openedDepots, isTrue);
     expect(find.text('Mouvements récents'), findsOneWidget);
-    await tester.tap(find.text('7 jours'));
+    final week = find.text('7 jours');
+    await tester.ensureVisible(week);
+    await tester.tap(week);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('atelier-overview')), findsOneWidget);
     final overview = find.byKey(const ValueKey('atelier-overview'));
