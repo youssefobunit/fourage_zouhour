@@ -1305,7 +1305,7 @@ extension ProductKindLabel on ProductKind {
 
 }
 
-enum InventoryUnit { piece, meter, centimeter, kilogram, litre }
+enum InventoryUnit { piece, meter, centimeter, kilogram, litre, tonne }
 
 extension InventoryUnitLabel on InventoryUnit {
   String get label => switch (this) {
@@ -1314,6 +1314,7 @@ extension InventoryUnitLabel on InventoryUnit {
     InventoryUnit.centimeter => 'Centimètre',
     InventoryUnit.kilogram => 'Kilogramme',
     InventoryUnit.litre => 'litre',
+    InventoryUnit.tonne => 'Tonne',
   };
 
   String get shortLabel => switch (this) {
@@ -1322,11 +1323,16 @@ extension InventoryUnitLabel on InventoryUnit {
     InventoryUnit.centimeter => 'cm',
     InventoryUnit.kilogram => 'kg',
     InventoryUnit.litre => 'L',
+    InventoryUnit.tonne => 't',
   };
 }
 
-String formatQuantity(double value, InventoryUnit unit) =>
-    '${formatNumber(value)} ${unit.shortLabel}';
+String formatQuantity(double value, InventoryUnit unit) {
+  if (unit == InventoryUnit.kilogram && value.abs() >= 1000) {
+    return '${formatNumber(value / 1000)} t';
+  }
+  return '${formatNumber(value)} ${unit.shortLabel}';
+}
 
 int piecesForQuantity(Product product, double quantity, InventoryUnit unit) {
   // For an "Autre" product the selected unit is the inventory unit itself,
@@ -1343,6 +1349,7 @@ int piecesForQuantity(Product product, double quantity, InventoryUnit unit) {
     // A litre is a direct inventory unit when selected for an "Autre"
     // product. Keep a safe one-to-one fallback for legacy product types.
     InventoryUnit.litre => 1.0,
+    InventoryUnit.tonne => 1.0,
   };
   if (quantity <= 0 || perPiece <= 0) return 0;
   return (quantity / perPiece).ceil();
@@ -6133,7 +6140,7 @@ class _ForageHomeState extends State<ForageHome> {
     );
   }
 
-  Future<void> addProduct() async {
+  Future<void> addProduct({String? categoryId, String? modelId}) async {
     if (!widget.user.canWritePage(AppPage.products)) {
       return forbidden('Seul l’administrateur peut ajouter un produit.');
     }
@@ -6148,6 +6155,8 @@ class _ForageHomeState extends State<ForageHome> {
         builder: (_) => ProductForm(
           kind: type.kind,
           catalogType: type,
+          initialCategoryId: categoryId,
+          initialModelId: modelId,
           depots: depots,
           categories: categories,
           catalogFamilies: catalogFamilies,
@@ -7964,6 +7973,10 @@ class _ForageHomeState extends State<ForageHome> {
           onAddCategory: addCategory,
           onEditCategory: editCategory,
           onSaveModel: saveCatalogModel,
+          onAddProduct: (category, model) => addProduct(
+            categoryId: category.id,
+            modelId: model.id,
+          ),
         ),
       ),
     ),
@@ -13408,10 +13421,6 @@ class DepotsPage extends StatelessWidget {
                     )
                     .where((item) => item.quantity > 0)
                     .toList();
-                final pieces = storedProducts.fold<int>(
-                  0,
-                  (total, item) => total + item.quantity,
-                );
                 return SizedBox(
                   width: constraints.maxWidth < 540
                       ? constraints.maxWidth
@@ -13452,7 +13461,7 @@ class DepotsPage extends StatelessWidget {
                                     ),
                                     const SizedBox(height: 4),
                                     Text(
-                                      '$pieces pièce(s) · ${storedProducts.length} produit(s)',
+                                      '${storedProducts.length} produit(s)',
                                       style: TextStyle(
                                         color: _atelierMuted(context),
                                       ),
@@ -13594,10 +13603,13 @@ class DepotDetailsPage extends StatelessWidget {
                                   ),
                                 ),
                                 subtitle: Text(
-                                  '${formatNumber(stock(product.id, depot.id) * product.lengthMeters)} m',
+                                  productSpecification(product),
                                 ),
                                 trailing: Text(
-                                  '${stock(product.id, depot.id)} pièces',
+                                  productQuantityLabel(
+                                    product,
+                                    stock(product.id, depot.id),
+                                  ),
                                   style: const TextStyle(
                                     fontWeight: FontWeight.w900,
                                   ),
@@ -13677,7 +13689,7 @@ class _DepotProductPreview extends StatelessWidget {
           const SizedBox(width: 6),
           Flexible(
             child: Text(
-              '${product.displayReference} · $quantity',
+              '${product.displayReference} · ${productQuantityLabel(product, quantity)}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
@@ -16902,6 +16914,8 @@ class ProductForm extends StatefulWidget {
     required this.categories,
     this.catalogFamilies = const [],
     this.catalogType,
+    this.initialCategoryId,
+    this.initialModelId,
     this.onManageCatalog,
     this.initial,
   });
@@ -16911,6 +16925,8 @@ class ProductForm extends StatefulWidget {
   final List<ProductCategory> categories;
   final List<CatalogFamily> catalogFamilies;
   final CatalogProductType? catalogType;
+  final String? initialCategoryId;
+  final String? initialModelId;
   final Future<List<ProductCategory>> Function()? onManageCatalog;
 
   @override
@@ -16948,7 +16964,11 @@ class _ProductFormState extends State<ProductForm> {
   void initState() {
     super.initState();
     final initial = widget.initial;
-    if (initial == null) return;
+    if (initial == null) {
+      categoryId = widget.initialCategoryId;
+      modelId = widget.initialModelId;
+      return;
+    }
     productNameInput.text = initial.name;
     reference.text = initial.reference;
     lengthUnit = initial.lengthUnit;
@@ -17994,7 +18014,14 @@ class _SaleFormState extends State<SaleForm> {
     if (product?.catalogType == CatalogProductType.drillBit) {
       return const [InventoryUnit.piece];
     }
-    if (product?.isHose != true) return InventoryUnit.values;
+    if (product?.isHose != true) {
+      return const [
+        InventoryUnit.piece,
+        InventoryUnit.meter,
+        InventoryUnit.centimeter,
+        InventoryUnit.kilogram,
+      ];
+    }
     return product!.hoseManagedByMeter
         ? const [InventoryUnit.meter]
         : const [InventoryUnit.piece];
@@ -18303,7 +18330,14 @@ class _StockFormState extends State<StockForm> {
     if (product?.catalogType == CatalogProductType.drillBit) {
       return const [InventoryUnit.piece];
     }
-    if (product?.isHose != true) return InventoryUnit.values;
+    if (product?.isHose != true) {
+      return const [
+        InventoryUnit.piece,
+        InventoryUnit.meter,
+        InventoryUnit.centimeter,
+        InventoryUnit.kilogram,
+      ];
+    }
     return product!.hoseManagedByMeter
         ? const [InventoryUnit.meter]
         : const [InventoryUnit.piece];
@@ -21639,7 +21673,7 @@ String formatWeight(num kilograms) => kilograms >= 1000
 
 String productQuantityLabel(Product product, int quantity) {
   if (product.isOther) {
-    return '$quantity ${product.stockUnit.shortLabel}';
+    return formatQuantity(quantity.toDouble(), product.stockUnit);
   }
   if (product.hoseManagedByMeter) {
     return '$quantity m';

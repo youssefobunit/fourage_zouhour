@@ -201,6 +201,8 @@ extension StockConsumptionDatabase on AppDatabase {
         'unit':
             (product.hoseManagedByMeter
                     ? InventoryUnit.meter
+                    : product.isOther
+                    ? product.stockUnit
                     : InventoryUnit.piece)
                 .name,
         'created_at': DateTime.now().millisecondsSinceEpoch,
@@ -396,7 +398,9 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
                   LengthLimitingTextInputFormatter(10),
                 ],
                 decoration: InputDecoration(
-                  labelText: product?.hoseManagedByMeter == true
+                  labelText: product?.isOther == true
+                      ? 'Quantité (${product!.stockUnit.shortLabel}) *'
+                      : product?.hoseManagedByMeter == true
                       ? 'Quantité (m) *'
                       : 'Quantité (pièces) *',
                 ),

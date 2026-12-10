@@ -9,6 +9,7 @@ class CatalogFamiliesPage extends StatefulWidget {
     required this.onEditCategory,
     this.loadProducts,
     this.onSaveModel,
+    this.onAddProduct,
   });
 
   final List<ProductCategory> Function() loadCategories;
@@ -17,6 +18,7 @@ class CatalogFamiliesPage extends StatefulWidget {
   final Future<void> Function(ProductCategory) onEditCategory;
   final List<Product> Function()? loadProducts;
   final Future<void> Function(String, ProductModel)? onSaveModel;
+  final Future<void> Function(ProductCategory, ProductModel)? onAddProduct;
 
   @override
   State<CatalogFamiliesPage> createState() => _CatalogFamiliesPageState();
@@ -42,6 +44,9 @@ class _CatalogFamiliesPageState extends State<CatalogFamiliesPage> {
           category: category,
           initial: model,
           products: products,
+          onAddProduct: model == null || widget.onAddProduct == null
+              ? null
+              : () => widget.onAddProduct!(category, model),
         ),
       ),
     );
@@ -122,10 +127,25 @@ class _CatalogFamiliesPageState extends State<CatalogFamiliesPage> {
                         subtitle: Text('${model.productIds.length} produit(s)'),
                         children: [
                           if (widget.admin && widget.onSaveModel != null)
-                            TextButton.icon(
-                              icon: const Icon(PhosphorIconsRegular.pencilSimple),
-                              label: const Text('Modifier le modèle'),
-                              onPressed: () => editModel(category, model),
+                            Wrap(
+                              spacing: 8,
+                              children: [
+                                TextButton.icon(
+                                  icon: const Icon(Icons.add),
+                                  label: const Text('Ajouter un produit'),
+                                  onPressed: widget.onAddProduct == null
+                                      ? null
+                                      : () async {
+                                          await widget.onAddProduct!(category, model);
+                                          if (mounted) setState(() {});
+                                        },
+                                ),
+                                TextButton.icon(
+                                  icon: const Icon(PhosphorIconsRegular.pencilSimple),
+                                  label: const Text('Modifier le modèle'),
+                                  onPressed: () => editModel(category, model),
+                                ),
+                              ],
                             ),
                           for (final id in model.productIds)
                             if (products[id] case final product?)
@@ -150,11 +170,13 @@ class _CatalogModelEditor extends StatefulWidget {
     required this.category,
     required this.initial,
     required this.products,
+    this.onAddProduct,
   });
 
   final ProductCategory category;
   final ProductModel? initial;
   final List<Product> products;
+  final Future<void> Function()? onAddProduct;
 
   @override
   State<_CatalogModelEditor> createState() => _CatalogModelEditorState();
@@ -259,6 +281,21 @@ class _CatalogModelEditorState extends State<_CatalogModelEditor> {
               const SizedBox(height: 8),
               const Text(
                 'Les produits sélectionnés sont déplacés vers ce modèle.',
+              ),
+            ],
+            if (widget.onAddProduct != null) ...[
+              const SizedBox(height: 8),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  onPressed: () async {
+                    final navigator = Navigator.of(context);
+                    await widget.onAddProduct!();
+                    if (mounted) navigator.pop();
+                  },
+                  icon: const Icon(Icons.add),
+                  label: const Text('Ajouter un nouveau produit à ce modèle'),
+                ),
               ),
             ],
             const SizedBox(height: 16),
