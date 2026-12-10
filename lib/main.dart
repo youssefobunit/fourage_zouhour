@@ -1131,6 +1131,7 @@ class Product {
     this.productionOutput,
     this.catalogType,
     this.note,
+    this.stockUnit = InventoryUnit.piece,
   });
   final String id;
   final String name;
@@ -1174,6 +1175,10 @@ class Product {
   final bool? productionOutput;
   final CatalogProductType? catalogType;
   final String? note;
+
+  /// Unit used to count stock for products entered as "Autre".
+  /// Older products default to pieces for backwards compatibility.
+  final InventoryUnit stockUnit;
 
   double get lengthInChosenUnit => lengthMeters / lengthUnit.metres;
   bool get manufactured => kind == ProductKind.manufactured;
@@ -1300,7 +1305,7 @@ extension ProductKindLabel on ProductKind {
 
 }
 
-enum InventoryUnit { piece, meter, centimeter, kilogram }
+enum InventoryUnit { piece, meter, centimeter, kilogram, litre }
 
 extension InventoryUnitLabel on InventoryUnit {
   String get label => switch (this) {
@@ -1308,6 +1313,7 @@ extension InventoryUnitLabel on InventoryUnit {
     InventoryUnit.meter => 'Mètre',
     InventoryUnit.centimeter => 'Centimètre',
     InventoryUnit.kilogram => 'Kilogramme',
+    InventoryUnit.litre => 'litre',
   };
 
   String get shortLabel => switch (this) {
@@ -1315,6 +1321,7 @@ extension InventoryUnitLabel on InventoryUnit {
     InventoryUnit.meter => 'm',
     InventoryUnit.centimeter => 'cm',
     InventoryUnit.kilogram => 'kg',
+    InventoryUnit.litre => 'L',
   };
 }
 
@@ -1322,11 +1329,20 @@ String formatQuantity(double value, InventoryUnit unit) =>
     '${formatNumber(value)} ${unit.shortLabel}';
 
 int piecesForQuantity(Product product, double quantity, InventoryUnit unit) {
+  // For an "Autre" product the selected unit is the inventory unit itself,
+  // not a dimension used to convert a physical piece. Keep the existing
+  // integer stock representation while preserving the unit in movements.
+  if (product.isOther) {
+    return quantity <= 0 ? 0 : quantity.ceil();
+  }
   final perPiece = switch (unit) {
     InventoryUnit.piece => 1.0,
     InventoryUnit.meter => product.lengthMeters,
     InventoryUnit.centimeter => product.lengthMeters * 100,
     InventoryUnit.kilogram => product.kilogramsPerPiece,
+    // A litre is a direct inventory unit when selected for an "Autre"
+    // product. Keep a safe one-to-one fallback for legacy product types.
+    InventoryUnit.litre => 1.0,
   };
   if (quantity <= 0 || perPiece <= 0) return 0;
   return (quantity / perPiece).ceil();
@@ -2205,7 +2221,7 @@ class AppDatabase {
   Future<Database> _open() async {
     final database = await openDatabase(
       _databasePath ?? join(await getDatabasesPath(), _databaseName),
-      version: 41,
+      version: 42,
       onCreate: (database, version) async {
         await database.execute(
           "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL, full_name TEXT NOT NULL, admin INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'operator', roles TEXT NOT NULL DEFAULT '[\"operator\"]', allowed_pages TEXT NOT NULL DEFAULT '[]', writable_pages TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', leave_until INTEGER, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, is_private_owner INTEGER NOT NULL DEFAULT 0)",
@@ -2214,7 +2230,7 @@ class AppDatabase {
           'CREATE TABLE user_sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, logged_in_at INTEGER NOT NULL, logged_out_at INTEGER)',
         );
         await database.execute(
-          'CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT NOT NULL, reference TEXT NOT NULL DEFAULT \'\', width REAL NOT NULL, length_meters REAL NOT NULL, length_unit TEXT NOT NULL, thickness REAL NOT NULL, manufactured INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT \'standard\', diameter REAL, diameter_is_external INTEGER NOT NULL DEFAULT 1, diameter_calculated_from_dimensions INTEGER NOT NULL DEFAULT 0, hose_unit TEXT NOT NULL DEFAULT \'piece\', meters_per_piece REAL, initial_stock INTEGER NOT NULL, initial_depot_id TEXT NOT NULL DEFAULT \'general-depot\', material_type TEXT NOT NULL DEFAULT \'steel\', image BLOB, parent_product_id TEXT)',
+          'CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT NOT NULL, reference TEXT NOT NULL DEFAULT \'\', width REAL NOT NULL, length_meters REAL NOT NULL, length_unit TEXT NOT NULL, thickness REAL NOT NULL, manufactured INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT \'standard\', diameter REAL, diameter_is_external INTEGER NOT NULL DEFAULT 1, diameter_calculated_from_dimensions INTEGER NOT NULL DEFAULT 0, hose_unit TEXT NOT NULL DEFAULT \'piece\', meters_per_piece REAL, initial_stock INTEGER NOT NULL, initial_depot_id TEXT NOT NULL DEFAULT \'general-depot\', material_type TEXT NOT NULL DEFAULT \'steel\', image BLOB, parent_product_id TEXT, stock_unit TEXT NOT NULL DEFAULT \'piece\')',
         );
         await database.execute(
           "CREATE TABLE categories (id TEXT PRIMARY KEY, name TEXT NOT NULL, product_ids TEXT NOT NULL, image BLOB NOT NULL, families TEXT NOT NULL DEFAULT '[]')",
@@ -2573,6 +2589,14 @@ class AppDatabase {
         if (oldVersion < 40) await _createStockConsumptions(database);
         if (oldVersion < 41) {
           await _makeStockConsumptionMachineOptional(database);
+        }
+        if (oldVersion < 42) {
+          await _addColumnIfMissing(
+            database,
+            table: 'products',
+            column: 'stock_unit',
+            definition: "stock_unit TEXT NOT NULL DEFAULT 'piece'",
+          );
         }
       },
     );
@@ -3977,6 +4001,7 @@ class AppDatabase {
     'production_output': product.productionOutput == null ? null : (product.productionOutput! ? 1 : 0),
     'catalog_type': product.catalogType?.name,
     'note': product.note,
+    'stock_unit': product.stockUnit.name,
   };
   Product _productFromRow(Map<String, Object?> row) => Product(
     id: row['id'] as String,
@@ -4011,6 +4036,9 @@ class AppDatabase {
     catalogType: CatalogProductType.values
         .where((type) => type.name == row['catalog_type']).firstOrNull,
     note: row['note'] as String?,
+    stockUnit: InventoryUnit.values.byName(
+      (row['stock_unit'] as String?) ?? InventoryUnit.piece.name,
+    ),
   );
 
   Map<String, Object?> _depotToRow(Depot depot) => {
@@ -13328,13 +13356,9 @@ class DepotsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final visibleDepots = depots
-        .where(
-          (depot) => products.any(
-            (product) => stock(product.id, depot.id) > 0,
-          ),
-        )
-        .toList();
+    // The depot index is an inventory of locations, so empty depots remain
+    // visible here. Product details apply their own stock > 0 filter.
+    final visibleDepots = depots.toList();
     return Page(
       child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -13366,8 +13390,8 @@ class DepotsPage extends StatelessWidget {
         if (visibleDepots.isEmpty)
           const Empty(
             icon: _WorkspaceIcons.stock,
-            title: 'Aucun dépôt avec stock',
-            detail: 'Les dépôts vides ne sont pas affichés ici.',
+            title: 'Aucun dépôt',
+            detail: 'Ajoutez un dépôt pour commencer à organiser le stock.',
           )
         else
           LayoutBuilder(
@@ -13375,9 +13399,18 @@ class DepotsPage extends StatelessWidget {
               spacing: 14,
               runSpacing: 14,
               children: visibleDepots.map((depot) {
-                final pieces = products.fold(
+                final storedProducts = products
+                    .map(
+                      (product) => (
+                        product: product,
+                        quantity: stock(product.id, depot.id),
+                      ),
+                    )
+                    .where((item) => item.quantity > 0)
+                    .toList();
+                final pieces = storedProducts.fold<int>(
                   0,
-                  (total, product) => total + stock(product.id, depot.id),
+                  (total, item) => total + item.quantity,
                 );
                 return SizedBox(
                   width: constraints.maxWidth < 540
@@ -13399,45 +13432,70 @@ class DepotsPage extends StatelessWidget {
                     ),
                     child: Glass(
                       padding: const EdgeInsets.all(14),
-                      child: Row(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          DepotImage(depot: depot, size: 62),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  depot.name,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w900,
-                                    fontSize: 17,
-                                  ),
+                          Row(
+                            children: [
+                              DepotImage(depot: depot, size: 62),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      depot.name,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w900,
+                                        fontSize: 17,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      '$pieces pièce(s) · ${storedProducts.length} produit(s)',
+                                      style: TextStyle(
+                                        color: _atelierMuted(context),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                const SizedBox(height: 4),
+                              ),
+                              Container(
+                                width: 32,
+                                height: 32,
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: Theme.of(context).colorScheme.primary,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final item in storedProducts.take(4))
+                                _DepotProductPreview(
+                                  product: item.product,
+                                  quantity: item.quantity,
+                                ),
+                              if (storedProducts.length > 4)
                                 Text(
-                                  '$pieces pièce(s)',
+                                  '+${storedProducts.length - 4} autres',
                                   style: TextStyle(
                                     color: _atelierMuted(context),
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
-                              ],
-                            ),
-                          ),
-                          Container(
-                            width: 32,
-                            height: 32,
-                            decoration: BoxDecoration(
-                              color: Theme.of(context).colorScheme.surfaceContainerHigh,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(
-                              Icons.chevron_right_rounded,
-                              color: Theme.of(context).colorScheme.primary,
-                            ),
+                            ],
                           ),
                         ],
-                      ),
+           ),
                     ),
                   ),
                 );
@@ -13579,6 +13637,54 @@ class DepotImage extends StatelessWidget {
               child: Icon(_WorkspaceIcons.stock, color: Colors.white),
             )
           : Image.memory(depot.image!, fit: BoxFit.cover),
+    ),
+  );
+}
+
+class _DepotProductPreview extends StatelessWidget {
+  const _DepotProductPreview({required this.product, required this.quantity});
+
+  final Product product;
+  final int quantity;
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(maxWidth: 220),
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(
+          alpha: 0.55,
+        ),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: Theme.of(context).colorScheme.outlineVariant.withValues(
+            alpha: 0.45,
+          ),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(7),
+            child: SizedBox(
+              width: 28,
+              height: 28,
+              child: ProductImage(product: product, height: 28),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              '${product.displayReference} · $quantity',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
     ),
   );
 }
@@ -16836,6 +16942,7 @@ class _ProductFormState extends State<ProductForm> {
   LengthUnit widthUnit = LengthUnit.meter;
   ThicknessUnit thicknessUnit = ThicknessUnit.millimeter;
   HoseUnit hoseUnit = HoseUnit.piece;
+  InventoryUnit stockUnit = InventoryUnit.piece;
 
   @override
   void initState() {
@@ -16860,6 +16967,7 @@ class _ProductFormState extends State<ProductForm> {
     image = initial.image;
     material = initial.material;
     hoseUnit = initial.hoseUnit;
+    stockUnit = initial.stockUnit;
     productionInput = initial.canBeUsedInMachine;
     productionOutput = initial.productionOutput ?? initial.manufactured;
     final id = _catalogMembershipId(initial);
@@ -17010,6 +17118,7 @@ class _ProductFormState extends State<ProductForm> {
                     : widget.initial?.productionOutput),
           catalogType: widget.catalogType,
           note: isOther ? note.text.trim() : widget.initial?.note,
+          stockUnit: isOther ? stockUnit : widget.initial?.stockUnit ?? InventoryUnit.piece,
           image: image,
         ),
       ),
@@ -17323,25 +17432,74 @@ class _ProductFormState extends State<ProductForm> {
   }
 
   Widget _initialInventory() => _FormPair(
-    first: TextFormField(
-      controller: initialStock,
-      keyboardType: TextInputType.number,
-      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-      decoration: InputDecoration(
-        labelText: isHose && hoseUnit == HoseUnit.meter
-            ? 'Stock initial (mètres) *'
-            : 'Stock initial (pièces) *',
-        helperText: isManufactured
-            ? 'Quantité déjà disponible avant les nouvelles productions.'
-            : null,
-      ),
-      validator: (value) {
-        final count = int.tryParse(value ?? '');
-        return count == null || count < 0
-            ? 'Indiquez une quantité valide.'
-            : null;
-      },
-    ),
+    first: isOther
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: initialStock,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      decoration: const InputDecoration(
+                        labelText: 'Quantité initiale *',
+                      ),
+                      validator: (value) {
+                        final count = int.tryParse(value ?? '');
+                        return count == null || count < 0
+                            ? 'Indiquez une quantité valide.'
+                            : null;
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  SizedBox(
+                    width: 145,
+                    child: LiquidSelectFormField<InventoryUnit>(
+                      initialValue: stockUnit,
+                      decoration: const InputDecoration(labelText: 'Unité *'),
+                      items: [
+                        for (final value in InventoryUnit.values)
+                          DropdownMenuItem(
+                            value: value,
+                            child: Text(value.label),
+                          ),
+                      ],
+                      onChanged: (value) {
+                        if (value != null) setState(() => stockUnit = value);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Cette unité sera utilisée pour le stock, les achats et les ventes.',
+              ),
+            ],
+          )
+        : TextFormField(
+            controller: initialStock,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: InputDecoration(
+              labelText: isHose && hoseUnit == HoseUnit.meter
+                  ? 'Stock initial (mètres) *'
+                  : 'Stock initial (pièces) *',
+              helperText: isManufactured
+                  ? 'Quantité déjà disponible avant les nouvelles productions.'
+                  : null,
+            ),
+            validator: (value) {
+              final count = int.tryParse(value ?? '');
+              return count == null || count < 0
+                  ? 'Indiquez une quantité valide.'
+                  : null;
+            },
+          ),
     second: LiquidSelectFormField<String>(
       initialValue: initialDepotId,
       decoration: const InputDecoration(
@@ -17766,7 +17924,9 @@ class _SaleFormState extends State<SaleForm> {
     depotId = draft.depotId;
     clientId = draft.clientId;
     quantity.text = draft.quantity.toString();
-    unit = draft.unit;
+    unit = selectedProduct?.isOther == true
+        ? selectedProduct!.stockUnit
+        : draft.unit;
     transportCharge = draft.transportCharge;
   }
 
@@ -17814,7 +17974,9 @@ class _SaleFormState extends State<SaleForm> {
     setState(() {
       productId = product.id;
       depotId = null;
-      unit = product.hoseManagedByMeter
+      unit = product.isOther
+          ? product.stockUnit
+          : product.hoseManagedByMeter
           ? InventoryUnit.meter
           : InventoryUnit.piece;
     });
@@ -17826,8 +17988,10 @@ class _SaleFormState extends State<SaleForm> {
 
   List<InventoryUnit> get availableUnits {
     final product = selectedProduct;
-    if (product?.isOther == true ||
-        product?.catalogType == CatalogProductType.drillBit) {
+    if (product?.isOther == true) {
+      return [product!.stockUnit];
+    }
+    if (product?.catalogType == CatalogProductType.drillBit) {
       return const [InventoryUnit.piece];
     }
     if (product?.isHose != true) return InventoryUnit.values;
@@ -17845,7 +18009,7 @@ class _SaleFormState extends State<SaleForm> {
     if (photoCount >= 10) {
       return message(context, 'Vous pouvez ajouter au maximum 10 photos.');
     }
-    final photo = await _pickWorkshopPhoto(context, ImageSource.camera);
+    final photo = await _pickWorkshopPhoto(context, ImageSource.gallery);
     if (photo != null && mounted && photoCount < 10) {
       setState(() => images.add(photo));
     }
@@ -17861,7 +18025,7 @@ class _SaleFormState extends State<SaleForm> {
         (requiresPhoto && photoCount == 0)) {
       return message(
         context,
-        'Prenez une photo, puis choisissez un client, un produit, un dépôt et une quantité valide.',
+        'Ajoutez une photo depuis la galerie, puis choisissez un client, un produit, un dépôt et une quantité valide.',
       );
     }
     if (pieces > widget.available(productId!, depotId!)) {
@@ -18036,7 +18200,9 @@ class _SaleFormState extends State<SaleForm> {
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(
-              selectedProduct?.hoseManagedByMeter == true
+              selectedProduct?.isOther == true
+                  ? 'Sortie de stock : ${formatQuantity(number(quantity.text), unit)}'
+                  : selectedProduct?.hoseManagedByMeter == true
                   ? 'Sortie de stock : $pieces mètre(s)'
                   : selectedProduct?.isHose == true
                   ? 'Sortie de stock : $pieces pièce(s) = ${formatNumber(pieces * selectedProduct!.lengthMeters)} m'
@@ -18067,7 +18233,7 @@ class _SaleFormState extends State<SaleForm> {
           ),
         MultiImageInput(
           images: images,
-          label: 'Prendre une photo ($photoCount/10)',
+          label: 'Photo depuis la galerie ($photoCount/10)',
           showPreviews: widget.canPreviewAttachments,
           onPreview: widget.canPreviewAttachments
               ? () => _showTransactionPhotos(
@@ -18131,8 +18297,10 @@ class _StockFormState extends State<StockForm> {
 
   List<InventoryUnit> get availableUnits {
     final product = selectedProduct;
-    if (product?.isOther == true ||
-        product?.catalogType == CatalogProductType.drillBit) {
+    if (product?.isOther == true) {
+      return [product!.stockUnit];
+    }
+    if (product?.catalogType == CatalogProductType.drillBit) {
       return const [InventoryUnit.piece];
     }
     if (product?.isHose != true) return InventoryUnit.values;
@@ -18150,7 +18318,7 @@ class _StockFormState extends State<StockForm> {
     if (photoCount >= 10) {
       return message(context, 'Vous pouvez ajouter au maximum 10 photos.');
     }
-    final photo = await _pickWorkshopPhoto(context, ImageSource.camera);
+    final photo = await _pickWorkshopPhoto(context, ImageSource.gallery);
     if (photo != null && mounted && photoCount < 10) {
       setState(() => images.add(photo));
     }
@@ -18166,7 +18334,9 @@ class _StockFormState extends State<StockForm> {
       supplierId = draft.supplierId;
       pieces.text = draft.quantity.toString();
       receiptNumber.text = draft.receiptNumber;
-      unit = draft.unit;
+      unit = selectedProduct?.isOther == true
+          ? selectedProduct!.stockUnit
+          : draft.unit;
       transportCharge = draft.transportCharge;
       return;
     }
@@ -18174,7 +18344,9 @@ class _StockFormState extends State<StockForm> {
       (product) => product.id == widget.initialProductId,
     )) {
       selected = widget.initialProductId;
-      if (selectedProduct?.isHose == true) {
+      if (selectedProduct?.isOther == true) {
+        unit = selectedProduct!.stockUnit;
+      } else if (selectedProduct?.isHose == true) {
         unit = selectedProduct!.hoseManagedByMeter
             ? InventoryUnit.meter
             : InventoryUnit.piece;
@@ -18192,7 +18364,7 @@ class _StockFormState extends State<StockForm> {
         (requiresPhoto && photoCount == 0)) {
       message(
         context,
-        'Ajoutez une photo, puis choisissez un produit, un fournisseur, un dépôt, une quantité valide et le n° de bon.',
+        'Ajoutez une photo depuis la galerie, puis choisissez un produit, un fournisseur, un dépôt, une quantité valide et le n° de bon.',
       );
       return;
     }
@@ -18239,7 +18411,9 @@ class _StockFormState extends State<StockForm> {
             selected: selected == null ? <String>{} : {selected!},
             onTap: (product) => setState(() {
               selected = product.id;
-              unit = product.hoseManagedByMeter
+              unit = product.isOther
+                  ? product.stockUnit
+                  : product.hoseManagedByMeter
                   ? InventoryUnit.meter
                   : InventoryUnit.piece;
             }),
@@ -18359,7 +18533,7 @@ class _StockFormState extends State<StockForm> {
           ),
         MultiImageInput(
           images: images,
-          label: 'Prendre une photo ($photoCount/10)',
+          label: 'Photo depuis la galerie ($photoCount/10)',
           showPreviews: widget.canPreviewAttachments,
           onPreview: widget.canPreviewAttachments
               ? () => _showTransactionPhotos(
@@ -18383,7 +18557,9 @@ class _StockFormState extends State<StockForm> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  selectedProduct!.hoseManagedByMeter
+                  selectedProduct!.isOther
+                      ? 'Entrée : +${formatQuantity(enteredQuantity, unit)}'
+                      : selectedProduct!.hoseManagedByMeter
                       ? 'Entrée : +$addedPieces mètre(s)'
                       : selectedProduct!.isHose
                       ? 'Entrée : +$addedPieces pièce(s) = ${formatNumber(addedPieces * selectedProduct!.lengthMeters)} m'
@@ -18391,7 +18567,7 @@ class _StockFormState extends State<StockForm> {
                   style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 4),
-                if (!selectedProduct!.isHose)
+                if (!selectedProduct!.isHose && !selectedProduct!.isOther)
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(8),
@@ -18408,8 +18584,9 @@ class _StockFormState extends State<StockForm> {
                       ),
                     ),
                   ),
-                if (!selectedProduct!.isHose) const SizedBox(height: 4),
-                if (!selectedProduct!.isHose)
+                if (!selectedProduct!.isHose && !selectedProduct!.isOther)
+                  const SizedBox(height: 4),
+                if (!selectedProduct!.isHose && !selectedProduct!.isOther)
                   Text(
                     'Stock après ajout : ${formatWeight((widget.stock(selectedProduct!.id) + addedPieces) * selectedProduct!.kilogramsPerPiece)}',
                   ),
@@ -21461,6 +21638,9 @@ String formatWeight(num kilograms) => kilograms >= 1000
     : '${formatNumber(kilograms)} kg';
 
 String productQuantityLabel(Product product, int quantity) {
+  if (product.isOther) {
+    return '$quantity ${product.stockUnit.shortLabel}';
+  }
   if (product.hoseManagedByMeter) {
     return '$quantity m';
   }
@@ -21471,7 +21651,9 @@ String productQuantityLabel(Product product, int quantity) {
 }
 
 String productSpecification(Product product) {
-  if (product.isOther) return product.typeLabel;
+  if (product.isOther) {
+    return '${product.typeLabel} · unité : ${product.stockUnit.label}';
+  }
   if (product.isHose) {
     return product.hoseManagedByMeter
         ? 'Tuyau au mètre'
