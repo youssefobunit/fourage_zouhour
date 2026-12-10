@@ -715,6 +715,11 @@ abstract final class AppNotifications {
     try {
       const settings = InitializationSettings(
         android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        windows: WindowsInitializationSettings(
+          appName: 'Forage Zouhour',
+          appUserModelId: 'ForageZouhour.Workshop',
+          guid: 'f1f9bb1d-42ad-4c44-9d7d-7a8e0d07f1c8',
+        ),
       );
       await _notifications.initialize(settings);
       await _notifications
@@ -740,6 +745,9 @@ abstract final class AppNotifications {
           channelDescription: 'Alertes de stock, opérations et contrôles',
           importance: Importance.high,
           priority: Priority.high,
+        ),
+        windows: WindowsNotificationDetails(
+          duration: WindowsNotificationDuration.long,
         ),
       );
       await _notifications.show(
@@ -2944,6 +2952,36 @@ class AppDatabase {
       'key': 'operator_meter_rate',
       'value': rate.toString(),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<DateTime?> tubeLowStockAlertAt(String productId) async {
+    final rows = await (await _database).query(
+      'app_settings',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: ['tube_low_stock_alert_$productId'],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final timestamp = int.tryParse(rows.single['value'] as String);
+    return timestamp == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(timestamp);
+  }
+
+  Future<void> recordTubeLowStockAlert(String productId, DateTime time) async {
+    await (await _database).insert('app_settings', {
+      'key': 'tube_low_stock_alert_$productId',
+      'value': time.millisecondsSinceEpoch.toString(),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> clearTubeLowStockAlert(String productId) async {
+    await (await _database).delete(
+      'app_settings',
+      where: 'key = ?',
+      whereArgs: ['tube_low_stock_alert_$productId'],
+    );
   }
 
   Future<Uint8List> createBackup(String passphrase) async {
@@ -5539,7 +5577,9 @@ class _ForageHomeState extends State<ForageHome> {
   var _automaticBackupChecked = false;
   Timer? _cloudSyncTimer;
   Timer? _deviceRequestTimer;
+  Timer? _tubeStockAlertTimer;
   var _cloudSyncInProgress = false;
+  var _tubeStockAlertInProgress = false;
   bool _syncDeniedShown = false;
   final _announcedDeviceRequests = <String>{};
   final _stockPartnerRevision = ValueNotifier(0);
@@ -5556,6 +5596,10 @@ class _ForageHomeState extends State<ForageHome> {
     // first usable frame hostage.
     await loadWorkshop();
     if (!mounted) return;
+    _tubeStockAlertTimer = Timer.periodic(
+      const Duration(hours: 5),
+      (_) => _checkTubeStockAlerts(),
+    );
     if (widget.database.cloudSync != null) {
       _cloudSyncTimer = Timer.periodic(
         const Duration(seconds: 30),
@@ -5723,6 +5767,7 @@ class _ForageHomeState extends State<ForageHome> {
   void dispose() {
     _cloudSyncTimer?.cancel();
     _deviceRequestTimer?.cancel();
+    _tubeStockAlertTimer?.cancel();
     _stockPartnerRevision.dispose();
     super.dispose();
   }
@@ -5762,6 +5807,7 @@ class _ForageHomeState extends State<ForageHome> {
         loading = false;
       });
       _stockPartnerRevision.value++;
+      unawaited(_checkTubeStockAlerts());
       if (widget.user.isAdmin && !_automaticBackupChecked) {
         _automaticBackupChecked = true;
         WidgetsBinding.instance.addPostFrameCallback(
@@ -5776,6 +5822,44 @@ class _ForageHomeState extends State<ForageHome> {
             : 'Impossible de charger les données de l’atelier.';
         loading = false;
       });
+    }
+  }
+
+  Future<void> _checkTubeStockAlerts() async {
+    if (!mounted || loading || _tubeStockAlertInProgress) return;
+    _tubeStockAlertInProgress = true;
+    try {
+      final now = DateTime.now();
+      final pieceTubes = products.where(
+        (item) => item.isHose && !item.hoseManagedByMeter,
+      );
+      final lowStock = <Product>[];
+      for (final product in pieceTubes) {
+        final quantity = stock(product.id);
+        if (quantity > 50) {
+          await widget.database.clearTubeLowStockAlert(product.id);
+          continue;
+        }
+        final last = await widget.database.tubeLowStockAlertAt(product.id);
+        if (last == null || now.difference(last) >= const Duration(hours: 5)) {
+          lowStock.add(product);
+        }
+      }
+      if (lowStock.isEmpty || !mounted) return;
+      for (final product in lowStock) {
+        await widget.database.recordTubeLowStockAlert(product.id, now);
+      }
+      await AppNotifications.show(
+        title: 'Alerte stock des tuyaux',
+        body: lowStock
+            .map(
+              (product) =>
+                  '${product.displayReference} : ${stock(product.id)} pièce(s) restantes',
+            )
+            .join('\n'),
+      );
+    } finally {
+      _tubeStockAlertInProgress = false;
     }
   }
 
@@ -13483,26 +13567,6 @@ class DepotsPage extends StatelessWidget {
                               ),
                             ],
                           ),
-                          const SizedBox(height: 12),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (final item in storedProducts.take(4))
-                                _DepotProductPreview(
-                                  product: item.product,
-                                  quantity: item.quantity,
-                                ),
-                              if (storedProducts.length > 4)
-                                Text(
-                                  '+${storedProducts.length - 4} autres',
-                                  style: TextStyle(
-                                    color: _atelierMuted(context),
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                            ],
-                          ),
                         ],
            ),
                     ),
@@ -13649,54 +13713,6 @@ class DepotImage extends StatelessWidget {
               child: Icon(_WorkspaceIcons.stock, color: Colors.white),
             )
           : Image.memory(depot.image!, fit: BoxFit.cover),
-    ),
-  );
-}
-
-class _DepotProductPreview extends StatelessWidget {
-  const _DepotProductPreview({required this.product, required this.quantity});
-
-  final Product product;
-  final int quantity;
-
-  @override
-  Widget build(BuildContext context) => ConstrainedBox(
-    constraints: const BoxConstraints(maxWidth: 220),
-    child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(
-          alpha: 0.55,
-        ),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: Theme.of(context).colorScheme.outlineVariant.withValues(
-            alpha: 0.45,
-          ),
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(7),
-            child: SizedBox(
-              width: 28,
-              height: 28,
-              child: ProductImage(product: product, height: 28),
-            ),
-          ),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              '${product.displayReference} · ${productQuantityLabel(product, quantity)}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
-            ),
-          ),
-        ],
-      ),
     ),
   );
 }
