@@ -4560,8 +4560,16 @@ class _ForageAppState extends State<ForageApp> {
         'permission' => 'Autorisez Forage Zouhour à installer cette mise à jour.',
         _ => 'La mise à jour a échoué. Réessayez.',
       };
-    } catch (_) {
-      error = 'La mise à jour a échoué. Réessayez.';
+    } on HttpException catch (failure) {
+      error = 'Téléchargement refusé : ${failure.message}';
+    } on FormatException catch (failure) {
+      error = 'Fichier de mise à jour refusé : ${failure.message}';
+    } on ProcessException catch (failure) {
+      error = 'Windows a refusé de lancer l’installateur : ${failure.message}';
+    } on StateError catch (failure) {
+      error = 'Mise à jour refusée : ${failure.message}';
+    } catch (failure) {
+      error = 'Mise à jour refusée : ${failure.toString()}';
     }
     if (error == null && available is WindowsUpdate) {
       try {
@@ -4965,7 +4973,7 @@ class _UpdateBanner extends StatelessWidget {
                       : update is AndroidUpdate
                       ? 'Vérification du fichier…'
                       : 'Installation et redémarrage…',
-                  maxLines: 2,
+                  maxLines: 4,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),

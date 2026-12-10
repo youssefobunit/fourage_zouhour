@@ -39,10 +39,12 @@ sealed class AppUpdate {
 
   Future<HttpClientResponse> _download(HttpClient client) async {
     var uri = Uri.parse(downloadUrl);
+    var lastStatus = 0;
     for (var attempt = 0; attempt < 4; attempt++) {
       final request = await client.getUrl(uri).timeout(_downloadTimeout);
       request.followRedirects = false;
       final response = await request.close().timeout(_downloadTimeout);
+      lastStatus = response.statusCode;
       if (response.statusCode == HttpStatus.ok) return response;
       final location = response.headers.value(HttpHeaders.locationHeader);
       if (!response.isRedirect || location == null) break;
@@ -54,12 +56,17 @@ sealed class AppUpdate {
             'release-assets.githubusercontent.com',
             'objects.githubusercontent.com',
           }.contains(redirect.host)) {
-        break;
+        await response.drain<void>().timeout(_downloadTimeout);
+        throw HttpException(
+          'إعادة التوجيه غير موثوقة (${redirect.host}).',
+        );
       }
       await response.drain<void>().timeout(_downloadTimeout);
       uri = redirect;
     }
-    throw const HttpException('Téléchargement de la mise à jour indisponible.');
+    throw HttpException(
+      'Le serveur a refusé le téléchargement (HTTP $lastStatus).',
+    );
   }
 
   Future<void> saveVerifiedInstaller(
