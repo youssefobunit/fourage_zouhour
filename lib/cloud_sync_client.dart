@@ -57,6 +57,56 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
   @override
   String? get accountId => _client.auth.currentUser?.id;
 
+  Future<Map<String, dynamic>> readProduction(
+    String account,
+    String? revision,
+  ) async => Map<String, dynamic>.from(
+    await _client.rpc(
+      'read_forage_production',
+      params: {'p_account': account, 'p_known_revision': revision},
+    ) as Map,
+  );
+
+  Future<void> changeProductionOrder(
+    String id,
+    String action,
+    Map<String, Object?> values,
+  ) async {
+    await _client.rpc(
+      'change_forage_production_order',
+      params: {'p_id': id, 'p_action': action, 'p_values': values},
+    );
+  }
+
+  Future<void> saveProductionMachine(Map<String, Object?> values) async {
+    await _client.rpc('save_forage_order_machine', params: values);
+  }
+
+  Future<void> saveProductionTeam(String id, String name, double rate) async {
+    await _client.rpc(
+      'save_forage_production_team',
+      params: {'p_id': id, 'p_name': name, 'p_rate': rate},
+    );
+  }
+
+  Future<void> payProductionTeam(String id, String team, double amount) async {
+    await _client.rpc(
+      'record_forage_team_payment',
+      params: {'p_id': id, 'p_team': team, 'p_amount': amount},
+    );
+  }
+
+  Future<List<Uint8List>> readProductionPhotos(String id) async {
+    final photos = await _client.rpc(
+      'read_forage_production_photos',
+      params: {'p_id': id},
+    ) as Map;
+    return [
+      for (final photo in photos.values.whereType<String>())
+        base64Decode(photo),
+    ];
+  }
+
   Future<({int cursor, List<InventoryNotification> events})>
   readInventoryNotifications(String account, {required int? afterId}) async {
     final result = await _client.rpc(

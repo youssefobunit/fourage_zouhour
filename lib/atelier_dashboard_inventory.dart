@@ -9,6 +9,7 @@ class DashboardInventory {
     this.returns = const [],
     this.transfers = const [],
     this.consumptions = const [],
+    this.productionMovements = const [],
     this.operations = const [],
     this.machines = const [],
   });
@@ -20,10 +21,12 @@ class DashboardInventory {
   final List<SaleReturn> returns;
   final List<StockTransfer> transfers;
   final List<StockConsumption> consumptions;
+  final List<DashboardMovement> productionMovements;
   final List<Operation> operations;
   final List<FactoryMachine> machines;
 
-  Iterable<_DashboardMovement> get _movements sync* {
+  Iterable<DashboardMovement> get _movements sync* {
+    yield* productionMovements;
     for (final entry in additions.where((entry) => !entry.draft)) {
       yield (
         date: entry.addedAt,
@@ -137,7 +140,7 @@ class DashboardInventory {
   }
 }
 
-typedef _DashboardMovement = ({
+typedef DashboardMovement = ({
   DateTime date,
   String reference,
   String productId,
@@ -328,12 +331,12 @@ class _DashboardStats {
   final quantities = <String, int>{};
   final health = {for (final status in _StockHealth.values) status: 0};
   final history = <({DateTime date, int quantity})>[];
-  final recent = <_DashboardMovement>[];
+  final recent = <DashboardMovement>[];
   int total = 0;
   int entries = 0;
   int exits = 0;
 
-  String depotLabel(_DashboardMovement movement) {
+  String depotLabel(DashboardMovement movement) {
     final destination = depots[movement.depotId] ?? 'Dépôt inconnu';
     final origin = movement.fromDepot;
     return origin == null

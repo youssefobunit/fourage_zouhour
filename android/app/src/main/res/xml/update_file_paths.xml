@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="updates" path="forage-updates/" />
+    <cache-path name="production_tickets" path="forage-tickets/" />
 </paths>

@@ -8,7 +8,8 @@ import 'dart:ui' as ui;
 
 import 'package:camera_platform_interface/camera_platform_interface.dart'
     as camera;
-import 'package:flutter/foundation.dart' show compute, listEquals, setEquals;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, compute, listEquals, setEquals;
 import 'package:flutter/gestures.dart' show EagerGestureRecognizer;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -46,6 +47,8 @@ part 'atelier_forms.dart';
 part 'atelier_liquid.dart';
 part 'stock_partners.dart';
 part 'stock_consumption.dart';
+part 'production_orders.dart';
+part 'production_ticket.dart';
 part 'validation_editing.dart';
 part 'workshop_sync.dart';
 part 'workshop_notifications.dart';
@@ -5761,6 +5764,9 @@ class _ForageHomeState extends State<ForageHome> {
   bool _syncDeniedShown = false;
   final _announcedDeviceRequests = <String>{};
   final _stockPartnerRevision = ValueNotifier(0);
+  final _production = ValueNotifier(const _ProductionData.empty());
+  Future<void>? _productionLoad;
+  final _productionActions = <String>{};
   late final _notifications = WorkshopNotifications(
     widget.database,
     widget.user,
@@ -5787,8 +5793,10 @@ class _ForageHomeState extends State<ForageHome> {
       _cloudSyncTimer = Timer.periodic(const Duration(seconds: 30), (_) {
         unawaited(_synchronizeWorkshop());
         unawaited(_notifications.poll());
+        unawaited(_refreshProduction());
       });
       unawaited(_notifications.poll());
+      unawaited(_refreshProduction());
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_synchronizeWorkshop());
       });
@@ -5972,6 +5980,7 @@ class _ForageHomeState extends State<ForageHome> {
     _deviceRequestTimer?.cancel();
     _tubeStockAlertTimer?.cancel();
     _stockPartnerRevision.dispose();
+    _production.dispose();
     _notifications.dispose();
     super.dispose();
   }
@@ -6328,7 +6337,8 @@ class _ForageHomeState extends State<ForageHome> {
         sold +
         returnedByClients -
         transferredOut +
-        transferredIn;
+        transferredIn +
+        (_production.value.stockDeltas[(productId, depotId)] ?? 0);
   }
 
   FactoryMachine? machine(String id) {
@@ -7069,7 +7079,252 @@ class _ForageHomeState extends State<ForageHome> {
     }
   }
 
-  Future<void> addMachine() async {
+  Future<void> _refreshProduction({bool afterWrite = false}) async {
+    final cloud = widget.database.cloudSync;
+    final user = widget.user;
+    if (cloud is! SupabaseCloudSyncClient ||
+        cloud.accountId != user.id ||
+        !(user.canAccess(AppPage.machines) ||
+            user.canAccess(AppPage.stock) ||
+            user.canAccess(AppPage.products))) {
+      return;
+    }
+    final active = _productionLoad;
+    if (active != null) {
+      await active;
+      if (!afterWrite || !mounted) return;
+      return _refreshProduction();
+    }
+    final request = () async {
+      try {
+        final data = await cloud
+            .readProduction(user.id, _production.value.revision)
+            .timeout(const Duration(seconds: 18));
+        if (mounted &&
+            cloud.accountId == user.id &&
+            data['unchanged'] != true) {
+          final production = _ProductionData.fromRow(data);
+          setState(() => _production.value = production);
+        }
+      } catch (_) {
+        // Keep the last confirmed production movements when the server is unavailable.
+      }
+    }();
+    _productionLoad = request;
+    try {
+      await request;
+    } finally {
+      _productionLoad = null;
+    }
+  }
+
+  Future<bool> _changeProduction(
+    String key,
+    Future<void> Function(SupabaseCloudSyncClient) change,
+  ) async {
+    final cloud = widget.database.cloudSync;
+    if (cloud is! SupabaseCloudSyncClient) {
+      forbidden('Une connexion à l’atelier est requise pour la production.');
+      return false;
+    }
+    if (!_productionActions.add(key)) return false;
+    try {
+      await change(cloud).timeout(const Duration(seconds: 40));
+      if (mounted) await _refreshProduction(afterWrite: true);
+      return true;
+    } on PostgrestException catch (error) {
+      if (mounted) {
+        message(context, switch ((error.code, error.message)) {
+          ('42501', _) => 'Vous n’avez pas accès à cette action de production.',
+          ('23514', _) =>
+            'Le stock disponible est insuffisant. Vérifiez le dépôt de départ.',
+          ('PGRST202', _) =>
+            'La production par ordre nécessite la mise à jour du serveur.',
+          ('23505', _) => 'Cette équipe ou cette configuration existe déjà.',
+          (_, 'Machine already has an order in production') =>
+            'Terminez l’ordre en cours sur cette machine.',
+          (_, 'Finish open operations before converting the machine') =>
+            'Terminez et validez les opérations ouvertes avant la conversion.',
+          (_, 'Invalid machine or responsible account') =>
+            'Vérifiez le compte actif du responsable, la photo et l’équipe.',
+          (_, 'Unbalanced production quantities') => 'Les quantités de matière, de retour et de déchets ne correspondent pas.',
+          (_, 'Material already collected') =>
+            'Le prélèvement est déjà confirmé.',
+          _ => 'Impossible d’enregistrer cette action. Vérifiez les données de l’ordre.',
+        });
+      }
+      return false;
+    } catch (_) {
+      if (mounted) {
+        message(
+          context,
+          'Le serveur est indisponible. Réessayez la même action.',
+        );
+      }
+      return false;
+    } finally {
+      _productionActions.remove(key);
+    }
+  }
+
+  Future<_ProductionTeam?> _editProductionTeam([_ProductionTeam? initial]) {
+    return Navigator.push<_ProductionTeam>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _ProductionTeamForm(
+          initial: initial,
+          save: (team) => _changeProduction(
+            team.id,
+            (cloud) => cloud.saveProductionTeam(team.id, team.name, team.rate),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _configureProductionMachine({
+    _ProductionMachine? machine,
+    FactoryMachine? legacy,
+  }) async {
+    if (!widget.user.isAdmin) return;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _OrderMachineForm(
+          depots: depots,
+          users: widget.users,
+          teams: _production.value.teams,
+          machine: machine,
+          legacy: legacy,
+          addTeam: _editProductionTeam,
+          save: (values) => _changeProduction(
+            values['p_id'] as String,
+            (cloud) => cloud.saveProductionMachine(values),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> addMachine() => _configureProductionMachine();
+
+  Future<void> _addProductionOrder(_ProductionMachine machine) async {
+    if (!widget.user.isAdmin) return;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _NewProductionOrderForm(
+          machine: machine,
+          products: products,
+          depots: depots,
+          available: depotStock,
+          save: (id, values) => _changeProduction(
+            id,
+            (cloud) => cloud.changeProductionOrder(id, 'create', values),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _productionOrderAction(
+    _ProductionOrder order,
+    String action,
+  ) async {
+    if (action == 'finish') {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => _FinishProductionOrderForm(
+            order: order,
+            depots: depots,
+            save: (values) => _changeProduction(
+              order.id,
+              (cloud) => cloud.changeProductionOrder(order.id, action, values),
+            ),
+          ),
+        ),
+      );
+      if (!mounted) return;
+      final updated = _production.value.orders
+          .where((item) => item.id == order.id)
+          .firstOrNull;
+      if (updated != null && updated.stage == _ProductionStage.completed) {
+        _openProductionTicket(updated);
+      }
+      return;
+    }
+    if (action == 'pickup' || action == 'cancel') {
+      final pickup = action == 'pickup';
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(
+            pickup ? 'Confirmer le prélèvement' : 'Annuler cet ordre',
+          ),
+          content: Text(
+            pickup
+                ? '${_productionQuantity(order.inputQuantity, order.inputUnit)} de ${order.inputName} seront retirés de ${order.sourceName} pour ${order.productionDepotName}.'
+                : 'Le responsable ne pourra plus prélever la matière pour cet ordre.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Revenir'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Confirmer'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    final saved = await _changeProduction(
+      order.id,
+      (cloud) => cloud.changeProductionOrder(order.id, action, const {}),
+    );
+    if (saved && mounted) {
+      message(context, switch (action) {
+        'accept' => 'Ordre accepté. Confirmez le prélèvement après avoir pris la matière.',
+        'pickup' => 'Matière prélevée et affectée au dépôt de production.',
+        _ => 'Ordre annulé.',
+      });
+    }
+  }
+
+  void _openProductionTicket(_ProductionOrder order) {
+    final cloud = widget.database.cloudSync;
+    if (cloud is! SupabaseCloudSyncClient) return;
+    Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _ProductionTicketPage(
+          order: order,
+          photos: () => cloud.readProductionPhotos(order.id),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _payProductionTeam(_ProductionTeam team) async {
+    final id = _productionId();
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _ProductionPaymentForm(
+          team: team,
+          save: (amount) => _changeProduction(
+            id,
+            (cloud) => cloud.payProductionTeam(id, team.id, amount),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _addExternalProduction() async {
     if (!widget.user.canWritePage(AppPage.machines)) {
       return forbidden('Seul l’administrateur peut ajouter une machine.');
     }
@@ -7084,81 +7339,43 @@ class _ForageHomeState extends State<ForageHome> {
           onUserAdded: widget.onUserAdded,
           canManageUsers: widget.user.isAdmin,
           canCreateTemporary: widget.user.isAdmin,
-          // A machine record needs a live, current photo of every unit.
+          externalOnly: true,
           allowGallery: false,
           depots: depots,
           available: depotStock,
         ),
       ),
     );
-    if (item != null) {
-      final same = machines.where(
-        (machine) =>
-            machine.name.trim().toLowerCase() ==
-                item.name.trim().toLowerCase() &&
-            machine.categoryId == item.categoryId,
-      );
-      if (same.isNotEmpty && !item.temporary) {
-        final existing = same.first;
-        final startNumber = existing.units.length;
-        final merged = FactoryMachine(
-          id: existing.id,
-          name: existing.name,
-          type: existing.type,
-          categoryId: existing.categoryId,
-          outputId: existing.outputId,
-          units: [
-            ...existing.units,
-            ...List.generate(
-              item.copies,
-              (index) => MachineUnit(
-                number: startNumber + index + 1,
-                image: item.units[index].image,
-              ),
-            ),
-          ],
-          operatorIds: existing.operatorIds,
-          image: existing.image,
-        );
-        await widget.database.updateMachine(merged);
-        if (mounted) {
-          setState(() => machines[machines.indexOf(existing)] = merged);
-        }
-        if (mounted) {
-          message(context, 'Exemplaires ajoutés à ${existing.name}.');
-        }
-      } else {
-        await widget.database.insertMachine(item);
-        if (mounted) setState(() => machines.add(item));
-        if (item.temporary) {
-          final outputQuantity = item.plannedPieces ?? 0;
-          final inputQuantity = item.temporaryInputPieces ?? 0;
-          final operation = Operation(
-            id: '${item.id}-external',
-            machineId: item.id,
-            operatorId: '',
-            productId: item.temporaryInputProductId!,
-            sourceDepotId: item.temporarySourceDepotId!,
-            machineUnitNumber: 1,
-            pieces: inputQuantity,
-            hopperPieces: item.hopperPieces,
-            startedAt: DateTime.now(),
-            finishedAt: DateTime.now(),
-            outputPieces: outputQuantity,
-            outputDepotId: 'general-depot',
-            completionDraft: true,
-            outputProductId: item.outputId,
-            externalProduction: true,
-          );
-          await widget.database.insertOperation(operation);
-          if (mounted) setState(() => operations.add(operation));
-          await _notifications.show(
-            title: 'Travail externe à valider',
-            body: '${item.name} attend la validation administrative.',
-          );
-        }
-      }
+    if (item == null) return;
+    final operation = Operation(
+      id: '${item.id}-external',
+      machineId: item.id,
+      operatorId: '',
+      productId: item.temporaryInputProductId!,
+      sourceDepotId: item.temporarySourceDepotId!,
+      machineUnitNumber: 1,
+      pieces: item.temporaryInputPieces ?? 0,
+      hopperPieces: item.hopperPieces,
+      startedAt: DateTime.now(),
+      finishedAt: DateTime.now(),
+      outputPieces: item.plannedPieces,
+      outputDepotId: 'general-depot',
+      completionDraft: true,
+      outputProductId: item.outputId,
+      externalProduction: true,
+    );
+    await widget.database.insertMachine(item);
+    await widget.database.insertOperation(operation);
+    if (mounted) {
+      setState(() {
+        machines.add(item);
+        operations.add(operation);
+      });
     }
+    await _notifications.show(
+      title: 'Travail externe à valider',
+      body: '${item.name} attend la validation administrative.',
+    );
   }
 
   Future<void> addCategory() async {
@@ -8040,22 +8257,9 @@ class _ForageHomeState extends State<ForageHome> {
                   onOpenExport: openExcelExport,
                 ),
                 Expanded(
-                  child: MachinesPage(
-                    machines: machines,
-                    operations: visibleOperations,
-                    user: widget.user,
-                    userName: (id) => appUser(id)?.fullName ?? '—',
-                    categoryName: (id) =>
-                        category(id)?.name ?? 'Sans catégorie',
-                    productName: (id) =>
-                        product(id)?.displayReference ?? 'Produit introuvable',
-                    hasActive: hasMyActiveOperation,
-                    onAdd: addMachine,
-                    onStart: start,
-                    onFinish: finish,
-                    onManage: manageMachine,
-                    pendingReviews: 0,
-                    onOpenReviews: () {},
+                  child: _machinesPage(
+                    context,
+                    visibleOperations,
                     showReviews: false,
                   ),
                 ),
@@ -8139,6 +8343,7 @@ class _ForageHomeState extends State<ForageHome> {
           returns: saleReturns,
           transfers: stockTransfers,
           consumptions: stockConsumptions,
+          productionMovements: _production.value.movements,
           operations: operations,
           machines: machines,
         ),
@@ -8327,21 +8532,46 @@ class _ForageHomeState extends State<ForageHome> {
     BuildContext context,
     List<Operation> visibleOperations, {
     FactoryMachine? target,
-  }) => MachinesPage(
-    machines: target == null ? machines : [target],
-    operations: visibleOperations,
-    user: widget.user,
-    userName: (id) => appUser(id)?.fullName ?? '—',
-    categoryName: (id) => category(id)?.name ?? 'Sans catégorie',
-    productName: (id) => product(id)?.displayReference ?? 'Produit introuvable',
-    hasActive: hasMyActiveOperation,
-    onAdd: addMachine,
-    onStart: start,
-    onFinish: finish,
-    onManage: manageMachine,
-    pendingReviews: operations.where((op) => op.needsReview).length,
-    onOpenReviews: () => _openReviews(context),
-  );
+    bool showReviews = true,
+  }) {
+    final converted = _production.value.machines
+        .map((machine) => machine.legacyId)
+        .toSet();
+    final displayed = target == null ? machines : [target];
+    return MachinesPage(
+      machines: displayed
+          .where((machine) => !converted.contains(machine.id))
+          .toList(),
+      operations: visibleOperations,
+      user: widget.user,
+      userName: (id) => appUser(id)?.fullName ?? '—',
+      categoryName: (id) => category(id)?.name ?? 'Sans catégorie',
+      productName: (id) =>
+          product(id)?.displayReference ?? 'Produit introuvable',
+      hasActive: hasMyActiveOperation,
+      onAdd: addMachine,
+      onStart: start,
+      onFinish: finish,
+      onManage: manageMachine,
+      onConfigureOrders: widget.user.isAdmin
+          ? (machine) => _configureProductionMachine(legacy: machine)
+          : null,
+      onAddExternal: widget.user.isAdmin ? _addExternalProduction : null,
+      productionMachineCount: _production.value.machines.length,
+      productionSection: _ProductionSection(
+        data: _production.value,
+        user: widget.user,
+        depotName: (id) => depot(id)?.name ?? 'Dépôt introuvable',
+        edit: (machine) => _configureProductionMachine(machine: machine),
+        newOrder: _addProductionOrder,
+        act: _productionOrderAction,
+        ticket: _openProductionTicket,
+      ),
+      pendingReviews: operations.where((op) => op.needsReview).length,
+      onOpenReviews: () => _openReviews(context),
+      showReviews: showReviews,
+    );
+  }
 
   void _openAssistant() {
     final host = context
@@ -8547,7 +8777,7 @@ class _ForageHomeState extends State<ForageHome> {
           () async => await addSupplier(),
         ),
       ],
-      if (user.canWritePage(AppPage.machines))
+      if (user.isAdmin)
         target(
           'Ajouter une machine',
           'ajouter machine add machine إضافة آلة ماكينة',
@@ -8713,6 +8943,11 @@ class _ForageHomeState extends State<ForageHome> {
               categories: categories,
               catalogFamilies: catalogFamilies,
               stock: depotStock,
+              productionChanges: _production,
+              workInProgress: (depot) => _ProductionAtDepot(
+                depot: depot,
+                orders: _production.value.orders,
+              ),
               canEdit: canEdit,
               canTransfer: widget.user.isAdmin,
               onAdd: () async {
@@ -8827,7 +9062,7 @@ class _ForageHomeState extends State<ForageHome> {
     context,
     MaterialPageRoute(
       builder: (_) => ManagementScreen(
-        title: 'Paiements des opérateurs',
+        title: 'Paie',
         child: PayrollPage(
           users: widget.users,
           products: products,
@@ -8836,6 +9071,11 @@ class _ForageHomeState extends State<ForageHome> {
           meterRate: meterRate,
           onPay: addOperatorPayment,
           onRateChanged: changeMeterRate,
+          productionPayroll: _ProductionPayroll(
+            data: _production,
+            edit: _editProductionTeam,
+            pay: _payProductionTeam,
+          ),
         ),
       ),
     ),
@@ -14202,6 +14442,8 @@ class DepotsPage extends StatelessWidget {
     required this.canTransfer,
     required this.onAdd,
     this.onEdit,
+    this.productionChanges,
+    this.workInProgress,
     required this.onTransfer,
   });
   final List<Depot> depots;
@@ -14213,6 +14455,8 @@ class DepotsPage extends StatelessWidget {
   final bool canTransfer;
   final VoidCallback onAdd;
   final Future<Depot?> Function(Depot)? onEdit;
+  final Listenable? productionChanges;
+  final Widget Function(Depot)? workInProgress;
   final VoidCallback onTransfer;
 
   void _openDepot(BuildContext context, Depot depot) {
@@ -14222,21 +14466,33 @@ class DepotsPage extends StatelessWidget {
       context,
       MaterialPageRoute(
         builder: (_) => StatefulBuilder(
-          builder: (context, refresh) => DepotDetailsPage(
-            depot: current,
-            products: products,
-            categories: categories,
-            catalogFamilies: catalogFamilies,
-            stock: stock,
-            onEdit: edit == null
-                ? null
-                : () async {
-                    final updated = await edit(current);
-                    if (updated != null && context.mounted) {
-                      refresh(() => current = updated);
-                    }
-                  },
-          ),
+          builder: (context, refresh) {
+            Widget details() => DepotDetailsPage(
+              depot: current,
+              products: products,
+              categories: categories,
+              catalogFamilies: catalogFamilies,
+              stock: stock,
+              workInProgress: current.type == DepotType.production
+                  ? workInProgress?.call(current)
+                  : null,
+              onEdit: edit == null
+                  ? null
+                  : () async {
+                      final updated = await edit(current);
+                      if (updated != null && context.mounted) {
+                        refresh(() => current = updated);
+                      }
+                    },
+            );
+            if (productionChanges case final changes?) {
+              return ListenableBuilder(
+                listenable: changes,
+                builder: (_, _) => details(),
+              );
+            }
+            return details();
+          },
         ),
       ),
     );
@@ -14382,6 +14638,7 @@ class DepotDetailsPage extends StatelessWidget {
     this.catalogFamilies = const [],
     required this.stock,
     this.onEdit,
+    this.workInProgress,
   });
   final Depot depot;
   final List<Product> products;
@@ -14389,6 +14646,7 @@ class DepotDetailsPage extends StatelessWidget {
   final List<CatalogFamily> catalogFamilies;
   final int Function(String, String) stock;
   final VoidCallback? onEdit;
+  final Widget? workInProgress;
 
   @override
   Widget build(BuildContext context) {
@@ -14442,6 +14700,7 @@ class DepotDetailsPage extends StatelessWidget {
                     ],
                   ),
                 ),
+                ?workInProgress,
                 const SizedBox(height: 18),
                 const Text(
                   'Produits dans ce dépôt',
@@ -14544,6 +14803,10 @@ class MachinesPage extends StatelessWidget {
     required this.pendingReviews,
     required this.onOpenReviews,
     this.showReviews = true,
+    this.productionSection,
+    this.productionMachineCount = 0,
+    this.onConfigureOrders,
+    this.onAddExternal,
   });
   final List<FactoryMachine> machines;
   final List<Operation> operations;
@@ -14559,6 +14822,10 @@ class MachinesPage extends StatelessWidget {
   final int pendingReviews;
   final VoidCallback onOpenReviews;
   final bool showReviews;
+  final Widget? productionSection;
+  final int productionMachineCount;
+  final ValueChanged<FactoryMachine>? onConfigureOrders;
+  final VoidCallback? onAddExternal;
   @override
   Widget build(BuildContext context) => Page(
     child: Column(
@@ -14568,7 +14835,7 @@ class MachinesPage extends StatelessWidget {
           icon: _WorkspaceIcons.machines,
           title: 'Machines',
           subtitle:
-              '${machines.where((machine) => !machine.temporary).fold<int>(0, (total, machine) => total + machine.copies)} exemplaire(s) · ${machines.where((machine) => machine.temporary).length} travail(s) externe(s) · ${operations.where((operation) => operation.active).length} opération(s) en cours',
+              '${productionMachineCount + machines.where((machine) => !machine.temporary).length} machine(s) · ${machines.where((machine) => machine.temporary).length} travail(s) externe(s)',
         ),
         const SizedBox(height: 14),
         Row(
@@ -14589,7 +14856,13 @@ class MachinesPage extends StatelessWidget {
                   ),
                 ),
               ),
-            if (user.canWritePage(AppPage.machines))
+            if (onAddExternal case final addExternal?)
+              IconButton(
+                tooltip: 'Ajouter un travail externe',
+                onPressed: addExternal,
+                icon: const Icon(Icons.local_shipping_outlined),
+              ),
+            if (user.isAdmin)
               Padding(
                 padding: const EdgeInsets.only(left: 8),
                 child: FilledButton.icon(
@@ -14600,6 +14873,10 @@ class MachinesPage extends StatelessWidget {
               ),
           ],
         ),
+        if (productionSection case final production?) ...[
+          const SizedBox(height: 12),
+          production,
+        ],
         const SizedBox(height: 14),
         if (hasActive)
           Glass(
@@ -14618,13 +14895,13 @@ class MachinesPage extends StatelessWidget {
             ),
           ),
         const SizedBox(height: 14),
-        if (machines.isEmpty)
+        if (machines.isEmpty && productionMachineCount == 0)
           const Empty(
             icon: _WorkspaceIcons.machines,
             title: 'Aucune machine',
             detail: 'Ajoutez une machine et son opérateur responsable.',
           )
-        else
+        else if (machines.isNotEmpty)
           Wrap(
             spacing: 14,
             runSpacing: 14,
@@ -14761,6 +15038,12 @@ class MachinesPage extends StatelessWidget {
                                 onPressed: () => onManage(m),
                                 icon: const Icon(Icons.build_circle_outlined),
                                 label: const Text('Gérer les exemplaires'),
+                              ),
+                            if (!m.temporary && onConfigureOrders != null)
+                              TextButton.icon(
+                                onPressed: () => onConfigureOrders!(m),
+                                icon: const Icon(Icons.assignment_outlined),
+                                label: const Text('Configurer les ordres'),
                               ),
                           ],
                         ),
@@ -15569,6 +15852,7 @@ class PayrollPage extends StatefulWidget {
     required this.meterRate,
     required this.onPay,
     required this.onRateChanged,
+    this.productionPayroll,
   });
 
   final List<AppUser> users;
@@ -15578,6 +15862,7 @@ class PayrollPage extends StatefulWidget {
   final double meterRate;
   final Future<void> Function(String operatorId, double amount) onPay;
   final Future<void> Function(double rate) onRateChanged;
+  final Widget? productionPayroll;
 
   @override
   State<PayrollPage> createState() => _PayrollPageState();
@@ -15661,14 +15946,33 @@ class _PayrollPageState extends State<PayrollPage> {
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
-    final operators = widget.users.where((user) => user.isOperator).toList();
+    final operators = widget.users
+        .where(
+          (user) =>
+              user.isOperator &&
+              (widget.productionPayroll == null ||
+                  widget.operations.any((item) => item.operatorId == user.id) ||
+                  widget.payments.any((item) => item.operatorId == user.id)),
+        )
+        .toList();
+    if (operators.isEmpty) {
+      if (widget.productionPayroll case final production?) {
+        return Page(child: production);
+      }
+    }
     return Page(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (widget.productionPayroll case final production?) ...[
+            production,
+            const SizedBox(height: 24),
+          ],
           SectionHero(
             icon: Icons.payments_rounded,
-            title: 'Paie des opérateurs',
+            title: widget.productionPayroll == null
+                ? 'Paie des opérateurs'
+                : 'Ancienne paie des opérateurs',
             subtitle:
                 'Seules les opérations validées comptent · ${formatNumber(meterRate)} DH par mètre.',
             trailing: OutlinedButton.icon(
@@ -20022,6 +20326,7 @@ class MachineForm extends StatefulWidget {
     required this.available,
     this.signInWithEmail = true,
     this.initial,
+    this.externalOnly = false,
   });
   final List<ProductCategory> categories;
   final List<Product> products;
@@ -20034,6 +20339,7 @@ class MachineForm extends StatefulWidget {
   final List<Depot> depots;
   final int Function(String, String) available;
   final bool signInWithEmail;
+  final bool externalOnly;
   @override
   State<MachineForm> createState() => _MachineFormState();
 }
@@ -20063,6 +20369,7 @@ class _MachineFormState extends State<MachineForm> {
     // Keep a local list so that the new operator becomes selectable
     // immediately, without waiting for the parent page to be rebuilt.
     availableUsers = List<AppUser>.of(widget.users);
+    temporary = widget.externalOnly;
     final initial = widget.initial;
     if (initial == null) return;
     name.text = initial.name;
@@ -20130,10 +20437,11 @@ class _MachineFormState extends State<MachineForm> {
   }
 
   Future<void> pickUnitImage(int index) async {
-    final bytes = await _pickWorkshopPhoto(
-      context,
-      widget.allowGallery ? ImageSource.gallery : ImageSource.camera,
-    );
+    final source = widget.allowGallery && !temporary
+        ? await _chooseWorkshopPhotoSource(context)
+        : ImageSource.camera;
+    if (source == null || !mounted) return;
+    final bytes = await _pickWorkshopPhoto(context, source);
     if (bytes != null && mounted && index < unitImages.length) {
       setState(() => unitImages[index] = bytes);
     }
@@ -20272,7 +20580,9 @@ class _MachineFormState extends State<MachineForm> {
   @override
   Widget build(BuildContext context) {
     return FormShell(
-      title: widget.initial == null
+      title: widget.externalOnly
+          ? 'Ajouter un travail externe'
+          : widget.initial == null
           ? 'Ajouter une machine'
           : 'Modifier la machine',
       icon: _WorkspaceIcons.machines,
@@ -20281,7 +20591,7 @@ class _MachineFormState extends State<MachineForm> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (widget.canCreateTemporary)
+            if (widget.canCreateTemporary && !widget.externalOnly)
               SegmentedButton<bool>(
                 segments: const [
                   ButtonSegment(value: false, label: Text('Machine normale')),
@@ -20334,7 +20644,7 @@ class _MachineFormState extends State<MachineForm> {
                   child: ImageInput(
                     bytes: unitImages[index],
                     label: widget.allowGallery
-                        ? 'Photo de l’exemplaire n°${index + 1} * (galerie)'
+                        ? 'Photo de l’exemplaire n°${index + 1} *'
                         : 'Photo de l’exemplaire n°${index + 1} * (caméra)',
                     onTap: () => pickUnitImage(index),
                   ),
@@ -20348,9 +20658,7 @@ class _MachineFormState extends State<MachineForm> {
               const SizedBox(height: 12),
               ImageInput(
                 bytes: unitImages.first,
-                label: widget.allowGallery
-                    ? 'Photo du travail externe * (galerie)'
-                    : 'Photo du travail externe * (caméra)',
+                label: 'Photo du travail externe * (caméra)',
                 onTap: () => pickUnitImage(0),
               ),
               const SizedBox(height: 12),

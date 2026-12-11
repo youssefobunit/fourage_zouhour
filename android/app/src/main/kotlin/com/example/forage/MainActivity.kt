@@ -1,5 +1,6 @@
 package com.example.forage
 
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
@@ -33,6 +34,39 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "forage/production_ticket")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "sharePng") {
+                    result.notImplemented()
+                } else {
+                    val name = call.argument<String>("name")
+                    val bytes = call.argument<ByteArray>("bytes")
+                    if (name == null || !name.matches(Regex("[0-9a-f]{32}")) ||
+                        bytes == null || bytes.isEmpty() || bytes.size > 8 * 1024 * 1024) {
+                        result.error("ticket", "Ticket invalide.", null)
+                    } else {
+                        try {
+                            val directory = File(cacheDir, "forage-tickets")
+                            if (!directory.isDirectory && !directory.mkdirs()) {
+                                error("Dossier de tickets indisponible.")
+                            }
+                            val file = File(directory, "OP-${name.take(12).uppercase()}.png")
+                            file.writeBytes(bytes)
+                            val uri = FileProvider.getUriForFile(this, "$packageName.updates", file)
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "image/png"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                clipData = ClipData.newRawUri("Ticket de production", uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            startActivity(Intent.createChooser(share, "Partager le ticket"))
+                            result.success(null)
+                        } catch (_: Exception) {
+                            result.error("ticket", "Impossible de partager le ticket.", null)
+                        }
+                    }
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "forage/android_updates")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
