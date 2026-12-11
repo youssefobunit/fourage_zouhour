@@ -5895,6 +5895,7 @@ class _ForageHomeState extends State<ForageHome> {
         ('PGRST202', _) =>
           'La synchronisation attend la mise à jour du serveur.',
         ('42501', _) => 'Le serveur a refusé l’écriture pour ce compte ou cet appareil. Vos modifications restent sur cet appareil.',
+        ('57014', _) => 'Le serveur a interrompu la synchronisation car elle prenait trop de temps. Vos modifications sont conservées et seront renvoyées automatiquement.',
         ('23514', 'Available stock has changed') => 'Le stock disponible a changé. Vos modifications restent sur cet appareil.',
         ('22023', _) => 'Des données ont été rejetées par le serveur (22023). Vos modifications restent sur cet appareil.',
         _ => 'Le serveur a refusé la synchronisation. Les modifications restent sur cet appareil.',
