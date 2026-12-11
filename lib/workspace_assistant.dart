@@ -10,6 +10,53 @@ typedef _AssistantMessage = ({
   List<WorkspaceSearchItem> matches,
 });
 
+const _assistantIcon = Icons.chat_bubble_outline_rounded;
+
+bool _dockAssistantToSide(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  return size.width >= 720 && size.height >= 480;
+}
+
+class _WorkspaceAssistantLauncher extends StatelessWidget {
+  const _WorkspaceAssistantLauncher({
+    required this.showLabel,
+    required this.onPressed,
+  });
+
+  final bool showLabel;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: 'Assistant FORAGE',
+      child: FloatingActionButton.extended(
+        heroTag: 'workspace-assistant',
+        onPressed: onPressed,
+        shape: const StadiumBorder(),
+        backgroundColor: scheme.primary,
+        foregroundColor: scheme.onPrimary,
+        elevation: 4,
+        extendedPadding: EdgeInsets.symmetric(horizontal: showLabel ? 16 : 15),
+        label: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(_assistantIcon, size: 22),
+            if (showLabel) ...[
+              const SizedBox(width: 9),
+              const Text(
+                'Assistant',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 String _assistantKey(String value) =>
     _searchKey(value)
         .replaceAll(RegExp(r'[؟?!،؛«»"“”]'), ' ')
@@ -48,11 +95,15 @@ class _WorkspaceAssistantDialog extends StatefulWidget {
     required this.items,
     required this.ask,
     required this.readStock,
+    required this.canOpenProducts,
+    required this.canOpenDepots,
   });
 
   final List<WorkspaceSearchItem> items;
   final _AskAssistant? ask;
   final String Function(String product, String? depot) readStock;
+  final bool canOpenProducts;
+  final bool canOpenDepots;
 
   @override
   State<_WorkspaceAssistantDialog> createState() =>
@@ -71,6 +122,7 @@ class _WorkspaceAssistantDialogState extends State<_WorkspaceAssistantDialog> {
   );
   static final _article = RegExp(r"^(?:le |la |les |l[’'])");
   final _input = TextEditingController();
+  final _inputFocus = FocusNode();
   final _scroll = ScrollController();
   final _abort = Completer<void>();
   final _messages = <_AssistantMessage>[];
@@ -81,6 +133,7 @@ class _WorkspaceAssistantDialogState extends State<_WorkspaceAssistantDialog> {
   void dispose() {
     _abort.complete();
     _input.dispose();
+    _inputFocus.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -236,133 +289,331 @@ class _WorkspaceAssistantDialogState extends State<_WorkspaceAssistantDialog> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final desktop = _dockAssistantToSide(context);
+    final conversationColor = Color.alphaBlend(
+      scheme.primary.withValues(alpha: .035),
+      scheme.surface,
+    );
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+      alignment: desktop
+          ? AlignmentDirectional.bottomEnd
+          : Alignment.bottomCenter,
+      insetPadding: desktop
+          ? const EdgeInsets.fromLTRB(24, 16, 28, 26)
+          : const EdgeInsets.fromLTRB(10, 8, 10, 10),
+      backgroundColor: scheme.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: scheme.outline.withValues(alpha: .6)),
+      ),
       clipBehavior: Clip.antiAlias,
       child: SizedBox(
-        width: 540,
-        height: 510,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.auto_awesome, color: scheme.primary),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Text(
-                      'Assistant FORAGE',
-                      style: Theme.of(context).textTheme.titleLarge,
+        width: 430,
+        height: desktop ? 560 : 600,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxHeight < 320;
+            return Column(
+              children: [
+                _header(scheme, compact: compact),
+                Expanded(
+                  child: ColoredBox(
+                    color: conversationColor,
+                    child: ListView.builder(
+                      controller: _scroll,
+                      padding: const EdgeInsets.all(16),
+                      itemCount: _messages.length + 1,
+                      itemBuilder: (_, index) => index == 0
+                          ? _welcome(scheme, showActions: _messages.isEmpty)
+                          : _bubble(_messages[index - 1], scheme),
                     ),
                   ),
-                  IconButton(
-                    tooltip: 'Fermer l’assistant',
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-              const Divider(),
-              Expanded(
-                child: _messages.isEmpty
-                    ? Align(
-                        alignment: Alignment.topLeft,
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 4,
-                          children: [
-                            for (final example in [
-                              'Ouvre les dépôts',
-                              'Cherche Bentonite API',
-                            ])
-                              ActionChip(
-                                label: Text(example),
-                                onPressed: () {
-                                  _input.text = example;
-                                  unawaited(_send());
-                                },
-                              ),
-                          ],
-                        ),
-                      )
-                    : ListView.builder(
-                        controller: _scroll,
-                        itemCount: _messages.length,
-                        itemBuilder: (_, index) =>
-                            _bubble(_messages[index], scheme),
-                      ),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _input,
-                      enabled: !_busy,
-                      inputFormatters: [LengthLimitingTextInputFormatter(600)],
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _send(),
-                      decoration: const InputDecoration(
-                        hintText: 'Question, produit ou page',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filled(
-                    tooltip: 'Envoyer',
-                    onPressed: _busy ? null : _send,
-                    icon: const Icon(Icons.send_rounded),
-                  ),
-                ],
-              ),
-            ],
-          ),
+                ),
+                _composer(scheme, compact: compact),
+              ],
+            );
+          },
         ),
       ),
     );
   }
 
-  Widget _bubble(_AssistantMessage item, ColorScheme scheme) => Align(
-    alignment: item.user ? Alignment.centerRight : Alignment.centerLeft,
-    child: Container(
-      margin: const EdgeInsets.only(bottom: 9),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+  Widget _header(ColorScheme scheme, {required bool compact}) {
+    return Container(
+      padding: EdgeInsets.fromLTRB(16, compact ? 4 : 12, 8, compact ? 4 : 12),
       decoration: BoxDecoration(
-        color: item.user
-            ? scheme.primaryContainer
-            : scheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(14),
+        gradient: LinearGradient(
+          colors: [
+            scheme.primaryContainer,
+            Color.alphaBlend(
+              scheme.primary.withValues(alpha: .08),
+              scheme.surface,
+            ),
+          ],
+        ),
+        border: Border(
+          bottom: BorderSide(color: scheme.outline.withValues(alpha: .5)),
+        ),
       ),
-      child: item.matches.isNotEmpty
-          ? Column(
+      child: Row(
+        children: [
+          Container(
+            width: 39,
+            height: 39,
+            decoration: BoxDecoration(
+              color: scheme.primary,
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: Icon(_assistantIcon, size: 21, color: scheme.onPrimary),
+          ),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final match in item.matches)
-                  ListTile(
-                    dense: true,
-                    leading: Icon(match.icon),
-                    title: Text(match.title),
-                    subtitle: Text(match.detail),
-                    onTap: () => Navigator.of(context).pop(match),
+                Text(
+                  'Assistant FORAGE',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: scheme.onSurface,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                if (!compact && widget.ask == null)
+                  Text(
+                    'Recherche locale',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: scheme.onSurfaceVariant),
                   ),
               ],
-            )
-          : item.text.isEmpty
-          ? const SizedBox.square(
-              dimension: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : SelectableText(
-              item.text,
-              textDirection: RegExp(r'[\u0600-\u06ff]').hasMatch(item.text)
-                  ? TextDirection.rtl
-                  : TextDirection.ltr,
-              style: TextStyle(
-                color: item.user ? scheme.onPrimaryContainer : scheme.onSurface,
+            ),
+          ),
+          IconButton(
+            tooltip: 'Fermer l’assistant',
+            onPressed: () => Navigator.of(context).pop(),
+            icon: const Icon(Icons.close_rounded, size: 20),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _welcome(ColorScheme scheme, {required bool showActions}) => Padding(
+    padding: const EdgeInsets.only(bottom: 16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(13),
+          decoration: BoxDecoration(
+            color: scheme.surface,
+            border: Border.all(color: scheme.outline.withValues(alpha: .46)),
+            borderRadius: const BorderRadiusDirectional.only(
+              topStart: Radius.circular(5),
+              topEnd: Radius.circular(17),
+              bottomStart: Radius.circular(17),
+              bottomEnd: Radius.circular(17),
+            ),
+          ),
+          child: Text(
+            'Bonjour ! Je peux chercher un produit, vérifier son stock ou ouvrir une page.',
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+        ),
+        if (showActions) ...[
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (widget.canOpenProducts)
+                _suggestion('Ouvre les produits', _WorkspaceIcons.products),
+              if (widget.canOpenDepots)
+                _suggestion('Ouvre les dépôts', _WorkspaceIcons.stock),
+              if (widget.canOpenProducts)
+                _suggestion(
+                  'Chercher un produit',
+                  _WorkspaceIcons.search,
+                  draft: 'Cherche ',
+                ),
+            ],
+          ),
+        ],
+      ],
+    ),
+  );
+
+  Widget _suggestion(String label, IconData icon, {String? draft}) {
+    final scheme = Theme.of(context).colorScheme;
+    return OutlinedButton.icon(
+      style: OutlinedButton.styleFrom(
+        backgroundColor: scheme.surface,
+        foregroundColor: scheme.primary,
+        side: BorderSide(color: scheme.outline.withValues(alpha: .65)),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+      ),
+      onPressed: () {
+        final text = draft ?? label;
+        _input.value = TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+        );
+        if (draft != null) {
+          _inputFocus.requestFocus();
+        } else {
+          unawaited(_send());
+        }
+      },
+      icon: Icon(icon, size: 17),
+      label: Text(label),
+    );
+  }
+
+  Widget _composer(ColorScheme scheme, {required bool compact}) {
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(18),
+      borderSide: BorderSide(color: scheme.outline.withValues(alpha: .65)),
+    );
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: 12, vertical: compact ? 5 : 12),
+      decoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: scheme.outline.withValues(alpha: .5)),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(
+            child: TextField(
+              focusNode: _inputFocus,
+              controller: _input,
+              minLines: 1,
+              maxLines: compact ? 1 : 3,
+              keyboardType: TextInputType.multiline,
+              inputFormatters: [LengthLimitingTextInputFormatter(600)],
+              textInputAction: TextInputAction.send,
+              onSubmitted: (_) => _send(),
+              decoration: InputDecoration(
+                hintText: 'Écrivez votre message…',
+                isDense: true,
+                filled: true,
+                fillColor: scheme.surface,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 13,
+                ),
+                border: border,
+                enabledBorder: border,
+                focusedBorder: border.copyWith(
+                  borderSide: BorderSide(color: scheme.primary, width: 1.5),
+                ),
               ),
             ),
+          ),
+          const SizedBox(width: 8),
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _input,
+            builder: (_, value, _) => IconButton.filled(
+              tooltip: 'Envoyer',
+              onPressed: _busy || value.text.trim().isEmpty ? null : _send,
+              style: IconButton.styleFrom(
+                backgroundColor: scheme.primary,
+                foregroundColor: scheme.onPrimary,
+                minimumSize: const Size.square(44),
+              ),
+              icon: const Icon(Icons.arrow_upward_rounded, size: 22),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _bubble(_AssistantMessage item, ColorScheme scheme) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: Align(
+      alignment: item.user
+          ? AlignmentDirectional.centerEnd
+          : AlignmentDirectional.centerStart,
+      child: FractionallySizedBox(
+        widthFactor: item.matches.isEmpty ? .88 : 1,
+        child: Align(
+          alignment: item.user
+              ? AlignmentDirectional.centerEnd
+              : AlignmentDirectional.centerStart,
+          child: Material(
+            color: item.user ? scheme.primary : scheme.surfaceContainerHigh,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadiusDirectional.only(
+                topStart: Radius.circular(item.user ? 17 : 5),
+                topEnd: Radius.circular(item.user ? 5 : 17),
+                bottomStart: const Radius.circular(17),
+                bottomEnd: const Radius.circular(17),
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: item.matches.isNotEmpty
+                ? Column(
+                    children: [
+                      for (final match in item.matches)
+                        ListTile(
+                          leading: Icon(match.icon, color: scheme.primary),
+                          title: Text(match.title),
+                          subtitle: Text(match.detail),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          onTap: () => Navigator.of(context).pop(match),
+                        ),
+                    ],
+                  )
+                : Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 13,
+                      vertical: 10,
+                    ),
+                    child: item.text.isEmpty
+                        ? Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const SizedBox.square(
+                                dimension: 13,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  'Réponse en cours…',
+                                  style: TextStyle(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          )
+                        : SelectableText(
+                            item.text,
+                            textDirection:
+                                RegExp(r'[\u0600-\u06ff]').hasMatch(item.text)
+                                ? TextDirection.rtl
+                                : TextDirection.ltr,
+                            style: TextStyle(
+                              color: item.user
+                                  ? scheme.onPrimary
+                                  : scheme.onSurface,
+                              height: 1.45,
+                            ),
+                          ),
+                  ),
+          ),
+        ),
+      ),
     ),
   );
 }

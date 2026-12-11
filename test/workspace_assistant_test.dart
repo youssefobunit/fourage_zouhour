@@ -90,32 +90,11 @@ void main() {
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      final user = AppUser(
-        id: 'stock-user',
-        username: 'stock.user',
-        fullName: 'Stock User',
-        password: '',
-        role: UserRole.operator,
-        allowedPages: {AppPage.dashboard, AppPage.stock, AppPage.products},
-      );
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: atelierTheme(),
-          builder: testLiquidStage,
-          home: ForageHome(
-            user: user,
-            users: [user],
-            database: _LocalWorkshop(),
-            onUserAdded: (user) async => user,
-            onUserUpdated: (_) async {},
-            onLogout: () {},
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
+      await _pumpAssistantWorkspace(tester, atelierTheme());
 
       Future<void> ask(String question) async {
         await tester.enterText(find.byType(TextField).last, question);
+        await tester.pump();
         await tester.tap(find.byTooltip('Envoyer'));
         await tester.pumpAndSettle();
       }
@@ -136,6 +115,82 @@ void main() {
       expect(find.byType(DepotsPage), findsOneWidget);
     },
   );
+
+  testWidgets('docks the dark desktop panel beside the workspace', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await _pumpAssistantWorkspace(tester, atelierDarkTheme());
+
+    await tester.tap(find.byTooltip('Assistant FORAGE'));
+    await tester.pumpAndSettle();
+    final panel = tester.getRect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is SizedBox && widget.width == 430 && widget.height == 560,
+      ),
+    );
+    expect(panel.right, closeTo(1172, 1));
+    expect(panel.bottom, closeTo(734, 1));
+    expect(panel.width, 430);
+
+    await tester.tap(find.text('Chercher un produit'));
+    await tester.pumpAndSettle();
+    final composer = tester.widget<TextField>(find.byType(TextField).last);
+    expect(composer.controller!.text, 'Cherche ');
+    expect(composer.focusNode!.hasFocus, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('keeps the mobile composer above the keyboard', (tester) async {
+    tester.view.physicalSize = const Size(390, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetViewInsets);
+    await _pumpAssistantWorkspace(tester, atelierTheme());
+
+    await tester.tap(find.byTooltip('Assistant FORAGE'));
+    await tester.pumpAndSettle();
+    tester.view.viewInsets = const FakeViewPadding(bottom: 315);
+    await tester.pumpAndSettle();
+
+    final composer = tester.getRect(find.byType(TextField).last);
+    final send = tester.getRect(find.byTooltip('Envoyer'));
+    expect(composer.bottom, lessThan(385));
+    expect(send.bottom, lessThan(385));
+    expect(tester.takeException(), isNull);
+  });
+}
+
+Future<void> _pumpAssistantWorkspace(
+  WidgetTester tester,
+  ThemeData theme,
+) async {
+  final user = AppUser(
+    id: 'stock-user',
+    username: 'stock.user',
+    fullName: 'Stock User',
+    password: '',
+    role: UserRole.operator,
+    allowedPages: {AppPage.dashboard, AppPage.stock, AppPage.products},
+  );
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: theme,
+      builder: testLiquidStage,
+      home: ForageHome(
+        user: user,
+        users: [user],
+        database: _LocalWorkshop(),
+        onUserAdded: (user) async => user,
+        onUserUpdated: (_) async {},
+        onLogout: () {},
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
 }
 
 class _LocalWorkshop extends AppDatabase {

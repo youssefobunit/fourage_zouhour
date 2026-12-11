@@ -8067,11 +8067,9 @@ class _ForageHomeState extends State<ForageHome> {
     final isWindows = _usesWorkspaceRail(context);
     return Scaffold(
       extendBody: !isWindows,
-      floatingActionButton: FloatingActionButton.small(
-        heroTag: 'workspace-assistant',
-        tooltip: 'Assistant FORAGE',
+      floatingActionButton: _WorkspaceAssistantLauncher(
+        showLabel: isWindows,
         onPressed: () => _openAssistant(visibleOperations),
-        child: const Icon(Icons.auto_awesome),
       ),
       body: Aura(
         child: SafeArea(
@@ -8343,10 +8341,15 @@ class _ForageHomeState extends State<ForageHome> {
         : null;
     final choice = await showDialog<WorkspaceSearchItem>(
       context: context,
+      barrierColor: Colors.black.withValues(
+        alpha: _dockAssistantToSide(context) ? .24 : .42,
+      ),
       builder: (_) => _WorkspaceAssistantDialog(
         items: items,
         ask: client?.ask,
         readStock: _readAssistantStock,
+        canOpenProducts: user.canAccess(AppPage.products),
+        canOpenDepots: user.canAccess(AppPage.stock),
       ),
     );
     if (mounted) choice?.open();
