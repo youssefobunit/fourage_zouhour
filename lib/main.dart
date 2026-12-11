@@ -48,6 +48,7 @@ part 'stock_partners.dart';
 part 'stock_consumption.dart';
 part 'validation_editing.dart';
 part 'workshop_sync.dart';
+part 'workshop_notifications.dart';
 part 'workshop_photo.dart';
 part 'tube_montage.dart';
 part 'workspace_search.dart';
@@ -764,6 +765,14 @@ abstract final class AppNotifications {
       // A missing platform capability should not interrupt the business flow.
     }
   }
+
+  static Future<void> cancelAll() async {
+    try {
+      await _notifications.cancelAll();
+    } catch (_) {
+      // Some desktop installations do not expose a notification history.
+    }
+  }
 }
 
 enum UserRole { admin, operator, visitor, validation }
@@ -1262,13 +1271,28 @@ class ProductCreation {
 }
 
 class Depot {
-  const Depot({required this.id, required this.name, this.image, this.note});
+  const Depot({
+    required this.id,
+    required this.name,
+    this.image,
+    this.note,
+    this.type,
+  });
   static const noteMaxLength = 60;
 
   final String id;
   final String name;
   final Uint8List? image;
   final String? note;
+  final DepotType? type;
+}
+
+enum DepotType {
+  stock('Dépôt de stock'),
+  production('Dépôt de production');
+
+  const DepotType(this.label);
+  final String label;
 }
 
 enum MaterialType { steel, pvc, trs }
@@ -2253,7 +2277,7 @@ class AppDatabase {
   Future<Database> _open() async {
     final database = await openDatabase(
       _databasePath ?? join(await getDatabasesPath(), _databaseName),
-      version: 44,
+      version: 45,
       onCreate: (database, version) async {
         await database.execute(
           "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL, full_name TEXT NOT NULL, admin INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'operator', roles TEXT NOT NULL DEFAULT '[\"operator\"]', allowed_pages TEXT NOT NULL DEFAULT '[]', writable_pages TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', leave_until INTEGER, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, is_private_owner INTEGER NOT NULL DEFAULT 0)",
@@ -2278,7 +2302,7 @@ class AppDatabase {
           'CREATE TABLE stock_additions (id INTEGER PRIMARY KEY AUTOINCREMENT, product_id TEXT NOT NULL, depot_id TEXT NOT NULL DEFAULT \'general-depot\', pieces INTEGER NOT NULL, receipt_number TEXT NOT NULL, supplier_id TEXT, return_purchase_id INTEGER, quantity REAL, unit TEXT, images TEXT NOT NULL DEFAULT \'[]\', transport_charge TEXT NOT NULL DEFAULT \'none\', created_at INTEGER NOT NULL, draft INTEGER NOT NULL DEFAULT 1)',
         );
         await database.execute(
-          'CREATE TABLE depots (id TEXT PRIMARY KEY, name TEXT NOT NULL, image BLOB, note TEXT)',
+          "CREATE TABLE depots (id TEXT PRIMARY KEY, name TEXT NOT NULL, image BLOB, note TEXT, depot_type TEXT CHECK (depot_type IN ('stock', 'production')))",
         );
         await database.execute(
           'CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
@@ -2645,6 +2669,16 @@ class AppDatabase {
             column: 'beneficiary',
             definition: 'beneficiary TEXT',
           );
+        }
+        if (oldVersion < 45) {
+          await _addColumnIfMissing(
+            database,
+            table: 'depots',
+            column: 'depot_type',
+            definition:
+                "depot_type TEXT CHECK (depot_type IN ('stock', 'production'))",
+          );
+          await _setWorkshopSyncSetting(database, 'cloud_sync_revision', null);
         }
       },
     );
@@ -4207,12 +4241,16 @@ class AppDatabase {
     'name': depot.name,
     'image': depot.image,
     'note': depot.note,
+    'depot_type': depot.type?.name,
   };
   Depot _depotFromRow(Map<String, Object?> row) => Depot(
     id: row['id'] as String,
     name: row['name'] as String,
     image: row['image'] as Uint8List?,
     note: row['note'] as String?,
+    type: DepotType.values
+        .where((type) => type.name == row['depot_type'])
+        .firstOrNull,
   );
 
   Map<String, Object?> _categoryToRow(ProductCategory category) => {
@@ -5723,6 +5761,10 @@ class _ForageHomeState extends State<ForageHome> {
   bool _syncDeniedShown = false;
   final _announcedDeviceRequests = <String>{};
   final _stockPartnerRevision = ValueNotifier(0);
+  late final _notifications = WorkshopNotifications(
+    widget.database,
+    widget.user,
+  );
 
   @override
   void initState() {
@@ -5734,23 +5776,26 @@ class _ForageHomeState extends State<ForageHome> {
     // Show the local workshop immediately after login.  A full cloud mirror
     // can be large because it contains pictures, so it must not hold the
     // first usable frame hostage.
-    await loadWorkshop();
+    await Future.wait([loadWorkshop(), _notifications.load()]);
     if (!mounted) return;
+    unawaited(_checkTubeStockAlerts());
     _tubeStockAlertTimer = Timer.periodic(
       const Duration(hours: 5),
       (_) => _checkTubeStockAlerts(),
     );
     if (widget.database.cloudSync != null) {
-      _cloudSyncTimer = Timer.periodic(
-        const Duration(seconds: 30),
-        (_) => _synchronizeWorkshop(),
-      );
+      _cloudSyncTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+        unawaited(_synchronizeWorkshop());
+        unawaited(_notifications.poll());
+      });
+      unawaited(_notifications.poll());
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_synchronizeWorkshop());
       });
     }
     if (widget.user.isAdmin) {
       await _pollDeviceRequests();
+      if (!mounted) return;
       _deviceRequestTimer = Timer.periodic(
         const Duration(seconds: 10),
         (_) => _pollDeviceRequests(),
@@ -5763,7 +5808,7 @@ class _ForageHomeState extends State<ForageHome> {
       final requests = await SupabaseAccounts.pendingDeviceRequests();
       for (final request in requests) {
         if (!_announcedDeviceRequests.add(request.id)) continue;
-        await AppNotifications.show(
+        await _notifications.show(
           title: 'Nouvelle demande d’appareil',
           body:
               '${appUser(request.userId)?.fullName ?? 'Un utilisateur'} souhaite se connecter depuis ${request.deviceLabel}.',
@@ -5807,6 +5852,7 @@ class _ForageHomeState extends State<ForageHome> {
           .timeout(const Duration(seconds: 45));
       _syncDeniedShown = false;
       if (mounted && (changed || reload)) await loadWorkshop();
+      if (mounted && changed) unawaited(_notifications.poll());
       if (mounted && showStatus) {
         message(context, 'Vérification du catalogue terminée.');
       }
@@ -5837,6 +5883,11 @@ class _ForageHomeState extends State<ForageHome> {
     } on CloudSyncDepotNotesUpgradeRequired {
       _showSyncNotice(
         'Le serveur doit être mis à jour pour synchroniser les notes des dépôts. Vos modifications restent sur cet appareil.',
+        showStatus,
+      );
+    } on CloudSyncDepotTypesUpgradeRequired {
+      _showSyncNotice(
+        'Le serveur doit être mis à jour pour synchroniser les types de dépôt. Vos modifications restent sur cet appareil.',
         showStatus,
       );
     } on PostgrestException catch (error) {
@@ -5920,6 +5971,7 @@ class _ForageHomeState extends State<ForageHome> {
     _deviceRequestTimer?.cancel();
     _tubeStockAlertTimer?.cancel();
     _stockPartnerRevision.dispose();
+    _notifications.dispose();
     super.dispose();
   }
 
@@ -5977,7 +6029,14 @@ class _ForageHomeState extends State<ForageHome> {
   }
 
   Future<void> _checkTubeStockAlerts() async {
-    if (!mounted || loading || _tubeStockAlertInProgress) return;
+    if (!mounted ||
+        loading ||
+        _tubeStockAlertInProgress ||
+        !_notifications.enabled ||
+        !(widget.user.canAccess(AppPage.stock) ||
+            widget.user.canAccess(AppPage.products))) {
+      return;
+    }
     _tubeStockAlertInProgress = true;
     try {
       final now = DateTime.now();
@@ -5996,11 +6055,11 @@ class _ForageHomeState extends State<ForageHome> {
           lowStock.add(product);
         }
       }
-      if (lowStock.isEmpty || !mounted) return;
+      if (lowStock.isEmpty || !mounted || !_notifications.enabled) return;
       for (final product in lowStock) {
         await widget.database.recordTubeLowStockAlert(product.id, now);
       }
-      await AppNotifications.show(
+      await _notifications.show(
         title: 'Alerte stock des tuyaux',
         body: lowStock
             .map(
@@ -6429,18 +6488,6 @@ class _ForageHomeState extends State<ForageHome> {
       products.addAll([item.product, ...item.montages]);
     });
     if (widget.database.cloudSync != null) unawaited(_synchronizeWorkshop());
-    final montageStock = item.montages.fold<int>(
-      0,
-      (sum, item) => sum + item.initialStock,
-    );
-    final initialStock = item.product.initialStock + montageStock;
-    if (initialStock > 0) {
-      await AppNotifications.show(
-        title: 'Stock initial ajouté',
-        body:
-            '${productQuantityLabel(item.product, initialStock)} de ${item.product.displayReference} ont été ajoutés.',
-      );
-    }
     return item.product;
   }
 
@@ -6460,6 +6507,7 @@ class _ForageHomeState extends State<ForageHome> {
           suppliers: suppliers,
           onAddSupplier: addSupplier,
           canPreviewAttachments: widget.user.isAdmin,
+          allowGallery: widget.user.isDeveloper,
           initialProductId: initialProductId,
         ),
       ),
@@ -6501,16 +6549,9 @@ class _ForageHomeState extends State<ForageHome> {
         stockAdditions = [draft, ...stockAdditions];
         transactionPayments = refreshedPayments;
       });
-      final productName =
-          product(draft.productId)?.displayReference ?? 'Produit';
       message(
         context,
         'Achat enregistré comme brouillon : validation requise.',
-      );
-      await AppNotifications.show(
-        title: 'Achat en brouillon',
-        body:
-            '${formatQuantity(draft.quantity, draft.unit)} de $productName attend une validation.',
       );
     }
   }
@@ -6578,6 +6619,7 @@ class _ForageHomeState extends State<ForageHome> {
           available: depotStock,
           onAddClient: addClient,
           canPreviewAttachments: widget.user.isAdmin,
+          allowGallery: widget.user.isDeveloper,
         ),
       ),
     );
@@ -6641,7 +6683,7 @@ class _ForageHomeState extends State<ForageHome> {
         context,
         'Retour envoyé à la validation : le stock ne changera qu’après acceptation.',
       );
-      await AppNotifications.show(
+      await _notifications.show(
         title: 'Retour client à valider',
         body:
             'Un retour de ${product(sale.productId)?.displayReference ?? 'produit'} attend votre contrôle.',
@@ -6982,6 +7024,23 @@ class _ForageHomeState extends State<ForageHome> {
     }
   }
 
+  Future<Depot?> _editStockDepot(Depot depot) async {
+    if (!widget.user.canWritePage(AppPage.stock)) return null;
+    final updated = await Navigator.push<Depot>(
+      context,
+      MaterialPageRoute(builder: (_) => DepotForm(initial: depot)),
+    );
+    if (updated == null || !mounted) return null;
+    await widget.database.updateDepot(updated);
+    if (!mounted) return null;
+    setState(() {
+      depots = [
+        for (final item in depots) item.id == updated.id ? updated : item,
+      ];
+    });
+    return updated;
+  }
+
   Future<void> createStockTransfer() async {
     if (!widget.user.isAdmin) {
       return forbidden('Seul l’administrateur peut demander un transfert.');
@@ -7092,7 +7151,7 @@ class _ForageHomeState extends State<ForageHome> {
           );
           await widget.database.insertOperation(operation);
           if (mounted) setState(() => operations.add(operation));
-          await AppNotifications.show(
+          await _notifications.show(
             title: 'Travail externe à valider',
             body: '${item.name} attend la validation administrative.',
           );
@@ -7199,7 +7258,7 @@ class _ForageHomeState extends State<ForageHome> {
     if (operation != null) {
       await widget.database.insertOperation(operation);
       if (mounted) setState(() => operations.add(operation));
-      await AppNotifications.show(
+      await _notifications.show(
         title: 'Opération démarrée',
         body:
             '${widget.user.fullName} a démarré une opération sur ${item.name}.',
@@ -7291,7 +7350,7 @@ class _ForageHomeState extends State<ForageHome> {
       operation.outputProductId = finishedProduct.id;
     });
     await widget.database.updateOperation(operation);
-    await AppNotifications.show(
+    await _notifications.show(
       title: 'Fin de production en brouillon',
       body: 'L’opération sur ${item.name} attend la validation finale.',
     );
@@ -7314,7 +7373,7 @@ class _ForageHomeState extends State<ForageHome> {
     operation.remainderDepotId = depotId;
     operation.needsReview = false;
     await widget.database.updateOperation(operation);
-    await AppNotifications.show(
+    await _notifications.show(
       title: 'Contrôle validé',
       body:
           'Les pièces restantes ont été affectées au dépôt ${depot(depotId)?.name ?? 'sélectionné'}.',
@@ -7382,6 +7441,7 @@ class _ForageHomeState extends State<ForageHome> {
           ? 'Achat validé et ajouté au stock.'
           : 'Retour fournisseur validé et déduit du stock.',
     );
+    if (widget.database.cloudSync != null) unawaited(_synchronizeWorkshop());
   }
 
   bool _openingValidationEditor = false;
@@ -7511,6 +7571,7 @@ class _ForageHomeState extends State<ForageHome> {
             ? addSupplier
             : null,
         canPreviewAttachments: widget.user.isAdmin,
+        allowGallery: widget.user.isDeveloper,
         initialDraft: widget.database._stockAdditionFromRow(draft.row),
         existingPhotos: draft.attachments,
       ),
@@ -7547,6 +7608,7 @@ class _ForageHomeState extends State<ForageHome> {
       available: depotStock,
       onAddClient: widget.user.canWritePage(AppPage.stock) ? addClient : null,
       canPreviewAttachments: widget.user.isAdmin,
+      allowGallery: widget.user.isDeveloper,
       initialDraft: widget.database._saleFromRow(draft.row),
       existingPhotos: draft.attachments,
     ),
@@ -8208,11 +8270,18 @@ class _ForageHomeState extends State<ForageHome> {
                       : null,
                   onOpenCategories: () => _openCategories(context),
                   onOpenDepots: () => _openDepots(context),
+                  onPurchase: widget.user.canWritePage(AppPage.stock)
+                      ? addStock
+                      : null,
+                  onSale: widget.user.canWritePage(AppPage.stock)
+                      ? addSale
+                      : null,
                   searchItems: _workspaceSearchItems(
                     context,
                     visibleOperations,
                   ),
                   onRenameProfile: widget.onRenameProfile,
+                  notifications: _notifications,
                   canAccessAnalytics: widget.user.canAccess(AppPage.analytics),
                   canExport: widget.user.isAdmin || widget.user.canExport,
                   onOpenExport: openExcelExport,
@@ -8236,6 +8305,7 @@ class _ForageHomeState extends State<ForageHome> {
                       onOpenExport: openExcelExport,
                       onOpenDeveloper: () => _openDeveloper(context),
                       onRenameProfile: widget.onRenameProfile,
+                      notifications: _notifications,
                     ),
                     Expanded(child: currentPage),
                   ],
@@ -8500,6 +8570,7 @@ class _ForageHomeState extends State<ForageHome> {
                 ? () => _openDeveloper(context)
                 : null,
             onRenameProfile: widget.onRenameProfile,
+            notifications: _notifications,
             onLogout: widget.onLogout,
           );
         },
@@ -8632,16 +8703,31 @@ class _ForageHomeState extends State<ForageHome> {
     MaterialPageRoute(
       builder: (_) => ManagementScreen(
         title: 'Dépôts',
-        child: DepotsPage(
-          depots: depots,
-          products: products,
-          categories: categories,
-          catalogFamilies: catalogFamilies,
-          stock: depotStock,
-          canEdit: widget.user.canWritePage(AppPage.stock),
-          canTransfer: widget.user.isAdmin,
-          onAdd: addDepot,
-          onTransfer: createStockTransfer,
+        child: StatefulBuilder(
+          builder: (context, refresh) {
+            final canEdit = widget.user.canWritePage(AppPage.stock);
+            return DepotsPage(
+              depots: depots,
+              products: products,
+              categories: categories,
+              catalogFamilies: catalogFamilies,
+              stock: depotStock,
+              canEdit: canEdit,
+              canTransfer: widget.user.isAdmin,
+              onAdd: () async {
+                await addDepot();
+                if (context.mounted) refresh(() {});
+              },
+              onEdit: canEdit
+                  ? (depot) async {
+                      final updated = await _editStockDepot(depot);
+                      if (updated != null && context.mounted) refresh(() {});
+                      return updated;
+                    }
+                  : null,
+              onTransfer: createStockTransfer,
+            );
+          },
         ),
       ),
     ),
@@ -9551,6 +9637,7 @@ class AppHeader extends StatelessWidget {
     this.onOpenActivity,
     this.onOpenDeveloper,
     this.onRenameProfile,
+    this.notifications,
   });
   final String title;
   final AppUser user;
@@ -9565,6 +9652,7 @@ class AppHeader extends StatelessWidget {
   final VoidCallback? onOpenDeveloper;
 
   final Future<void> Function(String)? onRenameProfile;
+  final WorkshopNotifications? notifications;
 
   void _showSettings(BuildContext context) {
     _openWorkspaceSettings(
@@ -9577,6 +9665,7 @@ class AppHeader extends StatelessWidget {
           ? onOpenDeveloper
           : null,
       onRenameProfile: onRenameProfile,
+      notifications: notifications,
       onLogout: onLogout,
     );
   }
@@ -10070,8 +10159,11 @@ class WindowsWorkspaceShell extends StatefulWidget {
     this.onOpenReviews,
     this.onOpenCategories,
     this.onOpenDepots,
+    this.onPurchase,
+    this.onSale,
     this.searchItems = const [],
     this.onRenameProfile,
+    this.notifications,
     required this.child,
   });
 
@@ -10090,8 +10182,11 @@ class WindowsWorkspaceShell extends StatefulWidget {
   final VoidCallback? onOpenReviews;
   final VoidCallback? onOpenCategories;
   final VoidCallback? onOpenDepots;
+  final VoidCallback? onPurchase;
+  final VoidCallback? onSale;
   final List<WorkspaceSearchItem> searchItems;
   final Future<void> Function(String)? onRenameProfile;
+  final WorkshopNotifications? notifications;
   final Widget child;
 
   @override
@@ -10125,6 +10220,8 @@ class _WindowsWorkspaceShellState extends State<WindowsWorkspaceShell> {
               onOpenReviews: widget.onOpenReviews,
               onOpenCategories: widget.onOpenCategories,
               onOpenDepots: widget.onOpenDepots,
+              onPurchase: widget.onPurchase,
+              onSale: widget.onSale,
               onLogout: widget.onLogout,
             ),
             Expanded(
@@ -10188,6 +10285,7 @@ class _WindowsWorkspaceShellState extends State<WindowsWorkspaceShell> {
       onOpenExport: widget.canExport ? widget.onOpenExport : null,
       onOpenDeveloper: widget.user.isDeveloper ? widget.onOpenDeveloper : null,
       onRenameProfile: widget.onRenameProfile,
+      notifications: widget.notifications,
       onLogout: widget.onLogout,
     );
   }
@@ -10432,6 +10530,8 @@ class _WindowsNavigationRail extends StatelessWidget {
     required this.onOpenReviews,
     required this.onOpenCategories,
     required this.onOpenDepots,
+    required this.onPurchase,
+    required this.onSale,
   });
 
   final AppUser user;
@@ -10444,6 +10544,8 @@ class _WindowsNavigationRail extends StatelessWidget {
   final VoidCallback? onOpenReviews;
   final VoidCallback? onOpenCategories;
   final VoidCallback? onOpenDepots;
+  final VoidCallback? onPurchase;
+  final VoidCallback? onSale;
 
   static const _entries = [
     _DesktopNavigationEntry('Vue générale', _WorkspaceIcons.home),
@@ -10577,13 +10679,26 @@ class _WindowsNavigationRail extends StatelessWidget {
                                         _WorkspaceIcons.categories,
                                         open,
                                       ),
-                                  if (index == AppPage.stock.index)
+                                  if (index == AppPage.stock.index) ...[
                                     if (onOpenDepots case final open?)
                                       shortcut(
                                         'Dépôts',
                                         PhosphorIconsRegular.package,
                                         open,
                                       ),
+                                    if (onPurchase case final purchase?)
+                                      shortcut(
+                                        'Achat',
+                                        _WorkspaceIcons.purchase,
+                                        purchase,
+                                      ),
+                                    if (onSale case final sale?)
+                                      shortcut(
+                                        'Vente',
+                                        _WorkspaceIcons.sale,
+                                        sale,
+                                      ),
+                                  ],
                                   if (index == AppPage.machines.index)
                                     if (onOpenReviews case final open?)
                                       shortcut(
@@ -11293,7 +11408,12 @@ class _ProductsPageState extends State<ProductsPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Page(
+  Widget build(BuildContext context) => _buildPage(
+    context,
+    _CatalogInventory(widget.products, widget.depots, widget.depotStock),
+  );
+
+  Widget _buildPage(BuildContext context, _CatalogInventory inventory) => Page(
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -11403,7 +11523,7 @@ class _ProductsPageState extends State<ProductsPage> {
             key: ValueKey((categoryId, search.text.trim().toLowerCase())),
             products: filteredProducts,
             stockProducts: widget.products,
-            stock: widget.stock,
+            groupSubtitle: inventory.depotLabel,
             categories: widget.categories,
             catalogFamilies: widget.catalogFamilies,
             showEmptyCategories: !hasFilters,
@@ -11423,6 +11543,10 @@ class _ProductsPageState extends State<ProductsPage> {
                           width: cardWidth,
                           child: ProductCard(
                             product: product,
+                            quantity: inventory.quantity(
+                              product.id,
+                              widget.stock,
+                            ),
                             onTap: () => Navigator.of(context).push(
                               PageRouteBuilder<void>(
                                 pageBuilder:
@@ -11473,9 +11597,15 @@ class _ProductsPageState extends State<ProductsPage> {
 }
 
 class ProductCard extends StatelessWidget {
-  const ProductCard({super.key, required this.product, required this.onTap});
+  const ProductCard({
+    super.key,
+    required this.product,
+    required this.onTap,
+    this.quantity,
+  });
   final Product product;
   final VoidCallback onTap;
+  final int? quantity;
   @override
   Widget build(BuildContext context) => InkWell(
     onTap: onTap,
@@ -11509,8 +11639,22 @@ class ProductCard extends StatelessWidget {
             const SizedBox(height: 3),
             Text(
               productSpecification(product),
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(color: _atelierMuted(context), fontSize: 12),
             ),
+            if (quantity case final amount?)
+              Text(
+                productQuantityLabel(product, amount),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
           ],
         ),
       ),
@@ -12860,7 +13004,7 @@ class StockPage extends StatelessWidget {
           const SizedBox(height: 10),
           CatalogProductBrowser(
             products: products,
-            stock: stock,
+            groupSubtitle: _CatalogStockTotals(products, stock).label,
             categories: categories,
             catalogFamilies: catalogFamilies,
             buildProducts: (items) => Column(
@@ -14056,6 +14200,7 @@ class DepotsPage extends StatelessWidget {
     required this.canEdit,
     required this.canTransfer,
     required this.onAdd,
+    this.onEdit,
     required this.onTransfer,
   });
   final List<Depot> depots;
@@ -14066,7 +14211,35 @@ class DepotsPage extends StatelessWidget {
   final bool canEdit;
   final bool canTransfer;
   final VoidCallback onAdd;
+  final Future<Depot?> Function(Depot)? onEdit;
   final VoidCallback onTransfer;
+
+  void _openDepot(BuildContext context, Depot depot) {
+    var current = depot;
+    final edit = onEdit;
+    Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => StatefulBuilder(
+          builder: (context, refresh) => DepotDetailsPage(
+            depot: current,
+            products: products,
+            categories: categories,
+            catalogFamilies: catalogFamilies,
+            stock: stock,
+            onEdit: edit == null
+                ? null
+                : () async {
+                    final updated = await edit(current);
+                    if (updated != null && context.mounted) {
+                      refresh(() => current = updated);
+                    }
+                  },
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -14113,33 +14286,13 @@ class DepotsPage extends StatelessWidget {
                 spacing: 14,
                 runSpacing: 14,
                 children: visibleDepots.map((depot) {
-                  final storedProducts = products
-                      .map(
-                        (product) => (
-                          product: product,
-                          quantity: stock(product.id, depot.id),
-                        ),
-                      )
-                      .where((item) => item.quantity > 0)
-                      .toList();
                   return SizedBox(
                     width: constraints.maxWidth < 540
                         ? constraints.maxWidth
                         : 250,
                     child: InkWell(
                       borderRadius: BorderRadius.circular(24),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => DepotDetailsPage(
-                            depot: depot,
-                            products: products,
-                            categories: categories,
-                            catalogFamilies: catalogFamilies,
-                            stock: stock,
-                          ),
-                        ),
-                      ),
+                      onTap: () => _openDepot(context, depot),
                       child: Glass(
                         padding: const EdgeInsets.all(14),
                         child: Column(
@@ -14179,7 +14332,7 @@ class DepotsPage extends StatelessWidget {
                                         ),
                                       const SizedBox(height: 4),
                                       Text(
-                                        '${storedProducts.length} produit(s)',
+                                        (depot.type ?? DepotType.stock).label,
                                         style: TextStyle(
                                           color: _atelierMuted(context),
                                         ),
@@ -14227,12 +14380,14 @@ class DepotDetailsPage extends StatelessWidget {
     required this.categories,
     this.catalogFamilies = const [],
     required this.stock,
+    this.onEdit,
   });
   final Depot depot;
   final List<Product> products;
   final List<ProductCategory> categories;
   final List<CatalogFamily> catalogFamilies;
   final int Function(String, String) stock;
+  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -14267,6 +14422,7 @@ class DepotDetailsPage extends StatelessWidget {
                                 fontWeight: FontWeight.w900,
                               ),
                             ),
+                            Text((depot.type ?? DepotType.stock).label),
                             if (depot.note case final note?
                                 when note.isNotEmpty)
                               Text(
@@ -14276,6 +14432,12 @@ class DepotDetailsPage extends StatelessWidget {
                           ],
                         ),
                       ),
+                      if (onEdit != null)
+                        IconButton.filledTonal(
+                          onPressed: onEdit,
+                          icon: const Icon(Icons.edit_outlined),
+                          tooltip: 'Modifier le dépôt',
+                        ),
                     ],
                   ),
                 ),
@@ -16003,6 +16165,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
         suppliers: widget.suppliers,
         onAddSupplier: widget.onAddSupplier,
         canPreviewAttachments: true,
+        allowGallery: true,
         initialDraft: item,
         existingPhotos: photos,
       ),
@@ -16149,6 +16312,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                 : 0),
         onAddClient: widget.onAddClient,
         canPreviewAttachments: true,
+        allowGallery: true,
         initialDraft: item,
         existingPhotos: photos,
       ),
@@ -17467,6 +17631,9 @@ class _DepotFormState extends State<DepotForm> {
   late final name = TextEditingController(text: widget.initial?.name);
   late final note = TextEditingController(text: widget.initial?.note);
   late Uint8List? image = widget.initial?.image;
+  late DepotType? type = widget.initial == null
+      ? null
+      : widget.initial?.type ?? DepotType.stock;
 
   @override
   void dispose() {
@@ -17497,6 +17664,7 @@ class _DepotFormState extends State<DepotForm> {
             DateTime.now().microsecondsSinceEpoch.toString(),
         name: name.text.trim(),
         image: image,
+        type: type,
         // Omission means an older client never saw the note. An empty string
         // explicitly clears a note that this device could edit.
         note: description.isEmpty && widget.initial?.note == null
@@ -17521,6 +17689,18 @@ class _DepotFormState extends State<DepotForm> {
               prefixIcon: Icon(_WorkspaceIcons.stock, size: 19),
             ),
             validator: required,
+          ),
+          const SizedBox(height: 12),
+          LiquidSelectFormField<DepotType>(
+            initialValue: type,
+            decoration: const InputDecoration(labelText: 'Type de dépôt *'),
+            items: [
+              for (final type in DepotType.values)
+                DropdownMenuItem(value: type, child: Text(type.label)),
+            ],
+            onChanged: (value) => setState(() => type = value),
+            validator: (value) =>
+                value == null ? 'Choisissez le type de dépôt.' : null,
           ),
           const SizedBox(height: 12),
           TextFormField(
@@ -18461,6 +18641,7 @@ class StockForm extends StatefulWidget {
     required this.suppliers,
     required this.onAddSupplier,
     this.canPreviewAttachments = false,
+    this.allowGallery = false,
     this.initialProductId,
     this.initialDraft,
     this.existingPhotos,
@@ -18473,6 +18654,7 @@ class StockForm extends StatefulWidget {
   final List<Supplier> suppliers;
   final Future<Supplier?> Function()? onAddSupplier;
   final bool canPreviewAttachments;
+  final bool allowGallery;
   final String? initialProductId;
   final StockAddition? initialDraft;
   final ValidationDraftPhotos? existingPhotos;
@@ -18768,6 +18950,7 @@ class SaleForm extends StatefulWidget {
     required this.available,
     required this.onAddClient,
     this.canPreviewAttachments = false,
+    this.allowGallery = false,
     this.initialDraft,
     this.existingPhotos,
   });
@@ -18779,6 +18962,7 @@ class SaleForm extends StatefulWidget {
   final int Function(String, String) available;
   final Future<Client?> Function()? onAddClient;
   final bool canPreviewAttachments;
+  final bool allowGallery;
   final Sale? initialDraft;
   final ValidationDraftPhotos? existingPhotos;
 
@@ -18797,8 +18981,10 @@ class _SaleFormState extends State<SaleForm> {
   TransportCharge transportCharge = TransportCharge.none;
 
   int get photoCount => (widget.existingPhotos?.remaining ?? 0) + images.length;
-  bool get requiresPhoto =>
-      widget.existingPhotos == null || widget.existingPhotos!.count > 0;
+  bool get requiresPhoto => _requiresTransactionPhoto(
+    widget.initialDraft?.draft,
+    widget.existingPhotos,
+  );
 
   @override
   void initState() {
@@ -18898,28 +19084,20 @@ class _SaleFormState extends State<SaleForm> {
     if (added != null && mounted) setState(() => clientId = added.id);
   }
 
-  Future<void> pickImages() async {
-    if (photoCount >= 10) {
-      return message(context, 'Vous pouvez ajouter au maximum 10 photos.');
-    }
-    final photo = await _pickWorkshopPhoto(context, ImageSource.gallery);
-    if (photo != null && mounted && photoCount < 10) {
-      setState(() => images.add(photo));
-    }
-  }
-
   void save() {
     final entered = number(quantity.text);
     if (productId == null ||
         depotId == null ||
         clientId == null ||
         entered <= 0 ||
-        pieces <= 0 ||
-        (requiresPhoto && photoCount == 0)) {
+        pieces <= 0) {
       return message(
         context,
-        'Ajoutez une photo depuis la galerie, puis choisissez un client, un produit, un dépôt et une quantité valide.',
+        'Choisissez un client, un produit, un dépôt et une quantité valide.',
       );
+    }
+    if (requiresPhoto && photoCount == 0) {
+      return message(context, _transactionPhotoRequired(widget.allowGallery));
     }
     if (pieces > widget.available(productId!, depotId!)) {
       return message(
@@ -18950,6 +19128,7 @@ class _SaleFormState extends State<SaleForm> {
   Widget build(BuildContext context) => FormShell(
     title: widget.initialDraft == null ? 'Vente' : 'Modifier la vente',
     icon: _WorkspaceIcons.sale,
+    subtitle: requiresPhoto ? 'Au moins une photo est obligatoire.' : null,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -19131,17 +19310,12 @@ class _SaleFormState extends State<SaleForm> {
             photos: photos,
             onRemove: (index) => setState(() => photos.removed.add(index)),
           ),
-        MultiImageInput(
+        _TransactionPhotoInput(
           images: images,
-          label: 'Photo depuis la galerie ($photoCount/10)',
+          count: photoCount,
+          allowGallery: widget.allowGallery,
           showPreviews: widget.canPreviewAttachments,
-          onPreview: widget.canPreviewAttachments
-              ? () => _showTransactionPhotos(
-                  context,
-                  Future.value(List.of(images)),
-                )
-              : null,
-          onTap: pickImages,
+          onAdd: (photo) => setState(() => images.add(photo)),
           onRemove: (index) => setState(() => images.removeAt(index)),
         ),
         const SizedBox(height: 20),
@@ -19173,8 +19347,10 @@ class _StockFormState extends State<StockForm> {
   TransportCharge transportCharge = TransportCharge.none;
 
   int get photoCount => (widget.existingPhotos?.remaining ?? 0) + images.length;
-  bool get requiresPhoto =>
-      widget.existingPhotos == null || widget.existingPhotos!.count > 0;
+  bool get requiresPhoto => _requiresTransactionPhoto(
+    widget.initialDraft?.draft,
+    widget.existingPhotos,
+  );
 
   @override
   void dispose() {
@@ -19221,16 +19397,6 @@ class _StockFormState extends State<StockForm> {
     if (added != null && mounted) setState(() => supplierId = added.id);
   }
 
-  Future<void> pickImages() async {
-    if (photoCount >= 10) {
-      return message(context, 'Vous pouvez ajouter au maximum 10 photos.');
-    }
-    final photo = await _pickWorkshopPhoto(context, ImageSource.gallery);
-    if (photo != null && mounted && photoCount < 10) {
-      setState(() => images.add(photo));
-    }
-  }
-
   @override
   void initState() {
     super.initState();
@@ -19267,12 +19433,15 @@ class _StockFormState extends State<StockForm> {
         depotId == null ||
         count <= 0 ||
         supplierId == null ||
-        receiptNumber.text.trim().isEmpty ||
-        (requiresPhoto && photoCount == 0)) {
+        receiptNumber.text.trim().isEmpty) {
       message(
         context,
-        'Ajoutez une photo depuis la galerie, puis choisissez un produit, un fournisseur, un dépôt, une quantité valide et le n° de bon.',
+        'Choisissez un produit, un fournisseur, un dépôt, une quantité valide et le n° de bon.',
       );
+      return;
+    }
+    if (requiresPhoto && photoCount == 0) {
+      message(context, _transactionPhotoRequired(widget.allowGallery));
       return;
     }
     Navigator.pop(
@@ -19299,6 +19468,7 @@ class _StockFormState extends State<StockForm> {
         ? 'Achat · Ajouter au stock'
         : 'Modifier l’achat',
     icon: _WorkspaceIcons.purchase,
+    subtitle: requiresPhoto ? 'Au moins une photo est obligatoire.' : null,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -19438,17 +19608,12 @@ class _StockFormState extends State<StockForm> {
             photos: photos,
             onRemove: (index) => setState(() => photos.removed.add(index)),
           ),
-        MultiImageInput(
+        _TransactionPhotoInput(
           images: images,
-          label: 'Photo depuis la galerie ($photoCount/10)',
+          count: photoCount,
+          allowGallery: widget.allowGallery,
           showPreviews: widget.canPreviewAttachments,
-          onPreview: widget.canPreviewAttachments
-              ? () => _showTransactionPhotos(
-                  context,
-                  Future.value(List.of(images)),
-                )
-              : null,
-          onTap: pickImages,
+          onAdd: (photo) => setState(() => images.add(photo)),
           onRemove: (index) => setState(() => images.removeAt(index)),
         ),
         if (selectedProduct != null) ...[
@@ -20467,7 +20632,7 @@ class CatalogProductBrowser extends StatefulWidget {
     required this.categories,
     this.catalogFamilies = const [],
     required this.buildProducts,
-    this.stock,
+    this.groupSubtitle,
     this.stockProducts,
     this.initialProductId,
     this.showEmptyCategories = false,
@@ -20477,7 +20642,7 @@ class CatalogProductBrowser extends StatefulWidget {
   final List<ProductCategory> categories;
   final List<CatalogFamily> catalogFamilies;
   final Widget Function(List<Product> products) buildProducts;
-  final int Function(String productId)? stock;
+  final String Function(Iterable<String> productIds)? groupSubtitle;
 
   /// The full inventory when the displayed products are filtered.
   final List<Product>? stockProducts;
@@ -20528,10 +20693,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
   @override
   Widget build(BuildContext context) {
     final availableIds = widget.products.map(_catalogMembershipId).toSet();
-    final stock = widget.stock;
-    final totals = stock == null
-        ? null
-        : _CatalogStockTotals(widget.stockProducts ?? widget.products, stock);
+    final groupSubtitle = widget.groupSubtitle;
     final allGroups = groups;
     final family = allGroups.where((group) => group.id == familyId).firstOrNull;
     if (family == null) {
@@ -20544,7 +20706,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
             _CatalogGroupCard(
               name: group.name,
               image: group.sections.single.category.image,
-              stockLabel: totals?.label(group.sections.single.productIds),
+              subtitle: groupSubtitle?.call(group.sections.single.productIds),
               onTap: () => setState(() {
                 familyId = group.id;
                 categoryId = group.sections.single.category.id;
@@ -20584,9 +20746,9 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
           [section?.category.name ?? family.name, ?model?.name].join(' · '),
           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
         ),
-        if (totals != null && section != null)
+        if (groupSubtitle != null && section != null)
           Text(
-            totals.label(members ?? section.productIds),
+            groupSubtitle(members ?? section.productIds),
             style: TextStyle(color: _atelierMuted(context)),
           ),
         const SizedBox(height: 10),
@@ -20607,7 +20769,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
                     name: item.name,
                     icon: _WorkspaceIcons.products,
                     image: item.image,
-                    stockLabel: totals?.label(item.productIds),
+                    subtitle: groupSubtitle?.call(item.productIds),
                     onTap: () => setState(() => modelId = item.id),
                   ),
             ])
@@ -20621,7 +20783,7 @@ class _CatalogProductBrowserState extends State<CatalogProductBrowser> {
                 _CatalogGroupCard(
                   name: item.category.name,
                   image: item.category.image,
-                  stockLabel: totals?.label(item.productIds),
+                  subtitle: groupSubtitle?.call(item.productIds),
                   onTap: () => setState(() {
                     categoryId = item.category.id;
                     modelId = null;
@@ -20655,14 +20817,14 @@ class _CatalogGroupCard extends StatelessWidget {
     required this.onTap,
     this.icon = _WorkspaceIcons.categories,
     this.image,
-    this.stockLabel,
+    this.subtitle,
   });
 
   final String name;
   final VoidCallback onTap;
   final IconData icon;
   final Uint8List? image;
-  final String? stockLabel;
+  final String? subtitle;
 
   @override
   Widget build(BuildContext context) => InkWell(
@@ -20690,7 +20852,7 @@ class _CatalogGroupCard extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontWeight: FontWeight.w900),
         ),
-        if (stockLabel case final label?)
+        if (subtitle case final label?)
           Padding(
             padding: const EdgeInsets.only(top: 3),
             child: Text(
@@ -22487,6 +22649,7 @@ class MultiImageInput extends StatelessWidget {
     required this.label,
     required this.onTap,
     required this.onRemove,
+    this.icon = PhosphorIconsRegular.paperclip,
     this.showPreviews = true,
     this.onPreview,
   });
@@ -22494,6 +22657,7 @@ class MultiImageInput extends StatelessWidget {
   final String label;
   final VoidCallback? onTap;
   final ValueChanged<int> onRemove;
+  final IconData icon;
   final bool showPreviews;
   final VoidCallback? onPreview;
 
@@ -22505,7 +22669,7 @@ class MultiImageInput extends StatelessWidget {
         width: double.infinity,
         child: OutlinedButton.icon(
           onPressed: onTap,
-          icon: const Icon(PhosphorIconsRegular.paperclip, size: 19),
+          icon: Icon(icon, size: 19),
           label: Text(label),
           style: OutlinedButton.styleFrom(
             alignment: AlignmentDirectional.centerStart,

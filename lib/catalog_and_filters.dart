@@ -567,6 +567,46 @@ String _catalogMembershipId(Product product) =>
     ? product.parentProductId!
     : product.id;
 
+class _CatalogInventory {
+  _CatalogInventory(List<Product> products, this.depots, this.depotStock) {
+    final recipeIds = <String>{};
+    final montageIds = <String>{};
+    for (final product in products) {
+      if (!product.isManufacturedVariant) continue;
+      recipeIds.add(product.parentProductId!);
+      if (product.isTubeMontage) montageIds.add(product.parentProductId!);
+    }
+    for (final product in products) {
+      // Recipes carry the stock of their variants. Tube bases can also be stocked.
+      if (recipeIds.contains(product.id) && !montageIds.contains(product.id)) {
+        continue;
+      }
+      (_byMembership[_catalogMembershipId(product)] ??= []).add(product.id);
+    }
+  }
+
+  final List<Depot> depots;
+  final int Function(String, String) depotStock;
+  final _byMembership = <String, List<String>>{};
+
+  int quantity(String productId, int Function(String) stock) =>
+      (_byMembership[productId] ?? [productId]).fold(
+        0,
+        (total, id) => total + stock(id),
+      );
+
+  String depotLabel(Iterable<String> ids) {
+    final productIds = ids.expand(
+      (id) => _byMembership[id] ?? const <String>[],
+    );
+    final names = [
+      for (final depot in depots)
+        if (productIds.any((id) => depotStock(id, depot.id) > 0)) depot.name,
+    ];
+    return names.isEmpty ? 'Aucun dépôt avec du stock' : names.join(' · ');
+  }
+}
+
 class _CatalogStockTotals {
   _CatalogStockTotals(List<Product> products, int Function(String) stock) {
     final templateIds = {
@@ -574,7 +614,6 @@ class _CatalogStockTotals {
         if (product.isManufacturedVariant) product.parentProductId!,
     };
     for (final product in products) {
-      // A template's displayed stock comes from its manufactured variants.
       if (templateIds.contains(product.id)) continue;
       final unit = product.isOther
           ? product.stockUnit
@@ -585,8 +624,7 @@ class _CatalogStockTotals {
         _catalogMembershipId(product),
         () => {},
       );
-      final amount = stock(product.id);
-      totals[unit] = (totals[unit] ?? 0) + amount;
+      totals[unit] = (totals[unit] ?? 0) + stock(product.id);
     }
   }
 

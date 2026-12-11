@@ -32,7 +32,8 @@ void main() {
       tester.getTopLeft(find.text(note)).dy,
       greaterThan(tester.getBottomLeft(find.text('Magasin')).dy - 1),
     );
-    expect(find.text('0 produit(s)'), findsOneWidget);
+    expect(find.text('0 produit(s)'), findsNothing);
+    expect(find.text('Dépôt de stock'), findsOneWidget);
   });
 
   testWidgets('depot form pre-fills the note and limits the input', (
@@ -67,6 +68,10 @@ void main() {
     await tester.tap(find.text('Ouvrir'));
     await tester.pumpAndSettle();
     expect(find.text('Ancienne note'), findsOneWidget);
+    await tester.tap(find.text('Type de dépôt *'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Dépôt de production'));
+    await tester.pumpAndSettle();
     final input = find.widgetWithText(TextFormField, 'Note (facultative)');
     await tester.enterText(input, 'a' * 80);
     final save = find.text('Enregistrer le dépôt');
@@ -74,6 +79,7 @@ void main() {
     await tester.tap(save);
     await tester.pumpAndSettle();
     expect(saved?.note, 'a' * Depot.noteMaxLength);
+    expect(saved?.type, DepotType.production);
   });
 
   test('notes and explicit clears survive a workshop snapshot', () async {
@@ -83,24 +89,34 @@ void main() {
     addTearDown(database.close);
 
     await database.insertDepot(
-      const Depot(id: 'one', name: 'Avec note', note: 'À gauche'),
+      const Depot(
+        id: 'one',
+        name: 'Avec note',
+        note: 'À gauche',
+        type: DepotType.production,
+      ),
     );
     await database.insertDepot(const Depot(id: 'two', name: 'Sans note'));
     final snapshot = await database.exportSyncSnapshot();
-    expect(
-      snapshot['depots']!.singleWhere((row) => row['id'] == 'two'),
-      isNot(contains('note')),
+    final oldDepot = snapshot['depots']!.singleWhere(
+      (row) => row['id'] == 'two',
     );
+    expect(oldDepot, isNot(contains('note')));
+    expect(oldDepot, isNot(contains('depot_type')));
     await database.replaceFromSyncSnapshot(snapshot);
-    expect(
-      (await database.loadWorkshop()).depots
-          .singleWhere((depot) => depot.id == 'one')
-          .note,
-      'À gauche',
+    final restored = (await database.loadWorkshop()).depots.singleWhere(
+      (depot) => depot.id == 'one',
     );
+    expect(restored.note, 'À gauche');
+    expect(restored.type, DepotType.production);
 
     await database.updateDepot(
-      const Depot(id: 'one', name: 'Avec note', note: ''),
+      const Depot(
+        id: 'one',
+        name: 'Avec note',
+        note: '',
+        type: DepotType.stock,
+      ),
     );
     expect(
       (await database.exportSyncSnapshot())['depots']!.singleWhere(

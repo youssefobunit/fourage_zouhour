@@ -12,6 +12,14 @@ typedef CloudWorkshop = ({
   bool unchanged,
 });
 
+typedef InventoryNotification = ({
+  int id,
+  bool productAdded,
+  String product,
+  int? quantity,
+  String unit,
+});
+
 class CloudSyncAccessDenied implements Exception {
   const CloudSyncAccessDenied();
 }
@@ -22,6 +30,10 @@ class CloudSyncStockUnitsUpgradeRequired implements Exception {
 
 class CloudSyncDepotNotesUpgradeRequired implements Exception {
   const CloudSyncDepotNotesUpgradeRequired();
+}
+
+class CloudSyncDepotTypesUpgradeRequired implements Exception {
+  const CloudSyncDepotTypesUpgradeRequired();
 }
 
 abstract interface class CloudSyncClient {
@@ -44,6 +56,27 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
 
   @override
   String? get accountId => _client.auth.currentUser?.id;
+
+  Future<({int cursor, List<InventoryNotification> events})>
+  readInventoryNotifications(String account, {required int? afterId}) async {
+    final result = await _client.rpc(
+      'read_forage_inventory_notifications',
+      params: {'p_account': account, 'p_after_id': afterId},
+    ) as Map;
+    return (
+      cursor: result['cursor'] as int,
+      events: [
+        for (final event in result['events'] as List)
+          (
+            id: event['id'] as int,
+            productAdded: event['kind'] == 'product_added',
+            product: event['product_name'] as String,
+            quantity: event['quantity'] as int?,
+            unit: event['unit'] as String,
+          ),
+      ],
+    );
+  }
 
   Future<Map<String, Object?>> recordStockConsumption({
     required String id,
@@ -186,6 +219,9 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
       },
       needsDepotNotes:
           payload['depots']?.any((depot) => depot['note'] is String) ?? false,
+      needsDepotTypes:
+          payload['depots']?.any((depot) => depot['depot_type'] is String) ??
+          false,
     );
     return response == null ? null : _parseWorkshop(response);
   }
@@ -194,7 +230,22 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     String name,
     Map<String, dynamic> params, {
     bool needsDepotNotes = false,
+    bool needsDepotTypes = false,
   }) async {
+    try {
+      return await _client.rpc(
+        name,
+        params: {
+          ...params,
+          'p_include_depot_notes': true,
+          'p_include_consumption_beneficiaries': true,
+          'p_include_depot_types': true,
+        },
+      );
+    } on PostgrestException catch (error) {
+      if (error.code != 'PGRST202') rethrow;
+      if (needsDepotTypes) throw const CloudSyncDepotTypesUpgradeRequired();
+    }
     try {
       return await _client.rpc(
         name,

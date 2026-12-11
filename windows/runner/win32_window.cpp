@@ -16,7 +16,7 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
-constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
+constexpr const wchar_t kWindowClassName[] = L"FORAGE_ZOUHOUR_WORKSHOP_WINDOW";
 
 /// Registry key for app theme preference.
 ///
@@ -118,6 +118,10 @@ Win32Window::Win32Window() {
 Win32Window::~Win32Window() {
   --g_active_window_count;
   Destroy();
+}
+
+HWND Win32Window::FindExistingWindow() {
+  return ::FindWindowW(kWindowClassName, nullptr);
 }
 
 bool Win32Window::Create(const std::wstring& title,

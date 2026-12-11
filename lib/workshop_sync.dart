@@ -72,7 +72,8 @@ SyncSnapshot _encodeWorkshopSnapshot(SyncSnapshot rows) => {
 _SyncRow _encodeWorkshopRow(String table, _SyncRow row) => {
   for (final field in row.entries)
     if (!(field.value == null &&
-        ((table == 'depots' && field.key == 'note') ||
+        ((table == 'depots' &&
+                const {'note', 'depot_type'}.contains(field.key)) ||
             (table == 'products' &&
                 const {
                   'production_input',

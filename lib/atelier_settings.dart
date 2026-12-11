@@ -9,6 +9,7 @@ Future<void> _openWorkspaceSettings(
   VoidCallback? onOpenExport,
   VoidCallback? onOpenDeveloper,
   Future<void> Function(String)? onRenameProfile,
+  WorkshopNotifications? notifications,
 }) => Navigator.of(context).push<void>(
   MaterialPageRoute(
     builder: (settingsContext) => SettingsPage(
@@ -25,6 +26,7 @@ Future<void> _openWorkspaceSettings(
       onOpenExport: onOpenExport,
       onOpenDeveloper: onOpenDeveloper,
       onRenameProfile: onRenameProfile,
+      notifications: notifications,
     ),
   ),
 );
@@ -39,6 +41,7 @@ class SettingsPage extends StatefulWidget {
     this.onOpenExport,
     this.onOpenDeveloper,
     this.onRenameProfile,
+    this.notifications,
   });
 
   final AppUser user;
@@ -48,6 +51,7 @@ class SettingsPage extends StatefulWidget {
   final VoidCallback? onOpenExport;
   final VoidCallback? onOpenDeveloper;
   final Future<void> Function(String)? onRenameProfile;
+  final WorkshopNotifications? notifications;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -66,6 +70,19 @@ class _SettingsPageState extends State<SettingsPage> {
     );
     if (updated != null && mounted) {
       setState(() => _name = updated);
+    }
+  }
+
+  Future<void> _setNotifications(
+    WorkshopNotifications notifications,
+    bool enabled,
+  ) async {
+    try {
+      await notifications.setEnabled(enabled);
+    } catch (_) {
+      if (mounted) {
+        message(context, 'Impossible d’enregistrer cette préférence.');
+      }
     }
   }
 
@@ -162,6 +179,30 @@ class _SettingsPageState extends State<SettingsPage> {
                               onChanged: appearance.setDark,
                             ),
                           ),
+                          if (widget.notifications case final notifications?)
+                            ListenableBuilder(
+                              listenable: notifications,
+                              builder: (context, _) => _SettingsRow(
+                                icon: Icons.notifications_outlined,
+                                accent: accent,
+                                title: 'Notifications sur cet appareil',
+                                onTap: notifications.canChange
+                                    ? () => _setNotifications(
+                                        notifications,
+                                        !notifications.enabled,
+                                      )
+                                    : null,
+                                trailing: Switch.adaptive(
+                                  value: notifications.enabled,
+                                  onChanged: notifications.canChange
+                                      ? (enabled) => _setNotifications(
+                                          notifications,
+                                          enabled,
+                                        )
+                                      : null,
+                                ),
+                              ),
+                            ),
                           if (widget.user.isAdmin) ...[
                             _SettingsRow(
                               icon: _WorkspaceIcons.team,
@@ -353,7 +394,7 @@ class _SettingsRow extends StatelessWidget {
   final IconData icon;
   final Color accent;
   final String title;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final String? detail;
   final Widget? trailing;
 

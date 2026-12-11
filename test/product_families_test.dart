@@ -217,7 +217,7 @@ void main() {
     },
   );
 
-  testWidgets('catalogue totals include variants and preserve stock units', (
+  testWidgets('catalogue lists stocked depots and shows product quantities', (
     tester,
   ) async {
     final template = catalogItem('template', 'TEMPLATE');
@@ -228,19 +228,29 @@ void main() {
       stockUnit: forage.InventoryUnit.kilogram,
     );
     final otherModel = catalogItem('other', 'OTHER');
-    const availableStock = {
-      'template': 100,
-      'variant': 12,
-      'weighted': 8,
-      'other': 3,
+    const stockByProduct = {
+      'template': {'recipe': 100},
+      'variant': {'production': 12},
+      'weighted': {'warehouse': 8},
+      'other': {'annex': 3},
     };
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: forage.CatalogProductBrowser(
-            products: [template],
-            stockProducts: [template, variant, weighted, otherModel],
-            stock: (id) => availableStock[id]!,
+          body: forage.ProductsPage(
+            products: [template, variant, weighted, otherModel],
+            depots: const [
+              forage.Depot(id: 'warehouse', name: 'Magasin'),
+              forage.Depot(id: 'production', name: 'Atelier'),
+              forage.Depot(id: 'annex', name: 'Annexe'),
+              forage.Depot(id: 'recipe', name: 'Recettes'),
+            ],
+            stock: (id) => stockByProduct[id]!.values.fold(0, (a, b) => a + b),
+            depotStock: (id, depot) => stockByProduct[id]?[depot] ?? 0,
+            canEdit: false,
+            onAdd: () {},
+            onAddStock: (_) {},
+            onOpenCategories: () {},
             categories: [
               forage.ProductCategory(
                 id: 'consumables',
@@ -261,23 +271,24 @@ void main() {
                 ],
               ),
             ],
-            buildProducts: (products) => Text(products.single.displayReference),
           ),
         ),
       ),
     );
-    const categoryTotal = 'Stock total : 15 pièce(s) · 8 kg';
-    const modelTotal = 'Stock total : 12 pièce(s) · 8 kg';
-    expect(find.text(categoryTotal), findsOneWidget);
+    const categoryDepots = 'Magasin · Atelier · Annexe';
+    const modelDepots = 'Magasin · Atelier';
+    expect(find.text(categoryDepots), findsOneWidget);
     await tester.tap(find.text('Consommables'));
     await tester.pumpAndSettle();
-    expect(find.text(categoryTotal), findsOneWidget);
-    expect(find.text(modelTotal), findsOneWidget);
-    expect(find.text('Série B'), findsNothing);
+    expect(find.text(categoryDepots), findsOneWidget);
+    expect(find.text(modelDepots), findsOneWidget);
+    await tester.ensureVisible(find.text('Série A'));
     await tester.tap(find.text('Série A'));
     await tester.pumpAndSettle();
-    expect(find.text(modelTotal), findsOneWidget);
+    expect(find.text(modelDepots), findsOneWidget);
     expect(find.text('TEMPLATE'), findsOneWidget);
+    expect(find.text('12 pièce(s)'), findsOneWidget);
+    expect(find.text('8 kg'), findsOneWidget);
   });
 
   testWidgets(

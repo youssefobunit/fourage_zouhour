@@ -1,5 +1,83 @@
 part of 'main.dart';
 
+const _transactionPhotoLimit = 10;
+
+// Historical validated records can predate the photo requirement.
+bool _requiresTransactionPhoto(bool? draft, ValidationDraftPhotos? existing) =>
+    draft != false || (existing?.count ?? 0) > 0;
+
+String _transactionPhotoRequired(bool allowGallery) => allowGallery
+    ? 'Ajoutez au moins une photo.'
+    : 'Prenez au moins une photo avec la caméra.';
+
+class _TransactionPhotoInput extends StatefulWidget {
+  const _TransactionPhotoInput({
+    required this.images,
+    required this.count,
+    required this.allowGallery,
+    required this.showPreviews,
+    required this.onAdd,
+    required this.onRemove,
+  });
+
+  final List<Uint8List> images;
+  final int count;
+  final bool allowGallery;
+  final bool showPreviews;
+  final ValueChanged<Uint8List> onAdd;
+  final ValueChanged<int> onRemove;
+
+  @override
+  State<_TransactionPhotoInput> createState() => _TransactionPhotoInputState();
+}
+
+class _TransactionPhotoInputState extends State<_TransactionPhotoInput> {
+  bool _picking = false;
+
+  Future<void> _pick() async {
+    if (_picking) return;
+    if (widget.count >= _transactionPhotoLimit) {
+      return message(context, 'Vous pouvez ajouter au maximum 10 photos.');
+    }
+    setState(() => _picking = true);
+    try {
+      final source = widget.allowGallery
+          ? await _chooseWorkshopPhotoSource(context)
+          : ImageSource.camera;
+      if (source == null || !mounted) return;
+      final photo = await _pickWorkshopPhoto(context, source);
+      if (photo != null && mounted && widget.count < _transactionPhotoLimit) {
+        widget.onAdd(photo);
+      }
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final action = widget.allowGallery
+        ? 'Ajouter une photo'
+        : 'Prendre une photo';
+    return MultiImageInput(
+      images: widget.images,
+      label: '$action (${widget.count}/$_transactionPhotoLimit)',
+      icon: widget.allowGallery
+          ? PhosphorIconsRegular.paperclip
+          : PhosphorIconsRegular.camera,
+      showPreviews: widget.showPreviews,
+      onPreview: widget.showPreviews
+          ? () => _showTransactionPhotos(
+              context,
+              Future.value(List.of(widget.images)),
+            )
+          : null,
+      onTap: _picking ? null : _pick,
+      onRemove: widget.onRemove,
+    );
+  }
+}
+
 Future<ImageSource?> _chooseWorkshopPhotoSource(BuildContext context) =>
     showModalBottomSheet<ImageSource>(
       context: context,
