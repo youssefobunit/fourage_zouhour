@@ -71,14 +71,15 @@ SyncSnapshot _encodeWorkshopSnapshot(SyncSnapshot rows) => {
 
 _SyncRow _encodeWorkshopRow(String table, _SyncRow row) => {
   for (final field in row.entries)
-    if (!(table == 'products' &&
-        field.value == null &&
-        const {
-          'production_input',
-          'production_output',
-          'catalog_type',
-          'note',
-        }.contains(field.key)))
+    if (!(field.value == null &&
+        ((table == 'depots' && field.key == 'note') ||
+            (table == 'products' &&
+                const {
+                  'production_input',
+                  'production_output',
+                  'catalog_type',
+                  'note',
+                }.contains(field.key)))))
       field.key: switch (field.value) {
         Uint8List bytes => base64Encode(compactImageForStorage(bytes)),
         String text when field.key == 'images' => compactImageListJson(text),

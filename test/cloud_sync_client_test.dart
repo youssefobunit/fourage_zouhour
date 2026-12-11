@@ -8,6 +8,10 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 const _account = 'account';
 const _revision = 'current-revision';
 const _missingUnit = {'code': '22023', 'message': 'Unknown field stock_unit'};
+const _missingDepotNotesRpc = {
+  'code': 'PGRST202',
+  'message': 'No sync RPC accepts p_include_depot_notes',
+};
 
 void main() {
   late HttpServer server;
@@ -31,7 +35,11 @@ void main() {
     server.listen((request) async {
       final body = await utf8.decoder.bind(request).join();
       writes.add(jsonDecode(body) as Map<String, dynamic>);
-      final error = writes.length == 1 ? firstError : null;
+      final error = firstError == _missingDepotNotesRpc
+          ? (writes.last.containsKey('p_include_depot_notes')
+                ? firstError
+                : null)
+          : (writes.length == 1 ? firstError : null);
       request.response.headers.contentType = ContentType.json;
       if (error != null) {
         request.response.statusCode = HttpStatus.badRequest;
@@ -121,5 +129,36 @@ void main() {
       throwsA(isA<PostgrestException>()),
     );
     expect(writes, hasLength(1));
+  });
+
+  test('older servers still accept updates with no depot notes', () async {
+    firstError = _missingDepotNotesRpc;
+    await client.write(
+      _account,
+      snapshot('piece'),
+      expectedRevision: _revision,
+    );
+    expect(writes, hasLength(3));
+    expect(writes.first['p_include_depot_notes'], isTrue);
+    expect(writes.last, isNot(contains('p_include_depot_notes')));
+    expect(writes.last['p_expected_revision'], _revision);
+  });
+
+  test('notes and explicit clears wait for the updated server', () async {
+    for (final note in ['À côté de la porte', '']) {
+      writes.clear();
+      firstError = _missingDepotNotesRpc;
+      final pending = {
+        ...snapshot('piece'),
+        'depots': [
+          {'id': 'depot', 'name': 'Magasin', 'note': note},
+        ],
+      };
+      await expectLater(
+        client.write(_account, pending, expectedRevision: _revision),
+        throwsA(isA<CloudSyncDepotNotesUpgradeRequired>()),
+      );
+      expect(writes, hasLength(2));
+    }
   });
 }

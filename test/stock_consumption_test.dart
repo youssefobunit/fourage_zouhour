@@ -67,12 +67,15 @@ void main() {
         int pieces,
         int count, {
         AppUser? actor,
+        String? machine = 'machine',
+        String? beneficiary,
       }) => database.recordStockConsumption(
         id: id.padLeft(32, '0'),
         actor: actor ?? admin,
         productId: 'tricone',
         depotId: 'general-depot',
-        machineId: 'machine',
+        machineId: machine,
+        beneficiary: beneficiary,
         pieces: pieces,
         photos: List.filled(count, photo),
       );
@@ -96,12 +99,26 @@ void main() {
       expect((await record('1', 2, 1)).id, item.id);
       await expectLater(record('1', 1, 1), throwsStateError);
       await expectLater(record('2', 4, 1), throwsStateError);
+      await expectLater(
+        record('2', 1, 1, beneficiary: 'Atelier'),
+        throwsStateError,
+      );
+      await expectLater(
+        record('2', 1, 1, machine: null, beneficiary: '  '),
+        throwsStateError,
+      );
 
       final concurrent = await Future.wait([
         for (final id in ['2', '3'])
           () async {
             try {
-              await record(id, 3, 4);
+              await record(
+                id,
+                3,
+                4,
+                machine: null,
+                beneficiary: ' Atelier nord ',
+              );
               return true;
             } on StateError {
               return false;
@@ -111,8 +128,18 @@ void main() {
       expect(concurrent.where((success) => success), hasLength(1));
       final receipts = (await database.loadWorkshop()).stockConsumptions;
       expect(receipts, hasLength(2));
-      expect(receipts.first.photoCount, 4);
+      final recipient = receipts.singleWhere(
+        (receipt) => receipt.beneficiary != null,
+      );
+      expect(recipient.photoCount, 4);
+      expect(recipient.machineId, isNull);
+      expect(recipient.destinationLabel, 'Bénéficiaire : Atelier nord');
       expect(receipts.fold(0, (sum, receipt) => sum + receipt.pieces), 5);
+      expect(
+        (await database.exportSyncSnapshot())['stock_consumptions']!
+            .singleWhere((row) => row['id'] == recipient.id)['beneficiary'],
+        'Atelier nord',
+      );
     },
   );
 }

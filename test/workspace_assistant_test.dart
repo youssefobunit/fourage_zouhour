@@ -105,14 +105,19 @@ void main() {
       expect(find.textContaining('Stock disponible : 7 kg'), findsOneWidget);
       await ask('فتح ليا BENT-001');
       expect(find.byType(ProductDetailsPage), findsOneWidget);
+      expect(find.byTooltip('Envoyer'), findsOneWidget);
 
-      Navigator.of(tester.element(find.byType(ProductDetailsPage))).pop();
+      await tester.tap(find.byTooltip('Réduire l’assistant'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Assistant FORAGE'));
+      expect(find.byTooltip('Envoyer'), findsNothing);
+      await tester.tap(find.text('Reprendre le chat'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Ouvre les dépôts'));
+      expect(find.textContaining('Page ouverte'), findsOneWidget);
+      await ask('Ouvre les dépôts');
       await tester.pumpAndSettle();
       expect(find.byType(DepotsPage), findsOneWidget);
+      expect(find.byType(ProductDetailsPage), findsNothing);
+      expect(find.byTooltip('Envoyer'), findsOneWidget);
     },
   );
 
@@ -126,10 +131,7 @@ void main() {
     await tester.tap(find.byTooltip('Assistant FORAGE'));
     await tester.pumpAndSettle();
     final panel = tester.getRect(
-      find.byWidgetPredicate(
-        (widget) =>
-            widget is SizedBox && widget.width == 430 && widget.height == 560,
-      ),
+      find.byKey(const ValueKey('workspace-assistant-panel')),
     );
     expect(panel.right, closeTo(1172, 1));
     expect(panel.bottom, closeTo(734, 1));
@@ -153,6 +155,15 @@ void main() {
 
     await tester.tap(find.byTooltip('Assistant FORAGE'));
     await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(MobileGlassNavigation),
+        matching: find.text('Produits'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(ProductsPage), findsOneWidget);
+    expect(find.byTooltip('Envoyer'), findsOneWidget);
     tester.view.viewInsets = const FakeViewPadding(bottom: 315);
     await tester.pumpAndSettle();
 
@@ -179,7 +190,8 @@ Future<void> _pumpAssistantWorkspace(
   await tester.pumpWidget(
     MaterialApp(
       theme: theme,
-      builder: testLiquidStage,
+      builder: (context, child) =>
+          testLiquidStage(context, WorkspaceAssistantHost(child: child!)),
       home: ForageHome(
         user: user,
         users: [user],

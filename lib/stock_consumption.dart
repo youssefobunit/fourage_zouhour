@@ -13,6 +13,7 @@ class StockConsumption {
       machineName = (row['machine_name'] as String?)?.trim().isNotEmpty == true
           ? (row['machine_name'] as String).trim()
           : null,
+      beneficiary = row['beneficiary'] as String?,
       actorId = row['actor_id'] as String,
       actorName = row['actor_name'] as String,
       pieces = row['pieces'] as int,
@@ -23,6 +24,7 @@ class StockConsumption {
 
   final String id, productId, productName, depotId, depotName;
   final String? machineId, machineName;
+  final String? beneficiary;
   final String actorId, actorName;
   final int pieces, photoCount;
   final InventoryUnit unit;
@@ -31,6 +33,9 @@ class StockConsumption {
 
   String get quantityLabel => '$pieces ${unit.shortLabel}';
   String get reference => 'CON-${id.substring(0, 8).toUpperCase()}';
+  String get destinationLabel => beneficiary != null
+      ? 'Bénéficiaire : $beneficiary'
+      : machineName ?? 'Sans machine';
 
   Map<String, dynamic> get _localAudit => {
     'occurred_at': createdAt.toUtc().toIso8601String(),
@@ -40,15 +45,22 @@ class StockConsumption {
     'details': {
       'actor_name': actorName,
       'local': true,
+      if (beneficiary != null) 'beneficiary': beneficiary,
       'record':
-          '$productName · $quantityLabel · $depotName → ${machineName ?? 'Sans machine'} · $photoCount photo(s)',
+          '$productName · $quantityLabel · $depotName → $destinationLabel · $photoCount photo(s)',
     },
   };
 }
 
 const _consumptionTable = 'stock_consumptions';
 const _consumptionPhotoLimit = 4;
+const _beneficiaryNameLimit = 80;
 const _consumptionIcon = PhosphorIconsRegular.wrench;
+
+bool _validBeneficiary(String value) =>
+    value.isNotEmpty &&
+    value.runes.length <= _beneficiaryNameLimit &&
+    !RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]').hasMatch(value);
 
 Future<void> _makeStockConsumptionMachineOptional(
   DatabaseExecutor database,
@@ -74,6 +86,7 @@ Future<void> _createStockConsumptions(DatabaseExecutor database) =>
     id TEXT PRIMARY KEY, product_id TEXT NOT NULL, product_name TEXT NOT NULL,
     depot_id TEXT NOT NULL, depot_name TEXT NOT NULL,
     machine_id TEXT, machine_name TEXT,
+    beneficiary TEXT,
     actor_id TEXT NOT NULL, actor_name TEXT NOT NULL,
     pieces INTEGER NOT NULL CHECK (pieces > 0), unit TEXT NOT NULL,
     created_at INTEGER NOT NULL, photo_count INTEGER NOT NULL CHECK (photo_count BETWEEN 1 AND 4),
@@ -88,6 +101,7 @@ extension StockConsumptionDatabase on AppDatabase {
     required String productId,
     required String depotId,
     String? machineId,
+    String? beneficiary,
     required int pieces,
     required List<Uint8List> photos,
   }) async {
@@ -96,6 +110,13 @@ extension StockConsumptionDatabase on AppDatabase {
         !actor.canAccess(AppPage.stock) ||
         !actor.canWritePage(AppPage.stock)) {
       throw StateError('Vous n’avez pas le droit de sortir du stock.');
+    }
+    final recipient = beneficiary?.trim();
+    if (recipient != null &&
+        (machineId != null || !_validBeneficiary(recipient))) {
+      throw StateError(
+        'Choisissez une machine ou saisissez un bénéficiaire valide.',
+      );
     }
     if (pieces <= 0 ||
         pieces > 2147483647 ||
@@ -121,6 +142,7 @@ extension StockConsumptionDatabase on AppDatabase {
           productId: productId,
           depotId: depotId,
           machineId: machineId,
+          beneficiary: recipient,
           pieces: pieces,
           photos: encoded,
         ),
@@ -142,6 +164,7 @@ extension StockConsumptionDatabase on AppDatabase {
             item.productId == productId &&
             item.depotId == depotId &&
             item.machineId == machineId &&
+            item.beneficiary == recipient &&
             item.pieces == pieces &&
             existing.single['images'] == jsonEncode(encoded)) {
           return item;
@@ -155,13 +178,13 @@ extension StockConsumptionDatabase on AppDatabase {
       final machine = machineId == null
           ? null
           : data.machines
-              .where((item) => item.id == machineId && !item.temporary)
-              .firstOrNull;
+                .where((item) => item.id == machineId && !item.temporary)
+                .firstOrNull;
       final depot = data.depots.where((item) => item.id == depotId).firstOrNull;
-      if (product == null || depot == null || (machineId != null && machine == null)) {
-        throw StateError(
-          'Le produit ou le dépôt est indisponible.',
-        );
+      if (product == null ||
+          depot == null ||
+          (machineId != null && machine == null)) {
+        throw StateError('Le produit ou le dépôt est indisponible.');
       }
       final inventory = DashboardInventory(
         products: data.products,
@@ -195,6 +218,7 @@ extension StockConsumptionDatabase on AppDatabase {
         'depot_name': depot.name,
         'machine_id': machine?.id,
         'machine_name': machine?.name,
+        'beneficiary': recipient,
         'actor_id': actor.id,
         'actor_name': actor.fullName,
         'pieces': pieces,
@@ -220,6 +244,7 @@ typedef _ConsumptionInput = ({
   String productId,
   String depotId,
   String? machineId,
+  String? beneficiary,
   int pieces,
   List<Uint8List> photos,
 });
@@ -229,6 +254,7 @@ class _StockConsumptionForm extends StatefulWidget {
     required this.products,
     required this.depots,
     required this.machines,
+    required this.beneficiaryNames,
     required this.actor,
     required this.available,
     required this.onSave,
@@ -237,6 +263,7 @@ class _StockConsumptionForm extends StatefulWidget {
   final List<Product> products;
   final List<Depot> depots;
   final List<FactoryMachine> machines;
+  final List<String> beneficiaryNames;
   final AppUser actor;
   final int Function(String, String) available;
   final Future<void> Function(_ConsumptionInput) onSave;
@@ -247,6 +274,8 @@ class _StockConsumptionForm extends StatefulWidget {
 
 class _StockConsumptionFormState extends State<_StockConsumptionForm> {
   final quantity = TextEditingController();
+  final beneficiary = TextEditingController();
+  final beneficiaryFocus = FocusNode();
   final photos = <Uint8List>[];
   final random = Random.secure();
   late final String id = List.generate(
@@ -256,12 +285,15 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
   String? productId;
   String? depotId;
   String? machineId;
+  late bool forMachine = widget.machines.isNotEmpty;
   bool saving = false;
   bool pickingPhoto = false;
 
   @override
   void dispose() {
     quantity.dispose();
+    beneficiary.dispose();
+    beneficiaryFocus.dispose();
     super.dispose();
   }
 
@@ -283,13 +315,19 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
   Future<void> save() async {
     if (saving || pickingPhoto) return;
     final pieces = int.tryParse(quantity.text.trim());
-    if (productId == null ||
-        depotId == null ||
-        pieces == null ||
-        pieces <= 0) {
+    if (productId == null || depotId == null || pieces == null || pieces <= 0) {
       return message(
         context,
         'Choisissez le produit, le dépôt et la quantité.',
+      );
+    }
+    final recipient = forMachine ? null : beneficiary.text.trim();
+    if (forMachine ? machineId == null : !_validBeneficiary(recipient!)) {
+      return message(
+        context,
+        forMachine
+            ? 'Choisissez la machine destinataire.'
+            : 'Saisissez le nom du bénéficiaire (80 caractères maximum).',
       );
     }
     if (photos.isEmpty) return message(context, 'Ajoutez au moins une photo.');
@@ -305,7 +343,8 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
         id: id,
         productId: productId!,
         depotId: depotId!,
-        machineId: machineId,
+        machineId: forMachine ? machineId : null,
+        beneficiary: recipient,
         pieces: pieces,
         photos: List.unmodifiable(photos),
       ));
@@ -320,7 +359,8 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
         '23514' =>
           'Le stock disponible a changé. Synchronisez le stock et réessayez.',
         '42501' => 'Vous n’avez pas le droit de sortir du stock.',
-        '22023' => 'Vérifiez le produit, le dépôt, la machine et les photos.',
+        '22023' =>
+          'Vérifiez le produit, le dépôt, le destinataire et les photos.',
         _ => 'Consommation indisponible. Vérifiez la connexion et réessayez.',
       });
     } catch (_) {
@@ -350,7 +390,7 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
       child: FormShell(
         title: 'Consommation interne',
         icon: _consumptionIcon,
-        subtitle: 'Sortie de stock pour une machine de l’atelier.',
+        subtitle: 'Sortie de stock pour une machine ou un bénéficiaire.',
         child: IgnorePointer(
           ignoring: saving,
           child: Column(
@@ -379,17 +419,60 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
                   onChanged: (selected) =>
                       setState(() => depotId = selected.firstOrNull),
                 ),
-              SearchChoiceField(
-                label: 'Machine (facultatif)',
-                options: _choices(
-                  widget.machines,
-                  (item) => item.id,
-                  (item) => item.name,
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: SegmentedButton<bool>(
+                  segments: [
+                    ButtonSegment(
+                      value: true,
+                      label: const Text('Machine'),
+                      enabled: widget.machines.isNotEmpty,
+                    ),
+                    const ButtonSegment(
+                      value: false,
+                      label: Text('Bénéficiaire'),
+                    ),
+                  ],
+                  selected: {forMachine},
+                  onSelectionChanged: (choice) =>
+                      setState(() => forMachine = choice.single),
                 ),
-                selected: {?machineId},
-                onChanged: (selected) =>
-                    setState(() => machineId = selected.firstOrNull),
               ),
+              if (forMachine)
+                SearchChoiceField(
+                  label: 'Machine *',
+                  options: _choices(
+                    widget.machines,
+                    (item) => item.id,
+                    (item) => item.name,
+                  ),
+                  selected: {?machineId},
+                  onChanged: (selected) =>
+                      setState(() => machineId = selected.firstOrNull),
+                )
+              else
+                Autocomplete<String>(
+                  textEditingController: beneficiary,
+                  focusNode: beneficiaryFocus,
+                  optionsBuilder: (value) {
+                    final query = _searchKey(value.text);
+                    if (query.isEmpty) return const [];
+                    return widget.beneficiaryNames
+                        .where((name) => _searchKey(name).contains(query))
+                        .take(8);
+                  },
+                  fieldViewBuilder: (_, controller, focusNode, onSubmitted) =>
+                      TextField(
+                        controller: controller,
+                        focusNode: focusNode,
+                        maxLength: _beneficiaryNameLimit,
+                        textCapitalization: TextCapitalization.words,
+                        onSubmitted: (_) => onSubmitted(),
+                        decoration: const InputDecoration(
+                          labelText: 'Nom du bénéficiaire *',
+                        ),
+                      ),
+                ),
               TextField(
                 controller: quantity,
                 keyboardType: TextInputType.number,
@@ -454,7 +537,7 @@ class _StockConsumptionHistory extends StatelessWidget {
                   leading: const Icon(_consumptionIcon),
                   title: Text('${item.productName} · −${item.quantityLabel}'),
                   subtitle: Text(
-                    '${item.depotName} → ${item.machineName ?? 'Sans machine'}\n'
+                    '${item.depotName} → ${item.destinationLabel}\n'
                     '${item.actorName} · ${dateText(item.createdAt)}\n'
                     '${item.reference} · ${item.photoCount} photo(s)',
                   ),

@@ -31,12 +31,7 @@ void main() {
     );
     await tester.tap(find.text('Ajouter un produit'));
     await tester.pumpAndSettle();
-    for (final label in [
-      'Tôles',
-      'Tube TRS',
-      'Tube PVC',
-      'Autre',
-    ]) {
+    for (final label in ['Tôles', 'Tube TRS', 'Tube PVC', 'Autre']) {
       expect(find.text(label), findsOneWidget);
     }
     expect(find.text('Tôles crépinées'), findsNothing);
@@ -68,8 +63,15 @@ void main() {
         'Photo du produit (facultative)',
         'Catégorie *',
         'Modèle (facultatif)',
-        'Dépôt du stock initial *',
-        if (type == CatalogProductType.other) ...[
+        if (!type.supportsMontages) 'Dépôt du stock initial *',
+        if (type.supportsMontages) ...[
+          'Montages et stock de départ',
+          '1.5 m',
+          '3 m',
+          '4.5 m',
+          '6 m',
+          'Ajouter un montage',
+        ] else if (type == CatalogProductType.other) ...[
           'Quantité initiale *',
           'Unité *',
         ] else

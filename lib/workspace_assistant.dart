@@ -17,6 +17,105 @@ bool _dockAssistantToSide(BuildContext context) {
   return size.width >= 720 && size.height >= 480;
 }
 
+/// Holds the chat above the workspace Navigator so pushing a page does not
+/// replace the conversation or put a barrier over the workspace.
+class WorkspaceAssistantHost extends StatefulWidget {
+  const WorkspaceAssistantHost({
+    super.key,
+    required this.child,
+    this.enabled = true,
+  });
+
+  final Widget child;
+  final bool enabled;
+
+  @override
+  State<WorkspaceAssistantHost> createState() => _WorkspaceAssistantHostState();
+}
+
+class _WorkspaceAssistantHostState extends State<WorkspaceAssistantHost> {
+  Widget? _panel;
+  bool _minimized = false;
+
+  @override
+  void didUpdateWidget(WorkspaceAssistantHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled) {
+      _panel = null;
+      _minimized = false;
+    }
+  }
+
+  void open(Widget Function(VoidCallback, VoidCallback) buildPanel) {
+    if (!widget.enabled) return;
+    setState(() {
+      _minimized = false;
+      _panel ??= Overlay(
+        key: UniqueKey(),
+        initialEntries: [
+          OverlayEntry(
+            builder: (_) => buildPanel(
+              () => setState(() => _panel = null),
+              () => setState(() => _minimized = true),
+            ),
+          ),
+        ],
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final panel = _panel;
+    if (panel == null) return widget.child;
+    final media = MediaQuery.of(context);
+    final desktop = _dockAssistantToSide(context);
+    final side = desktop ? 28.0 : 10.0;
+    final bottom = media.viewInsets.bottom > 0
+        ? media.viewInsets.bottom + 8
+        : (desktop ? 26.0 : 76.0) + media.viewPadding.bottom;
+    return LayoutBuilder(
+      builder: (context, size) {
+        final width = min(430.0, max(0.0, size.maxWidth - 2 * side));
+        final height = min(
+          desktop ? 560.0 : size.maxHeight * .59,
+          max(0.0, size.maxHeight - bottom - media.viewPadding.top - 8),
+        );
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            widget.child,
+            PositionedDirectional(
+              end: side,
+              bottom: bottom,
+              width: width,
+              height: height,
+              child: Offstage(
+                offstage: _minimized,
+                child: TickerMode(enabled: !_minimized, child: panel),
+              ),
+            ),
+            if (_minimized)
+              PositionedDirectional(
+                end: side,
+                bottom: bottom,
+                child: Semantics(
+                  label: 'Rouvrir l’assistant',
+                  button: true,
+                  child: FilledButton.icon(
+                    onPressed: () => setState(() => _minimized = false),
+                    icon: const Icon(_assistantIcon),
+                    label: const Text('Reprendre le chat'),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class _WorkspaceAssistantLauncher extends StatelessWidget {
   const _WorkspaceAssistantLauncher({
     required this.showLabel,
@@ -90,27 +189,33 @@ List<WorkspaceSearchItem> _assistantMatches(
       .toList();
 }
 
-class _WorkspaceAssistantDialog extends StatefulWidget {
-  const _WorkspaceAssistantDialog({
+class _WorkspaceAssistantPanel extends StatefulWidget {
+  const _WorkspaceAssistantPanel({
     required this.items,
     required this.ask,
     required this.readStock,
     required this.canOpenProducts,
     required this.canOpenDepots,
+    required this.onOpen,
+    required this.onClose,
+    required this.onMinimize,
   });
 
-  final List<WorkspaceSearchItem> items;
+  final List<WorkspaceSearchItem> Function() items;
   final _AskAssistant? ask;
   final String Function(String product, String? depot) readStock;
   final bool canOpenProducts;
   final bool canOpenDepots;
+  final Future<bool> Function(WorkspaceSearchItem) onOpen;
+  final VoidCallback onClose;
+  final VoidCallback onMinimize;
 
   @override
-  State<_WorkspaceAssistantDialog> createState() =>
-      _WorkspaceAssistantDialogState();
+  State<_WorkspaceAssistantPanel> createState() =>
+      _WorkspaceAssistantPanelState();
 }
 
-class _WorkspaceAssistantDialogState extends State<_WorkspaceAssistantDialog> {
+class _WorkspaceAssistantPanelState extends State<_WorkspaceAssistantPanel> {
   static final _openPrefix = RegExp(
     r'^(?:ouvre(?:-moi)?|va (?:a|au|aux)|open|go to|افتح|فتح ليا|وريني|ديني|خذني إلى)\s+(.+)$',
   );
@@ -163,13 +268,25 @@ class _WorkspaceAssistantDialogState extends State<_WorkspaceAssistantDialog> {
     required bool open,
   }) {
     if (open && matches.length == 1) {
-      Navigator.of(context).pop(matches.single);
+      unawaited(_openResult(matches.single, index: index));
       return;
     }
     _reply(
       index,
       matches.isEmpty ? 'Aucun résultat dans votre espace de travail.' : '',
       matches,
+    );
+  }
+
+  Future<void> _openResult(WorkspaceSearchItem item, {int? index}) async {
+    _inputFocus.unfocus();
+    final opened = await widget.onOpen(item);
+    if (!mounted || index == null) return;
+    _reply(
+      index,
+      opened
+          ? 'Page ouverte : ${item.title}.'
+          : 'Impossible d’ouvrir cette page pour le moment.',
     );
   }
 
@@ -192,7 +309,7 @@ class _WorkspaceAssistantDialogState extends State<_WorkspaceAssistantDialog> {
     final phrase = open?.group(1) ?? search?.group(1);
     final localQuery = phrase?.replaceFirst(_article, '') ?? question;
     final local = _assistantMatches(
-      widget.items,
+      widget.items(),
       localQuery,
       exactOnly: open == null && search == null,
     );
@@ -268,7 +385,7 @@ class _WorkspaceAssistantDialogState extends State<_WorkspaceAssistantDialog> {
         if (args['query'] case final String query) {
           _showMatches(
             index,
-            _assistantMatches(widget.items, query),
+            _assistantMatches(widget.items(), query),
             open: args['open'] == true,
           );
           return;
@@ -289,52 +406,44 @@ class _WorkspaceAssistantDialogState extends State<_WorkspaceAssistantDialog> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final desktop = _dockAssistantToSide(context);
     final conversationColor = Color.alphaBlend(
       scheme.primary.withValues(alpha: .035),
       scheme.surface,
     );
-    return Dialog(
-      alignment: desktop
-          ? AlignmentDirectional.bottomEnd
-          : Alignment.bottomCenter,
-      insetPadding: desktop
-          ? const EdgeInsets.fromLTRB(24, 16, 28, 26)
-          : const EdgeInsets.fromLTRB(10, 8, 10, 10),
-      backgroundColor: scheme.surface,
-      surfaceTintColor: Colors.transparent,
+    return Material(
+      key: const ValueKey('workspace-assistant-panel'),
+      color: scheme.surface,
+      elevation: 10,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(24),
         side: BorderSide(color: scheme.outline.withValues(alpha: .6)),
       ),
       clipBehavior: Clip.antiAlias,
-      child: SizedBox(
-        width: 430,
-        height: desktop ? 560 : 600,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final compact = constraints.maxHeight < 320;
-            return Column(
-              children: [
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxHeight < 64) return const SizedBox.shrink();
+          final compact = constraints.maxHeight < 320;
+          return Column(
+            children: [
+              if (constraints.maxHeight >= 132)
                 _header(scheme, compact: compact),
-                Expanded(
-                  child: ColoredBox(
-                    color: conversationColor,
-                    child: ListView.builder(
-                      controller: _scroll,
-                      padding: const EdgeInsets.all(16),
-                      itemCount: _messages.length + 1,
-                      itemBuilder: (_, index) => index == 0
-                          ? _welcome(scheme, showActions: _messages.isEmpty)
-                          : _bubble(_messages[index - 1], scheme),
-                    ),
+              Expanded(
+                child: ColoredBox(
+                  color: conversationColor,
+                  child: ListView.builder(
+                    controller: _scroll,
+                    padding: const EdgeInsets.all(16),
+                    itemCount: _messages.length + 1,
+                    itemBuilder: (_, index) => index == 0
+                        ? _welcome(scheme, showActions: _messages.isEmpty)
+                        : _bubble(_messages[index - 1], scheme),
                   ),
                 ),
-                _composer(scheme, compact: compact),
-              ],
-            );
-          },
-        ),
+              ),
+              _composer(scheme, compact: compact),
+            ],
+          );
+        },
       ),
     );
   }
@@ -394,8 +503,16 @@ class _WorkspaceAssistantDialogState extends State<_WorkspaceAssistantDialog> {
             ),
           ),
           IconButton(
+            tooltip: 'Réduire l’assistant',
+            onPressed: () {
+              _inputFocus.unfocus();
+              widget.onMinimize();
+            },
+            icon: const Icon(Icons.remove_rounded, size: 20),
+          ),
+          IconButton(
             tooltip: 'Fermer l’assistant',
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed: widget.onClose,
             icon: const Icon(Icons.close_rounded, size: 20),
           ),
         ],
@@ -567,7 +684,7 @@ class _WorkspaceAssistantDialogState extends State<_WorkspaceAssistantDialog> {
                           title: Text(match.title),
                           subtitle: Text(match.detail),
                           trailing: const Icon(Icons.chevron_right_rounded),
-                          onTap: () => Navigator.of(context).pop(match),
+                          onTap: () => unawaited(_openResult(match)),
                         ),
                     ],
                   )

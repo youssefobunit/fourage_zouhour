@@ -49,6 +49,7 @@ part 'stock_consumption.dart';
 part 'validation_editing.dart';
 part 'workshop_sync.dart';
 part 'workshop_photo.dart';
+part 'tube_montage.dart';
 part 'workspace_search.dart';
 part 'workspace_assistant.dart';
 part 'atelier_settings.dart';
@@ -1201,6 +1202,8 @@ class Product {
   bool get isDiameterOnly =>
       isDiameterBased && !diameterCalculatedFromDimensions && thickness == 0;
   bool get isManufacturedVariant => manufactured && parentProductId != null;
+  bool get isTubeMontage =>
+      parentProductId != null && id.startsWith('$parentProductId-montage-');
   bool get isHose => kind == ProductKind.hose;
   bool get hoseManagedByMeter => isHose && hoseUnit == HoseUnit.meter;
   bool get isDiameterBased => kind == ProductKind.diameter;
@@ -1249,18 +1252,23 @@ class ProductCreation {
     required this.product,
     required this.categoryId,
     required this.modelId,
+    this.montages = const [],
   });
 
   final Product product;
   final String categoryId;
   final String? modelId;
+  final List<Product> montages;
 }
 
 class Depot {
-  const Depot({required this.id, required this.name, this.image});
+  const Depot({required this.id, required this.name, this.image, this.note});
+  static const noteMaxLength = 60;
+
   final String id;
   final String name;
   final Uint8List? image;
+  final String? note;
 }
 
 enum MaterialType { steel, pvc, trs }
@@ -1304,6 +1312,8 @@ enum CatalogProductType {
     pvcTube => MaterialType.pvc,
     _ => null,
   };
+
+  bool get supportsMontages => this == trsTube || this == pvcTube;
 }
 
 extension ProductKindLabel on ProductKind {
@@ -2243,7 +2253,7 @@ class AppDatabase {
   Future<Database> _open() async {
     final database = await openDatabase(
       _databasePath ?? join(await getDatabasesPath(), _databaseName),
-      version: 42,
+      version: 44,
       onCreate: (database, version) async {
         await database.execute(
           "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL, full_name TEXT NOT NULL, admin INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'operator', roles TEXT NOT NULL DEFAULT '[\"operator\"]', allowed_pages TEXT NOT NULL DEFAULT '[]', writable_pages TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', leave_until INTEGER, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, is_private_owner INTEGER NOT NULL DEFAULT 0)",
@@ -2268,7 +2278,7 @@ class AppDatabase {
           'CREATE TABLE stock_additions (id INTEGER PRIMARY KEY AUTOINCREMENT, product_id TEXT NOT NULL, depot_id TEXT NOT NULL DEFAULT \'general-depot\', pieces INTEGER NOT NULL, receipt_number TEXT NOT NULL, supplier_id TEXT, return_purchase_id INTEGER, quantity REAL, unit TEXT, images TEXT NOT NULL DEFAULT \'[]\', transport_charge TEXT NOT NULL DEFAULT \'none\', created_at INTEGER NOT NULL, draft INTEGER NOT NULL DEFAULT 1)',
         );
         await database.execute(
-          'CREATE TABLE depots (id TEXT PRIMARY KEY, name TEXT NOT NULL, image BLOB)',
+          'CREATE TABLE depots (id TEXT PRIMARY KEY, name TEXT NOT NULL, image BLOB, note TEXT)',
         );
         await database.execute(
           'CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
@@ -2618,6 +2628,22 @@ class AppDatabase {
             table: 'products',
             column: 'stock_unit',
             definition: "stock_unit TEXT NOT NULL DEFAULT 'piece'",
+          );
+        }
+        if (oldVersion < 43) {
+          await _addColumnIfMissing(
+            database,
+            table: 'depots',
+            column: 'note',
+            definition: 'note TEXT',
+          );
+        }
+        if (oldVersion < 44) {
+          await _addColumnIfMissing(
+            database,
+            table: _consumptionTable,
+            column: 'beneficiary',
+            definition: 'beneficiary TEXT',
           );
         }
       },
@@ -3406,8 +3432,9 @@ class AppDatabase {
   Future<ProductCategory> insertCatalogProduct(
     Product product,
     String categoryId,
-    String? modelId,
-  ) async {
+    String? modelId, {
+    List<Product> montages = const [],
+  }) async {
     return (await _database).transaction((transaction) async {
       final rows = await transaction.query(
         'categories',
@@ -3421,6 +3448,9 @@ class AppDatabase {
         throw StateError('Modèle introuvable.');
       }
       await transaction.insert('products', _productToRow(product));
+      for (final montage in montages) {
+        await transaction.insert('products', _productToRow(montage));
+      }
       final updated = category.withProductInModel(product.id, modelId);
       await transaction.update(
         'categories',
@@ -3455,6 +3485,29 @@ class AppDatabase {
         whereArgs: [product.id],
       );
       if (changed != 1) throw StateError('Ce produit n’existe plus.');
+      final existingMontages = (await transaction.query(
+        'products',
+        where: 'parent_product_id = ?',
+        whereArgs: [product.id],
+      )).map(_productFromRow).where((item) => item.isTubeMontage);
+      for (final montage in existingMontages) {
+        final refreshed = _tubeMontageProduct(
+          product,
+          (montage.width * 1000).round(),
+          montage.initialStock,
+          montage.initialDepotId,
+          existing: montage,
+        );
+        await transaction.update(
+          'products',
+          _productToRow(refreshed),
+          where: 'id = ?',
+          whereArgs: [montage.id],
+        );
+      }
+      for (final montage in result.montages) {
+        await transaction.insert('products', _productToRow(montage));
+      }
       final id = _catalogMembershipId(product);
       for (final category in categories) {
         final ProductCategory updated;
@@ -3870,6 +3923,17 @@ class AppDatabase {
       );
     }
     await database.transaction((transaction) async {
+      final children = (await transaction.query(
+        'products',
+        columns: ['id'],
+        where: 'parent_product_id = ?',
+        whereArgs: [id],
+      )).any((row) => (row['id'] as String).startsWith('$id-montage-'));
+      if (children) {
+        throw StateError(
+          'Ce produit contient des montages. Gérez-les avant de supprimer le tube.',
+        );
+      }
       await transaction.rawDelete(
         'DELETE FROM transaction_payments WHERE sale_id IN (SELECT id FROM sales WHERE product_id = ?) OR stock_addition_id IN (SELECT id FROM stock_additions WHERE product_id = ?)',
         [id, id],
@@ -4142,11 +4206,13 @@ class AppDatabase {
     'id': depot.id,
     'name': depot.name,
     'image': depot.image,
+    'note': depot.note,
   };
   Depot _depotFromRow(Map<String, Object?> row) => Depot(
     id: row['id'] as String,
     name: row['name'] as String,
     image: row['image'] as Uint8List?,
+    note: row['note'] as String?,
   );
 
   Map<String, Object?> _categoryToRow(ProductCategory category) => {
@@ -4857,7 +4923,10 @@ class _ForageAppState extends State<ForageApp> {
             dark: appearance == ForageAppearance.dark,
             child: Stack(
               children: [
-                child ?? const SizedBox.shrink(),
+                WorkspaceAssistantHost(
+                  enabled: current != null && updateProgress == null,
+                  child: child ?? const SizedBox.shrink(),
+                ),
                 if (updateProgress != null)
                   const ModalBarrier(color: Colors.black26, dismissible: false),
                 if (update != null)
@@ -5765,6 +5834,11 @@ class _ForageHomeState extends State<ForageHome> {
         'Le serveur doit être mis à jour pour synchroniser les unités de stock. Vos modifications restent sur cet appareil.',
         showStatus,
       );
+    } on CloudSyncDepotNotesUpgradeRequired {
+      _showSyncNotice(
+        'Le serveur doit être mis à jour pour synchroniser les notes des dépôts. Vos modifications restent sur cet appareil.',
+        showStatus,
+      );
     } on PostgrestException catch (error) {
       _showSyncNotice(switch ((error.code, error.message)) {
         ('PGRST202', _) =>
@@ -6302,15 +6376,16 @@ class _ForageHomeState extends State<ForageHome> {
     );
   }
 
-  Future<void> addProduct({String? categoryId, String? modelId}) async {
+  Future<Product?> addProduct({String? categoryId, String? modelId}) async {
     if (!widget.user.canWritePage(AppPage.products)) {
-      return forbidden('Seul l’administrateur peut ajouter un produit.');
+      forbidden('Vous n’avez pas le droit d’ajouter un produit.');
+      return null;
     }
     final type = await Navigator.push<CatalogProductType>(
       context,
       MaterialPageRoute(builder: (_) => const ProductKindPage()),
     );
-    if (type == null || !mounted) return;
+    if (type == null || !mounted) return null;
     final item = await Navigator.push<ProductCreation>(
       context,
       MaterialPageRoute(
@@ -6319,6 +6394,7 @@ class _ForageHomeState extends State<ForageHome> {
           catalogType: type,
           initialCategoryId: categoryId,
           initialModelId: modelId,
+          lockClassification: categoryId != null,
           depots: depots,
           categories: categories,
           catalogFamilies: catalogFamilies,
@@ -6329,19 +6405,20 @@ class _ForageHomeState extends State<ForageHome> {
         ),
       ),
     );
-    if (!mounted || item == null) return;
+    if (!mounted || item == null) return null;
     final ProductCategory updatedCategory;
     try {
       updatedCategory = await widget.database.insertCatalogProduct(
         item.product,
         item.categoryId,
         item.modelId,
+        montages: item.montages,
       );
     } on StateError catch (error) {
       if (mounted) message(context, error.message);
-      return;
+      return null;
     }
-    if (!mounted) return;
+    if (!mounted) return null;
     setState(() {
       final index = categories.indexWhere(
         (value) => value.id == item.categoryId,
@@ -6349,16 +6426,22 @@ class _ForageHomeState extends State<ForageHome> {
       if (index >= 0) {
         categories[index] = updatedCategory;
       }
-      products.add(item.product);
+      products.addAll([item.product, ...item.montages]);
     });
     if (widget.database.cloudSync != null) unawaited(_synchronizeWorkshop());
-    if (item.product.initialStock > 0) {
+    final montageStock = item.montages.fold<int>(
+      0,
+      (sum, item) => sum + item.initialStock,
+    );
+    final initialStock = item.product.initialStock + montageStock;
+    if (initialStock > 0) {
       await AppNotifications.show(
         title: 'Stock initial ajouté',
         body:
-            '${productQuantityLabel(item.product, item.product.initialStock)} de ${item.product.displayReference} ont été ajoutés.',
+            '${productQuantityLabel(item.product, initialStock)} de ${item.product.displayReference} ont été ajoutés.',
       );
     }
+    return item.product;
   }
 
   Future<void> addStock({String? initialProductId}) async {
@@ -6667,6 +6750,14 @@ class _ForageHomeState extends State<ForageHome> {
           products: availableProducts,
           depots: depots,
           machines: workshopMachines,
+          beneficiaryNames:
+              widget.users
+                  .where((member) => member.canLogIn)
+                  .map((member) => member.fullName.trim())
+                  .where(_validBeneficiary)
+                  .toSet()
+                  .toList()
+                ..sort(),
           actor: user,
           available: depotStock,
           onSave: (value) async {
@@ -6676,6 +6767,7 @@ class _ForageHomeState extends State<ForageHome> {
               productId: value.productId,
               depotId: value.depotId,
               machineId: value.machineId,
+              beneficiary: value.beneficiary,
               pieces: value.pieces,
               photos: value.photos,
             );
@@ -7124,26 +7216,53 @@ class _ForageHomeState extends State<ForageHome> {
       );
     }
     final item = machine(operation.machineId)!;
-    final template = product(item.outputId)!;
-    final source = product(operation.productId)!;
+    final template = product(item.outputId);
+    final source = product(operation.productId);
+    if (template == null || source == null) {
+      return forbidden('Un produit lié à cette opération est introuvable.');
+    }
+    final montages = _tubeMontages(products, template.id);
+    var output = product(operation.outputProductId ?? '');
+    if (operation.outputProductId != null && output == null) {
+      return forbidden('Le produit de sortie sélectionné est introuvable.');
+    }
+    if (output == null && montages.isNotEmpty) {
+      output = await showDialog<Product>(
+        context: context,
+        builder: (dialogContext) => SimpleDialog(
+          title: const Text('Montage fabriqué'),
+          children: [
+            for (final montage in montages)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(dialogContext, montage),
+                child: Text(_montageLabel((montage.width * 1000).round())),
+              ),
+          ],
+        ),
+      );
+      if (output == null || !mounted) return;
+    }
+    final finishedProduct =
+        output ??
+        (template.hasFixedProductionOutput
+            ? template
+            : _producedVariant(template, source));
     final completion = await Navigator.push<Completion>(
       context,
       MaterialPageRoute(
         builder: (_) => FinishOperation(
           operation: operation,
           machine: item,
-          output: template,
+          output: finishedProduct,
           depots: depots,
         ),
       ),
     );
-    if (completion == null) return;
-    final output = template.hasFixedProductionOutput
-        ? template
-        : _producedVariant(template, source);
-    if (!products.any((product) => product.id == output.id)) {
-      await widget.database.insertProduct(output);
-      if (mounted) setState(() => products.add(output));
+    if (completion == null || !mounted) return;
+    if (!products.any((product) => product.id == finishedProduct.id)) {
+      await widget.database.insertProduct(finishedProduct);
+      if (!mounted) return;
+      setState(() => products.add(finishedProduct));
     }
     Product? scrapProduct;
     if (completion.scrapPieces > 0) {
@@ -7154,6 +7273,7 @@ class _ForageHomeState extends State<ForageHome> {
         if (mounted) setState(() => products.add(wasteProduct));
       }
     }
+    if (!mounted) return;
     setState(() {
       operation.outputPieces = completion.outputPieces;
       operation.scrapPieces = completion.scrapPieces;
@@ -7168,7 +7288,7 @@ class _ForageHomeState extends State<ForageHome> {
       operation.scrapDepotId = completion.scrapDepotId;
       operation.scrapProductId = scrapProduct?.id;
       operation.finishedAt = completion.finishedAt;
-      operation.outputProductId = output.id;
+      operation.outputProductId = finishedProduct.id;
     });
     await widget.database.updateOperation(operation);
     await AppNotifications.show(
@@ -7181,7 +7301,7 @@ class _ForageHomeState extends State<ForageHome> {
       builder: (_) => Receipt(
         operation: operation,
         machine: item,
-        output: output,
+        output: finishedProduct,
         operator: widget.user,
       ),
     );
@@ -8069,7 +8189,7 @@ class _ForageHomeState extends State<ForageHome> {
       extendBody: !isWindows,
       floatingActionButton: _WorkspaceAssistantLauncher(
         showLabel: isWindows,
-        onPressed: () => _openAssistant(visibleOperations),
+        onPressed: _openAssistant,
       ),
       body: Aura(
         child: SafeArea(
@@ -8152,7 +8272,54 @@ class _ForageHomeState extends State<ForageHome> {
     onOpenReviews: () => _openReviews(context),
   );
 
-  Future<void> _openAssistant(List<Operation> visibleOperations) async {
+  void _openAssistant() {
+    final host = context
+        .findAncestorStateOfType<_WorkspaceAssistantHostState>();
+    if (host == null) return;
+    final user = widget.user;
+    final client = widget.database.cloudSync is SupabaseCloudSyncClient
+        ? WorkspaceAssistantClient(SupabaseAccounts._client)
+        : null;
+    host.open(
+      (close, minimize) => _WorkspaceAssistantPanel(
+        items: _assistantItems,
+        ask: client?.ask,
+        readStock: _readAssistantStock,
+        canOpenProducts: user.canAccess(AppPage.products),
+        canOpenDepots: user.canAccess(AppPage.stock),
+        onOpen: _openAssistantDestination,
+        onClose: close,
+        onMinimize: minimize,
+      ),
+    );
+  }
+
+  Future<bool> _openAssistantDestination(WorkspaceSearchItem item) async {
+    if (!mounted) return false;
+    final root = ModalRoute.of(context);
+    final navigator = Navigator.of(context);
+    // Go back through pages with their normal PopScope checks so the
+    // assistant cannot bypass an in-progress form or a confirmation.
+    while (root != null && !root.isCurrent && root.isActive) {
+      Route<dynamic>? top;
+      navigator.popUntil((route) {
+        top = route;
+        return true;
+      });
+      if (top == null ||
+          !await navigator.maybePop() ||
+          top!.isCurrent ||
+          !mounted) {
+        return false;
+      }
+    }
+    if (!mounted || (root != null && !root.isActive)) return false;
+    item.open();
+    return true;
+  }
+
+  List<WorkspaceSearchItem> _assistantItems() {
+    if (!mounted) return [];
     const aliases = {
       AppPage.dashboard: 'home | dashboard | الرئيسية | الصفحة الرئيسية',
       AppPage.products: 'catalogue | products | منتجات | المنتجات | الكتالوج',
@@ -8175,7 +8342,10 @@ class _ForageHomeState extends State<ForageHome> {
     );
 
     final user = widget.user;
-    final items = <WorkspaceSearchItem>[
+    final visibleOperations = user.isAdmin
+        ? operations
+        : operations.where((op) => op.operatorId == user.id).toList();
+    return [
       for (final (index, page) in _pageKeys.indexed)
         if (user.canAccess(page))
           target(
@@ -8336,23 +8506,6 @@ class _ForageHomeState extends State<ForageHome> {
       ),
       ..._workspaceSearchItems(context, visibleOperations),
     ];
-    final client = widget.database.cloudSync is SupabaseCloudSyncClient
-        ? WorkspaceAssistantClient(SupabaseAccounts._client)
-        : null;
-    final choice = await showDialog<WorkspaceSearchItem>(
-      context: context,
-      barrierColor: Colors.black.withValues(
-        alpha: _dockAssistantToSide(context) ? .24 : .42,
-      ),
-      builder: (_) => _WorkspaceAssistantDialog(
-        items: items,
-        ask: client?.ask,
-        readStock: _readAssistantStock,
-        canOpenProducts: user.canAccess(AppPage.products),
-        canOpenDepots: user.canAccess(AppPage.stock),
-      ),
-    );
-    if (mounted) choice?.open();
   }
 
   String _readAssistantStock(String query, String? depotName) {
@@ -8392,7 +8545,10 @@ class _ForageHomeState extends State<ForageHome> {
     final variants = products.where(
       (variant) => variant.parentProductId == item.id,
     );
-    final counted = variants.isEmpty ? [item] : variants;
+    final counted =
+        variants.isEmpty || item.catalogType?.supportsMontages == true
+        ? [item, ...variants]
+        : variants;
     final available = locations.fold<int>(
       0,
       (total, location) => counted.fold<int>(
@@ -8465,7 +8621,7 @@ class _ForageHomeState extends State<ForageHome> {
           onEditCategory: editCategory,
           onSaveModel: saveCatalogModel,
           onAddProduct: (category, model) =>
-              addProduct(categoryId: category.id, modelId: model.id),
+              addProduct(categoryId: category.id, modelId: model?.id),
         ),
       ),
     ),
@@ -11441,29 +11597,32 @@ class ProductDetailsPage extends StatelessWidget {
         .toList();
     // A template represents the sum of the sizes manufactured from it. Its
     // own row is only a recipe, so it must not inflate the displayed total.
-    final displayedStock = derivedProducts.isEmpty
-        ? stockPieces
-        : derivedProducts.fold<int>(0, (total, item) => total + stock(item.id));
-    final stockMeters = derivedProducts.isEmpty
-        ? displayedStock * product.lengthMeters
-        : derivedProducts.fold<double>(
-            0,
-            (total, item) => total + stock(item.id) * item.lengthMeters,
-          );
-    final stockKilograms = derivedProducts.isEmpty
-        ? displayedStock * product.kilogramsPerPiece
-        : derivedProducts.fold<double>(
-            0,
-            (total, item) => total + stock(item.id) * item.kilogramsPerPiece,
-          );
+    final hasMontages = derivedProducts.any((item) => item.isTubeMontage);
+    final basePieces = derivedProducts.isEmpty || hasMontages ? stockPieces : 0;
+    double unitsInMetres(Product item) =>
+        item.isTubeMontage || item.catalogType?.supportsMontages == true
+        ? item.width
+        : item.lengthMeters;
+    final displayedStock = derivedProducts.fold<int>(
+      basePieces,
+      (total, item) => total + stock(item.id),
+    );
+    final stockMeters = derivedProducts.fold<double>(
+      basePieces * unitsInMetres(product),
+      (total, item) => total + stock(item.id) * unitsInMetres(item),
+    );
+    final stockKilograms = derivedProducts.fold<double>(
+      basePieces * product.kilogramsPerPiece,
+      (total, item) => total + stock(item.id) * item.kilogramsPerPiece,
+    );
     final depotRows = depots
         .map((depot) {
-          final pieces = derivedProducts.isEmpty
-              ? depotStock(product.id, depot.id)
-              : derivedProducts.fold<int>(
-                  0,
-                  (total, item) => total + depotStock(item.id, depot.id),
-                );
+          final pieces = derivedProducts.fold<int>(
+            derivedProducts.isEmpty || hasMontages
+                ? depotStock(product.id, depot.id)
+                : 0,
+            (total, item) => total + depotStock(item.id, depot.id),
+          );
           return (depot: depot, pieces: pieces);
         })
         .where((row) => row.pieces > 0)
@@ -11713,7 +11872,9 @@ class ProductDetailsPage extends StatelessWidget {
                             if (derivedProducts.isNotEmpty) ...[
                               const SizedBox(height: 22),
                               Text(
-                                'Produits dérivés (${derivedProducts.length})',
+                                hasMontages
+                                    ? 'Montages (${derivedProducts.length})'
+                                    : 'Produits dérivés (${derivedProducts.length})',
                                 style: const TextStyle(
                                   fontSize: 18,
                                   fontWeight: FontWeight.w900,
@@ -11721,7 +11882,9 @@ class ProductDetailsPage extends StatelessWidget {
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                'Ces dimensions ne figurent pas dans la liste générale. Leur stock est inclus dans le total ci-dessus.',
+                                hasMontages
+                                    ? 'Ouvrez un montage pour voir son stock par dépôt.'
+                                    : 'Ces dimensions ne figurent pas dans la liste générale. Leur stock est inclus dans le total ci-dessus.',
                                 style: TextStyle(
                                   color: _atelierMuted(context),
                                   fontSize: 12,
@@ -13993,11 +14156,27 @@ class DepotsPage extends StatelessWidget {
                                     children: [
                                       Text(
                                         depot.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
                                           fontWeight: FontWeight.w900,
                                           fontSize: 17,
                                         ),
                                       ),
+                                      if (depot.note case final note?
+                                          when note.isNotEmpty)
+                                        Tooltip(
+                                          message: note,
+                                          child: Text(
+                                            note,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: _atelierMuted(context),
+                                              fontSize: 13,
+                                            ),
+                                          ),
+                                        ),
                                       const SizedBox(height: 4),
                                       Text(
                                         '${storedProducts.length} produit(s)',
@@ -14078,12 +14257,23 @@ class DepotDetailsPage extends StatelessWidget {
                       DepotImage(depot: depot, size: 82),
                       const SizedBox(width: 14),
                       Expanded(
-                        child: Text(
-                          depot.name,
-                          style: const TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.w900,
-                          ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              depot.name,
+                              style: const TextStyle(
+                                fontSize: 24,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                            if (depot.note case final note?
+                                when note.isNotEmpty)
+                              Text(
+                                note,
+                                style: TextStyle(color: _atelierMuted(context)),
+                              ),
+                          ],
                         ),
                       ),
                     ],
@@ -16034,6 +16224,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
         catalogFamilies: widget.catalogFamilies,
         onManageCatalog: widget.onManageCatalog,
         initial: item,
+        existingMontages: _tubeMontages(widget.products, item.id),
       ),
     );
     if (updated == null || !mounted) return;
@@ -17274,11 +17465,13 @@ class _StockTransferFormState extends State<StockTransferForm> {
 class _DepotFormState extends State<DepotForm> {
   final form = GlobalKey<FormState>();
   late final name = TextEditingController(text: widget.initial?.name);
+  late final note = TextEditingController(text: widget.initial?.note);
   late Uint8List? image = widget.initial?.image;
 
   @override
   void dispose() {
     name.dispose();
+    note.dispose();
     super.dispose();
   }
 
@@ -17290,11 +17483,12 @@ class _DepotFormState extends State<DepotForm> {
   }
 
   void save() {
-    if (!(form.currentState?.validate() ?? false) ||
-        (widget.initial == null && image == null)) {
+    if (!(form.currentState?.validate() ?? false)) return;
+    if (widget.initial == null && image == null) {
       message(context, 'Prenez une photo du dépôt avant de continuer.');
       return;
     }
+    final description = note.text.trim();
     Navigator.pop(
       context,
       Depot(
@@ -17303,6 +17497,11 @@ class _DepotFormState extends State<DepotForm> {
             DateTime.now().microsecondsSinceEpoch.toString(),
         name: name.text.trim(),
         image: image,
+        // Omission means an older client never saw the note. An empty string
+        // explicitly clears a note that this device could edit.
+        note: description.isEmpty && widget.initial?.note == null
+            ? null
+            : description,
       ),
     );
   }
@@ -17322,6 +17521,28 @@ class _DepotFormState extends State<DepotForm> {
               prefixIcon: Icon(_WorkspaceIcons.stock, size: 19),
             ),
             validator: required,
+          ),
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: note,
+            maxLength: Depot.noteMaxLength,
+            maxLines: 1,
+            textInputAction: TextInputAction.done,
+            decoration: const InputDecoration(
+              labelText: 'Note (facultative)',
+              hintText: 'Ex. À côté de l’entrée principale',
+              prefixIcon: Icon(Icons.notes_rounded, size: 19),
+            ),
+            validator: (value) {
+              final text = value?.trim() ?? '';
+              if (text.runes.length > Depot.noteMaxLength) {
+                return 'Limitez la note à ${Depot.noteMaxLength} caractères.';
+              }
+              if (RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]').hasMatch(text)) {
+                return 'La note doit tenir sur une seule ligne.';
+              }
+              return null;
+            },
           ),
           const SizedBox(height: 14),
           ImageInput(
@@ -17408,6 +17629,8 @@ class ProductForm extends StatefulWidget {
     this.catalogType,
     this.initialCategoryId,
     this.initialModelId,
+    this.lockClassification = false,
+    this.existingMontages = const [],
     this.onManageCatalog,
     this.initial,
   });
@@ -17419,6 +17642,8 @@ class ProductForm extends StatefulWidget {
   final CatalogProductType? catalogType;
   final String? initialCategoryId;
   final String? initialModelId;
+  final bool lockClassification;
+  final List<Product> existingMontages;
   final Future<List<ProductCategory>> Function()? onManageCatalog;
 
   @override
@@ -17436,6 +17661,8 @@ class _ProductFormState extends State<ProductForm> {
   final diameter = TextEditingController();
   final note = TextEditingController();
   final initialStock = TextEditingController(text: '0');
+  final _montageDrafts = <int, _MontageDraft>{};
+  final _customMontages = <int>{};
   Uint8List? image;
   String? initialDepotId;
   String? categoryId;
@@ -17511,6 +17738,11 @@ class _ProductFormState extends State<ProductForm> {
   }
 
   bool get isManufactured => widget.kind == ProductKind.manufactured;
+  bool get usesMontages =>
+      widget.initial?.isTubeMontage != true &&
+      widget.catalogType?.supportsMontages == true;
+  bool get showsBaseStock =>
+      !usesMontages || (widget.initial?.initialStock ?? 0) > 0;
   bool get isOther => widget.catalogType == CatalogProductType.other;
   bool get isPerforatedSheet =>
       widget.catalogType == CatalogProductType.perforatedSheet;
@@ -17575,63 +17807,81 @@ class _ProductFormState extends State<ProductForm> {
       message(context, 'Remplissez les champs obligatoires.');
       return;
     }
+    if (usesMontages && widget.initial == null && _montageDrafts.isEmpty) {
+      message(context, 'Sélectionnez au moins une longueur de montage.');
+      return;
+    }
+    final product = Product(
+      id:
+          widget.initial?.id ??
+          DateTime.now().microsecondsSinceEpoch.toString(),
+      name: productName,
+      reference: widget.catalogType != null
+          ? widget.initial?.reference ?? ''
+          : hasStandardMeasurements && widget.initial != null
+          ? widget.initial!.reference
+          : reference.text.trim().isEmpty
+          ? productName
+          : reference.text.trim(),
+      width: widget.initial?.isTubeMontage == true
+          ? widget.initial!.width
+          : usesDimensionFields
+          ? widthMeters
+          : widget.initial?.width ?? 0,
+      lengthMeters: lengthMeters,
+      lengthUnit: isHose ? LengthUnit.meter : lengthUnit,
+      thickness: hasStandardMeasurements
+          ? thicknessMillimetres
+          : widget.initial?.thickness ?? 0,
+      kind: widget.kind,
+      hoseUnit: hoseUnit,
+      metersPerPiece: isHose && hoseUnit == HoseUnit.piece
+          ? lengthMeters
+          : null,
+      diameter: isDiameterBased || isManufactured
+          ? number(diameter.text)
+          : widget.initial?.diameter,
+      diameterIsExternal: widget.initial?.diameterIsExternal ?? true,
+      diameterCalculatedFromDimensions:
+          widget.initial?.diameterCalculatedFromDimensions ?? false,
+      parentProductId: widget.initial?.parentProductId,
+      initialStock: showsBaseStock ? int.parse(initialStock.text) : 0,
+      initialDepotId: initialDepotId ?? 'general-depot',
+      material: isHose
+          ? widget.initial?.material ?? MaterialType.pvc
+          : material,
+      productionInput: isOther
+          ? false
+          : (usesDimensionFields
+                ? productionInput
+                : widget.initial?.productionInput),
+      productionOutput: isOther
+          ? false
+          : (usesDimensionFields
+                ? productionOutput
+                : widget.initial?.productionOutput),
+      catalogType: widget.catalogType,
+      note: isOther ? note.text.trim() : widget.initial?.note,
+      stockUnit: isOther
+          ? stockUnit
+          : widget.initial?.stockUnit ?? InventoryUnit.piece,
+      image: image,
+    );
     Navigator.pop(
       context,
       ProductCreation(
         categoryId: category.id,
         modelId: modelId,
-        product: Product(
-          id:
-              widget.initial?.id ??
-              DateTime.now().microsecondsSinceEpoch.toString(),
-          name: productName,
-          reference: widget.catalogType != null
-              ? widget.initial?.reference ?? ''
-              : hasStandardMeasurements && widget.initial != null
-              ? widget.initial!.reference
-              : reference.text.trim().isEmpty
-              ? productName
-              : reference.text.trim(),
-          width: usesDimensionFields ? widthMeters : widget.initial?.width ?? 0,
-          lengthMeters: lengthMeters,
-          lengthUnit: isHose ? LengthUnit.meter : lengthUnit,
-          thickness: hasStandardMeasurements
-              ? thicknessMillimetres
-              : widget.initial?.thickness ?? 0,
-          kind: widget.kind,
-          hoseUnit: hoseUnit,
-          metersPerPiece: isHose && hoseUnit == HoseUnit.piece
-              ? lengthMeters
-              : null,
-          diameter: isDiameterBased || isManufactured
-              ? number(diameter.text)
-              : widget.initial?.diameter,
-          diameterIsExternal: widget.initial?.diameterIsExternal ?? true,
-          diameterCalculatedFromDimensions:
-              widget.initial?.diameterCalculatedFromDimensions ?? false,
-          parentProductId: widget.initial?.parentProductId,
-          initialStock: int.parse(initialStock.text),
-          initialDepotId: initialDepotId ?? 'general-depot',
-          material: isHose
-              ? widget.initial?.material ?? MaterialType.pvc
-              : material,
-          productionInput: isOther
-              ? false
-              : (usesDimensionFields
-                    ? productionInput
-                    : widget.initial?.productionInput),
-          productionOutput: isOther
-              ? false
-              : (usesDimensionFields
-                    ? productionOutput
-                    : widget.initial?.productionOutput),
-          catalogType: widget.catalogType,
-          note: isOther ? note.text.trim() : widget.initial?.note,
-          stockUnit: isOther
-              ? stockUnit
-              : widget.initial?.stockUnit ?? InventoryUnit.piece,
-          image: image,
-        ),
+        product: product,
+        montages: [
+          for (final entry in _montageDrafts.entries)
+            _tubeMontageProduct(
+              product,
+              entry.key,
+              int.parse(entry.value.quantity),
+              entry.value.depotId ?? 'general-depot',
+            ),
+        ],
       ),
     );
   }
@@ -17739,11 +17989,22 @@ class _ProductFormState extends State<ProductForm> {
               ),
             ],
             const SizedBox(height: 14),
-            _FormSection(
-              title: 'Stock de départ',
-              icon: _WorkspaceIcons.stock,
-              child: _initialInventory(),
-            ),
+            if (usesMontages) ...[
+              _FormSection(
+                title: 'Montages et stock de départ',
+                icon: Icons.straighten_rounded,
+                child: _montageFields(),
+              ),
+              if (showsBaseStock) const SizedBox(height: 14),
+            ],
+            if (showsBaseStock)
+              _FormSection(
+                title: usesMontages
+                    ? 'Stock existant sans montage'
+                    : 'Stock de départ',
+                icon: _WorkspaceIcons.stock,
+                child: _initialInventory(),
+              ),
             const SizedBox(height: 18),
             _FormSubmit(onPressed: save, label: 'Enregistrer le produit'),
           ],
@@ -17846,6 +18107,7 @@ class _ProductFormState extends State<ProductForm> {
         units: LengthUnit.values,
         unitLabel: (value) => value.label,
         onUnitChanged: (value) => widthUnit = value,
+        locked: widget.initial?.isTubeMontage == true,
       ),
       second: _dimensionInput(
         controller: length,
@@ -17879,12 +18141,14 @@ class _ProductFormState extends State<ProductForm> {
     required List<T> units,
     required String Function(T) unitLabel,
     required ValueChanged<T> onUnitChanged,
+    bool locked = false,
   }) => Row(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       Expanded(
         child: TextFormField(
           controller: controller,
+          readOnly: locked,
           onChanged: (_) => setState(() {}),
           decoration: InputDecoration(labelText: label),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -17901,9 +18165,11 @@ class _ProductFormState extends State<ProductForm> {
             for (final value in units)
               DropdownMenuItem(value: value, child: Text(unitLabel(value))),
           ],
-          onChanged: (value) {
-            if (value != null) setState(() => onUnitChanged(value));
-          },
+          onChanged: locked
+              ? null
+              : (value) {
+                  if (value != null) setState(() => onUnitChanged(value));
+                },
         ),
       ),
     ],
@@ -18026,6 +18292,105 @@ class _ProductFormState extends State<ProductForm> {
     ),
   );
 
+  Widget _montageFields() {
+    final saved = {
+      for (final montage in widget.existingMontages)
+        (montage.width * 1000).round(): montage,
+    };
+    final options = {
+      ..._standardTubeMontages,
+      ..._customMontages,
+      ...saved.keys,
+    };
+    final lengths = options.toList()..sort();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Choisissez une ou plusieurs longueurs de montage.'),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            for (final length in lengths)
+              FilterChip(
+                label: Text(_montageLabel(length)),
+                selected:
+                    saved.containsKey(length) ||
+                    _montageDrafts.containsKey(length),
+                onSelected: saved.containsKey(length)
+                    ? null
+                    : (selected) {
+                        setState(() {
+                          if (selected) {
+                            _montageDrafts[length] = _MontageDraft();
+                          } else {
+                            _montageDrafts.remove(length);
+                          }
+                        });
+                      },
+              ),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final length = await _askMontageLength(context, options);
+                if (length == null || !mounted) return;
+                setState(() {
+                  _customMontages.add(length);
+                  _montageDrafts[length] = _MontageDraft();
+                });
+              },
+              icon: const Icon(Icons.add),
+              label: const Text('Ajouter un montage'),
+            ),
+          ],
+        ),
+        for (final length in lengths)
+          if (_montageDrafts[length] case final draft?)
+            Padding(
+              key: ValueKey(length),
+              padding: const EdgeInsets.only(top: 12),
+              child: _FormPair(
+                first: TextFormField(
+                  initialValue: draft.quantity,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  decoration: InputDecoration(
+                    labelText:
+                        'Stock initial · ${_montageLabel(length)} (pièces)',
+                  ),
+                  onChanged: (value) => draft.quantity = value,
+                  validator: (value) {
+                    final count = int.tryParse(value ?? '');
+                    return count == null ||
+                            count < 0 ||
+                            count > 9007199254740991
+                        ? 'Indiquez une quantité valide.'
+                        : null;
+                  },
+                ),
+                second: LiquidSelectFormField<String>(
+                  initialValue: draft.depotId,
+                  decoration: const InputDecoration(labelText: 'Dépôt'),
+                  items: [
+                    for (final depot in widget.depots)
+                      DropdownMenuItem(
+                        value: depot.id,
+                        child: Text(depot.name),
+                      ),
+                  ],
+                  onChanged: (value) => draft.depotId = value,
+                  validator: (value) =>
+                      (int.tryParse(draft.quantity) ?? 0) > 0 && value == null
+                      ? 'Choisissez un dépôt.'
+                      : null,
+                ),
+              ),
+            ),
+      ],
+    );
+  }
+
   List<Widget> _classificationFields() {
     final category = selectedCategory;
     final models = category?.models ?? const <ProductModel>[];
@@ -18044,7 +18409,7 @@ class _ProductFormState extends State<ProductForm> {
             for (final item in _categories)
               DropdownMenuItem(value: item.id, child: Text(item.name)),
           ],
-          onChanged: _categories.isEmpty
+          onChanged: widget.lockClassification || _categories.isEmpty
               ? null
               : (value) => setState(() {
                   categoryId = value;
@@ -18066,7 +18431,7 @@ class _ProductFormState extends State<ProductForm> {
             for (final model in models)
               DropdownMenuItem(value: model.id, child: Text(model.name)),
           ],
-          onChanged: models.isEmpty
+          onChanged: widget.lockClassification || models.isEmpty
               ? null
               : (value) => setState(() => modelId = value),
           validator: (_) => null,
@@ -18654,7 +19019,14 @@ class _SaleFormState extends State<SaleForm> {
         ),
         if (openedProductFamily case final product?)
           ProductPicker(
-            products: derivedFrom(product),
+            products: [
+              if (product.catalogType?.supportsMontages == true &&
+                  widget.depots.any(
+                    (depot) => widget.available(product.id, depot.id) > 0,
+                  ))
+                product,
+              ...derivedFrom(product),
+            ],
             selected: productId == null ? <String>{} : {productId!},
             onTap: chooseProduct,
           ),
@@ -19555,13 +19927,21 @@ class _MachineFormState extends State<MachineForm> {
     super.dispose();
   }
 
-  List<Product> get manufacturedProducts => widget.products
-      .where(
-        (product) =>
-            product.isManufacturedTemplate ||
-            product.id == widget.initial?.outputId,
-      )
-      .toList();
+  List<Product> get manufacturedProducts {
+    final tubesWithMontages = {
+      if (temporary)
+        for (final product in widget.products)
+          if (product.isTubeMontage) product.parentProductId!,
+    };
+    return [
+      for (final product in widget.products)
+        if (product.id == widget.initial?.outputId ||
+            (temporary && product.isTubeMontage) ||
+            (product.isManufacturedTemplate &&
+                !tubesWithMontages.contains(product.id)))
+          product,
+    ];
+  }
 
   List<Product> get temporaryMaterials => widget.products
       .where(
@@ -19571,7 +19951,7 @@ class _MachineFormState extends State<MachineForm> {
             (widget.categories
                 .where((category) => category.id == categoryId)
                 .expand((category) => category.productIds)
-                .contains(product.id)),
+                .contains(_catalogMembershipId(product))),
       )
       .toList();
 
@@ -19648,6 +20028,8 @@ class _MachineFormState extends State<MachineForm> {
         'photo de chaque exemplaire',
       if (categoryId == null) 'catégorie',
       if (outputId == null) 'produit fabriqué',
+      if (temporary && _tubeMontages(widget.products, outputId).isNotEmpty)
+        'montage fabriqué',
       if (!temporary && operators.isEmpty) 'opérateur',
       if (temporary && deadline == null) 'date de fin',
       if (temporary && (int.tryParse(plannedPieces.text) ?? 0) <= 0)
@@ -19743,8 +20125,14 @@ class _MachineFormState extends State<MachineForm> {
                   ),
                 ],
                 selected: {temporary},
-                onSelectionChanged: (value) =>
-                    setState(() => temporary = value.first),
+                onSelectionChanged: (value) => setState(() {
+                  temporary = value.first;
+                  if (!manufacturedProducts.any(
+                    (item) => item.id == outputId,
+                  )) {
+                    outputId = null;
+                  }
+                }),
               ),
             const SizedBox(height: 14),
             TextFormField(
@@ -20389,6 +20777,7 @@ class _StartOperationState extends State<StartOperation> {
   final hopper = TextEditingController();
   String? productId;
   String? depotId;
+  String? montageId;
   @override
   void initState() {
     super.initState();
@@ -20398,6 +20787,7 @@ class _StartOperationState extends State<StartOperation> {
     hopper.text = initial.hopperPieces?.toString() ?? '';
     productId = initial.productId;
     depotId = initial.sourceDepotId;
+    montageId = initial.outputProductId;
   }
 
   @override
@@ -20413,7 +20803,12 @@ class _StartOperationState extends State<StartOperation> {
             product.id == widget.initial?.productId ||
             (product.canBeUsedInMachine &&
                 product.id != widget.machine.outputId &&
-                (widget.category?.productIds.contains(product.id) ?? false)),
+                !(product.isTubeMontage &&
+                    product.parentProductId == widget.machine.outputId) &&
+                (widget.category?.productIds.contains(
+                      _catalogMembershipId(product),
+                    ) ??
+                    false)),
       )
       .toList();
 
@@ -20424,7 +20819,20 @@ class _StartOperationState extends State<StartOperation> {
     return null;
   }
 
+  List<Product> get montages =>
+      _tubeMontages(widget.products, widget.machine.outputId);
+  String? get selectedMontage {
+    final options = montages;
+    if (options.any((item) => item.id == montageId)) return montageId;
+    return options.length == 1 ? options.single.id : null;
+  }
+
   void start() {
+    final montage = selectedMontage;
+    if (montages.isNotEmpty && montage == null) {
+      message(context, 'Choisissez le montage à fabriquer.');
+      return;
+    }
     final n = int.tryParse(pieces.text);
     final h = int.tryParse(hopper.text);
     if (n == null ||
@@ -20453,6 +20861,9 @@ class _StartOperationState extends State<StartOperation> {
         machineUnitNumber: widget.unitNumber,
         hopperPieces: widget.machine.type == MachineType.roulage ? h : null,
         startedAt: widget.initial?.startedAt ?? DateTime.now(),
+        outputProductId:
+            montage ??
+            (montages.isEmpty ? widget.initial?.outputProductId : null),
         externalProduction: widget.initial?.externalProduction ?? false,
       ),
     );
@@ -20507,6 +20918,24 @@ class _StartOperationState extends State<StartOperation> {
           ),
         ),
         const SizedBox(height: 14),
+        if (montages.isNotEmpty) ...[
+          LiquidSelectFormField<String>(
+            initialValue: selectedMontage,
+            decoration: const InputDecoration(
+              labelText: 'Montage à fabriquer *',
+              prefixIcon: Icon(Icons.straighten_rounded),
+            ),
+            items: [
+              for (final montage in montages)
+                DropdownMenuItem(
+                  value: montage.id,
+                  child: Text(_montageLabel((montage.width * 1000).round())),
+                ),
+            ],
+            onChanged: (value) => setState(() => montageId = value),
+          ),
+          const SizedBox(height: 14),
+        ],
         if (categoryProducts.isEmpty)
           const Text(
             'Cette catégorie ne contient encore aucun produit.',

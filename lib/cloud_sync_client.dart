@@ -20,6 +20,10 @@ class CloudSyncStockUnitsUpgradeRequired implements Exception {
   const CloudSyncStockUnitsUpgradeRequired();
 }
 
+class CloudSyncDepotNotesUpgradeRequired implements Exception {
+  const CloudSyncDepotNotesUpgradeRequired();
+}
+
 abstract interface class CloudSyncClient {
   String? get accountId;
   Future<CloudWorkshop> read(String account, {String? knownRevision});
@@ -46,6 +50,7 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     required String productId,
     required String depotId,
     String? machineId,
+    String? beneficiary,
     required int pieces,
     required List<String> photos,
   }) async {
@@ -57,6 +62,7 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
             'p_product': productId,
             'p_depot': depotId,
             'p_machine': machineId,
+            'p_beneficiary': ?beneficiary,
             'p_pieces': pieces,
             'p_photos': photos,
           },
@@ -118,10 +124,10 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
   Future<CloudWorkshop> read(String account, {String? knownRevision}) async {
     try {
       return _parseWorkshop(
-        await _client.rpc(
-          'read_forage_sync',
-          params: {'p_account': account, 'p_known_revision': knownRevision},
-        ),
+        await _syncRpc('read_forage_sync', {
+          'p_account': account,
+          'p_known_revision': knownRevision,
+        }),
       );
     } on PostgrestException catch (error) {
       if (error.code == '42501') throw const CloudSyncAccessDenied();
@@ -171,15 +177,46 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     String? expectedRevision,
     SyncSnapshot payload,
   ) async {
-    final response = await _client.rpc(
+    final response = await _syncRpc(
       'write_forage_sync',
-      params: {
+      {
         'p_account': account,
         'p_expected_revision': expectedRevision,
         'p_snapshot': payload,
       },
+      needsDepotNotes:
+          payload['depots']?.any((depot) => depot['note'] is String) ?? false,
     );
     return response == null ? null : _parseWorkshop(response);
+  }
+
+  Future<dynamic> _syncRpc(
+    String name,
+    Map<String, dynamic> params, {
+    bool needsDepotNotes = false,
+  }) async {
+    try {
+      return await _client.rpc(
+        name,
+        params: {
+          ...params,
+          'p_include_depot_notes': true,
+          'p_include_consumption_beneficiaries': true,
+        },
+      );
+    } on PostgrestException catch (error) {
+      if (error.code != 'PGRST202') rethrow;
+    }
+    try {
+      return await _client.rpc(
+        name,
+        params: {...params, 'p_include_depot_notes': true},
+      );
+    } on PostgrestException catch (error) {
+      if (error.code != 'PGRST202') rethrow;
+      if (needsDepotNotes) throw const CloudSyncDepotNotesUpgradeRequired();
+      return await _client.rpc(name, params: params);
+    }
   }
 
   CloudWorkshop _parseWorkshop(Object? response) {

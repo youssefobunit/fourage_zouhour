@@ -18,7 +18,7 @@ class CatalogFamiliesPage extends StatefulWidget {
   final Future<void> Function(ProductCategory) onEditCategory;
   final List<Product> Function()? loadProducts;
   final Future<void> Function(String, ProductModel)? onSaveModel;
-  final Future<void> Function(ProductCategory, ProductModel)? onAddProduct;
+  final Future<Product?> Function(ProductCategory, ProductModel?)? onAddProduct;
 
   @override
   State<CatalogFamiliesPage> createState() => _CatalogFamiliesPageState();
@@ -44,7 +44,7 @@ class _CatalogFamiliesPageState extends State<CatalogFamiliesPage> {
           category: category,
           initial: model,
           products: products,
-          onAddProduct: model == null || widget.onAddProduct == null
+          onAddProduct: !widget.admin || widget.onAddProduct == null
               ? null
               : () => widget.onAddProduct!(category, model),
         ),
@@ -104,9 +104,8 @@ class _CatalogFamiliesPageState extends State<CatalogFamiliesPage> {
                           TextButton.icon(
                             icon: const Icon(PhosphorIconsRegular.pencilSimple),
                             label: const Text('Modifier la catégorie'),
-                            onPressed: () => refreshAfter(
-                              widget.onEditCategory(category),
-                            ),
+                            onPressed: () =>
+                                refreshAfter(widget.onEditCategory(category)),
                           ),
                         ],
                       ),
@@ -136,12 +135,17 @@ class _CatalogFamiliesPageState extends State<CatalogFamiliesPage> {
                                   onPressed: widget.onAddProduct == null
                                       ? null
                                       : () async {
-                                          await widget.onAddProduct!(category, model);
+                                          await widget.onAddProduct!(
+                                            category,
+                                            model,
+                                          );
                                           if (mounted) setState(() {});
                                         },
                                 ),
                                 TextButton.icon(
-                                  icon: const Icon(PhosphorIconsRegular.pencilSimple),
+                                  icon: const Icon(
+                                    PhosphorIconsRegular.pencilSimple,
+                                  ),
                                   label: const Text('Modifier le modèle'),
                                   onPressed: () => editModel(category, model),
                                 ),
@@ -176,7 +180,7 @@ class _CatalogModelEditor extends StatefulWidget {
   final ProductCategory category;
   final ProductModel? initial;
   final List<Product> products;
-  final Future<void> Function()? onAddProduct;
+  final Future<Product?> Function()? onAddProduct;
 
   @override
   State<_CatalogModelEditor> createState() => _CatalogModelEditorState();
@@ -186,6 +190,7 @@ class _CatalogModelEditorState extends State<_CatalogModelEditor> {
   final _form = GlobalKey<FormState>();
   late final _name = TextEditingController(text: widget.initial?.name);
   late Set<String> _members = {...?widget.initial?.productIds};
+  final _addedProducts = <String, String>{};
   late Uint8List? _image = widget.initial?.image;
 
   Future<void> _pickImage() async {
@@ -214,6 +219,17 @@ class _CatalogModelEditorState extends State<_CatalogModelEditor> {
     );
   }
 
+  Future<MapEntry<String, String>?> _addProduct() async {
+    final product = await widget.onAddProduct!();
+    if (product == null || !mounted) return null;
+    final entry = MapEntry(product.id, product.displayReference);
+    setState(() {
+      _addedProducts[entry.key] = entry.value;
+      _members.add(entry.key);
+    });
+    return entry;
+  }
+
   @override
   Widget build(BuildContext context) {
     final category = widget.category;
@@ -221,6 +237,7 @@ class _CatalogModelEditorState extends State<_CatalogModelEditor> {
     final options = {
       for (final product in widget.products)
         if (members.contains(product.id)) product.id: product.displayReference,
+      ..._addedProducts,
     };
     return FormShell(
       icon: PhosphorIconsRegular.stack,
@@ -257,23 +274,31 @@ class _CatalogModelEditorState extends State<_CatalogModelEditor> {
               },
             ),
             const SizedBox(height: 12),
-            ImageInput(bytes: _image, label: 'Photo du modèle (facultative)', onTap: _pickImage),
+            ImageInput(
+              bytes: _image,
+              label: 'Photo du modèle (facultative)',
+              onTap: _pickImage,
+            ),
             if (_image != null)
               TextButton.icon(
                 onPressed: () => setState(() => _image = null),
                 icon: const Icon(Icons.delete_outline_rounded),
                 label: const Text('Retirer la photo'),
               ),
-            if (options.isNotEmpty) ...[
+            if (options.isNotEmpty || widget.onAddProduct != null) ...[
               const SizedBox(height: 8),
               SearchChoiceField(
                 label: 'Produits du modèle',
                 options: options,
                 selected: _members,
                 multiple: true,
+                onAddOption: widget.onAddProduct == null ? null : _addProduct,
                 onChanged: (ids) => setState(() {
                   _members = {
-                    ..._members.difference(options.keys.toSet()),
+                    ..._members.difference({
+                      ...options.keys,
+                      ..._addedProducts.keys,
+                    }),
                     ...ids,
                   };
                 }),
@@ -281,21 +306,6 @@ class _CatalogModelEditorState extends State<_CatalogModelEditor> {
               const SizedBox(height: 8),
               const Text(
                 'Les produits sélectionnés sont déplacés vers ce modèle.',
-              ),
-            ],
-            if (widget.onAddProduct != null) ...[
-              const SizedBox(height: 8),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton.icon(
-                  onPressed: () async {
-                    final navigator = Navigator.of(context);
-                    await widget.onAddProduct!();
-                    if (mounted) navigator.pop();
-                  },
-                  icon: const Icon(Icons.add),
-                  label: const Text('Ajouter un nouveau produit à ce modèle'),
-                ),
               ),
             ],
             const SizedBox(height: 16),
@@ -515,13 +525,13 @@ List<_CatalogGroup> _catalogGroups(
       groups.add(
         _CatalogGroup('', 'Sans catégorie', [
           _CatalogSection(
-          ProductCategory(
-            id: '',
-            name: 'Sans catégorie',
-            productIds: const [],
-            image: Uint8List(0),
-          ),
-          loose,
+            ProductCategory(
+              id: '',
+              name: 'Sans catégorie',
+              productIds: const [],
+              image: Uint8List(0),
+            ),
+            loose,
           ),
         ]),
       );
@@ -538,7 +548,9 @@ ProductCategory? _lookupMachineCategory(
   final saved = categories.where((category) => category.id == id).firstOrNull;
   if (saved != null || id != _legacyCategoryId) return saved;
   // Preserve the inputs available to older machines without recreating a row.
-  final classified = categories.expand((category) => category.productIds).toSet();
+  final classified = categories
+      .expand((category) => category.productIds)
+      .toSet();
   return ProductCategory(
     id: id,
     name: 'Sans catégorie',
@@ -589,8 +601,7 @@ class _CatalogStockTotals {
     }
     final parts = [
       for (final unit in InventoryUnit.values)
-        if (totals[unit] case final quantity?)
-          '$quantity ${unit.shortLabel}',
+        if (totals[unit] case final quantity?) '$quantity ${unit.shortLabel}',
     ];
     return 'Stock total : ${parts.isEmpty ? '0' : parts.join(' · ')}';
   }
@@ -632,6 +643,7 @@ class SearchChoiceField extends StatelessWidget {
     required this.onChanged,
     this.multiple = false,
     this.allowClear = true,
+    this.onAddOption,
   });
 
   final String label;
@@ -640,6 +652,7 @@ class SearchChoiceField extends StatelessWidget {
   final ValueChanged<Set<String>> onChanged;
   final bool multiple;
   final bool allowClear;
+  final Future<MapEntry<String, String>?> Function()? onAddOption;
 
   @override
   Widget build(BuildContext context) {
@@ -657,6 +670,7 @@ class SearchChoiceField extends StatelessWidget {
             selected: selected,
             multiple: multiple,
             allowClear: allowClear,
+            onAddOption: onAddOption,
           ),
         );
         if (result != null && context.mounted) onChanged(result);
@@ -681,6 +695,7 @@ class _SearchChoiceDialog extends StatefulWidget {
     required this.selected,
     required this.multiple,
     required this.allowClear,
+    this.onAddOption,
   });
 
   final String label;
@@ -688,6 +703,7 @@ class _SearchChoiceDialog extends StatefulWidget {
   final Set<String> selected;
   final bool multiple;
   final bool allowClear;
+  final Future<MapEntry<String, String>?> Function()? onAddOption;
 
   @override
   State<_SearchChoiceDialog> createState() => _SearchChoiceDialogState();
@@ -695,24 +711,68 @@ class _SearchChoiceDialog extends StatefulWidget {
 
 class _SearchChoiceDialogState extends State<_SearchChoiceDialog> {
   late final selected = {...widget.selected};
+  late final options = {...widget.options};
+  final search = TextEditingController();
+  final scroll = ScrollController();
+  String? newestOption;
+  bool adding = false;
   String query = '';
 
   @override
+  void dispose() {
+    search.dispose();
+    scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> addOption() async {
+    setState(() => adding = true);
+    FocusScope.of(context).unfocus();
+    try {
+      final option = await widget.onAddOption!();
+      if (option == null || !mounted) return;
+      search.clear();
+      setState(() {
+        query = '';
+        options[option.key] = option.value;
+        selected.add(option.key);
+        newestOption = option.key;
+      });
+      if (scroll.hasClients) scroll.jumpTo(0);
+    } finally {
+      if (mounted) setState(() => adding = false);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final matches = widget.options.entries
-        .where((entry) => _searchKey(entry.value).contains(query))
-        .toList();
+    final matches = [
+      if (options[newestOption] case final newest?
+          when _searchKey(newest).contains(query))
+        MapEntry(newestOption!, newest),
+      ...options.entries.where(
+        (entry) =>
+            entry.key != newestOption &&
+            _searchKey(entry.value).contains(query),
+      ),
+    ];
     final scheme = Theme.of(context).colorScheme;
     return AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Text(widget.label),
       content: SizedBox(
         width: 420,
-        height: min(340.0, 66.0 + 56 * max(1, widget.options.length)),
+        height: min(
+          340.0,
+          66.0 +
+              56 * max(1, options.length) +
+              (widget.onAddOption == null ? 0 : 48),
+        ),
         child: Column(
           children: [
             TextField(
-              autofocus: true,
+              controller: search,
+              autofocus: widget.onAddOption == null,
               decoration: const InputDecoration(
                 labelText: 'Rechercher par nom',
                 prefixIcon: Icon(_WorkspaceIcons.search),
@@ -720,10 +780,20 @@ class _SearchChoiceDialogState extends State<_SearchChoiceDialog> {
               onChanged: (value) => setState(() => query = _searchKey(value)),
             ),
             const SizedBox(height: 8),
+            if (widget.onAddOption != null)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  onPressed: adding ? null : addOption,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Ajouter un produit'),
+                ),
+              ),
             Expanded(
               child: matches.isEmpty
                   ? const Center(child: Text('Aucun résultat'))
                   : ListView.builder(
+                      controller: scroll,
                       itemCount: matches.length,
                       itemBuilder: (context, index) {
                         final entry = matches[index];
