@@ -635,7 +635,6 @@ class _LiquidTapTargetState extends State<_LiquidTapTarget>
     vsync: this,
     value: _restingPressure,
   );
-
   @override
   void didUpdateWidget(covariant _LiquidTapTarget oldWidget) {
     super.didUpdateWidget(oldWidget);

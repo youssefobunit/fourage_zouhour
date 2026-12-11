@@ -1,0 +1,180 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart' hide MaterialType;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:forage/main.dart';
+import 'package:forage/workspace_assistant_client.dart';
+
+import 'atelier_glass_test.dart' show testLiquidStage;
+
+Stream<List<int>> _events(List<Object> events) => Stream.fromIterable([
+  for (final byte in utf8.encode(
+    [
+      for (final event in events)
+        'data: ${event == '[DONE]' ? event : jsonEncode(event)}\r\n\r\n',
+    ].join(),
+  ))
+    [byte],
+]);
+
+Map<String, Object?> _chunk(Map<String, Object?> delta, [String? finish]) => {
+  'choices': [
+    {'delta': delta, 'finish_reason': finish},
+  ],
+};
+
+void main() {
+  test(
+    'streams only the reply and reconstructs fragmented tool calls',
+    () async {
+      final result = await decodeWorkspaceAssistant(
+        _events([
+          _chunk({
+            'content': 'أهلاً',
+            'reasoning_content': 'private reasoning',
+          }),
+          _chunk({
+            'tool_calls': [
+              {
+                'index': 0,
+                'function': {
+                  'name': 'find_workspace',
+                  'arguments': '{"query":"',
+                },
+              },
+            ],
+          }),
+          _chunk({
+            'tool_calls': [
+              {
+                'index': 0,
+                'function': {'arguments': 'BENT-001","open":true}'},
+              },
+            ],
+          }),
+          _chunk({}, 'tool_calls'),
+          '[DONE]',
+        ]),
+      ).toList();
+      expect(result, hasLength(2));
+      expect((result.first as WorkspaceAssistantText).text, 'أهلاً');
+      final tool = result.last as WorkspaceAssistantTool;
+      expect(tool.name, 'find_workspace');
+      expect(tool.arguments, {'query': 'BENT-001', 'open': true});
+    },
+  );
+
+  test('an interrupted stream cannot deliver a navigation tool', () async {
+    await expectLater(
+      decodeWorkspaceAssistant(
+        _events([
+          _chunk({
+            'tool_calls': [
+              {
+                'index': 0,
+                'function': {
+                  'name': 'find_workspace',
+                  'arguments': '{"query":"BENT-001","open":true}',
+                },
+              },
+            ],
+          }),
+        ]),
+      ),
+      emitsError(isA<FormatException>()),
+    );
+  });
+
+  testWidgets(
+    'opens a product by reference and reads its depot stock offline',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final user = AppUser(
+        id: 'stock-user',
+        username: 'stock.user',
+        fullName: 'Stock User',
+        password: '',
+        role: UserRole.operator,
+        allowedPages: {AppPage.dashboard, AppPage.stock, AppPage.products},
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: atelierTheme(),
+          builder: testLiquidStage,
+          home: ForageHome(
+            user: user,
+            users: [user],
+            database: _LocalWorkshop(),
+            onUserAdded: (user) async => user,
+            onUserUpdated: (_) async {},
+            onLogout: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> ask(String question) async {
+        await tester.enterText(find.byType(TextField).last, question);
+        await tester.tap(find.byTooltip('Envoyer'));
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(find.byTooltip('Assistant FORAGE'));
+      await tester.pumpAndSettle();
+      await ask('Stock de BENT-001 dans Zone 1');
+      expect(find.textContaining('Stock disponible : 7 kg'), findsOneWidget);
+      await ask('فتح ليا BENT-001');
+      expect(find.byType(ProductDetailsPage), findsOneWidget);
+
+      Navigator.of(tester.element(find.byType(ProductDetailsPage))).pop();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Assistant FORAGE'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ouvre les dépôts'));
+      await tester.pumpAndSettle();
+      expect(find.byType(DepotsPage), findsOneWidget);
+    },
+  );
+}
+
+class _LocalWorkshop extends AppDatabase {
+  @override
+  Future<double> meterRate() async => 7;
+
+  @override
+  Future<WorkshopData> loadWorkshop() async => const WorkshopData(
+    products: [
+      Product(
+        id: 'bentonite',
+        name: 'Bentonite API',
+        reference: 'BENT-001',
+        width: 0,
+        lengthMeters: 0,
+        lengthUnit: LengthUnit.meter,
+        thickness: 0,
+        kind: ProductKind.standard,
+        catalogType: CatalogProductType.other,
+        stockUnit: InventoryUnit.kilogram,
+        initialStock: 7,
+        initialDepotId: 'zone-1',
+        material: MaterialType.steel,
+      ),
+    ],
+    depots: [Depot(id: 'zone-1', name: 'Zone 1')],
+    categories: [],
+    catalogFamilies: [],
+    machines: [],
+    operations: [],
+    stockAdditions: [],
+    suppliers: [],
+    clients: [],
+    competitors: [],
+    transactionPayments: [],
+    sales: [],
+    stockTransfers: [],
+    saleReturns: [],
+    payments: [],
+    received: {},
+  );
+}

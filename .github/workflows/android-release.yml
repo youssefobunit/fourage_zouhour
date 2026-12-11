@@ -36,7 +36,18 @@ jobs:
           FORAGE_KEY_PASSWORD: ${{ secrets.FORAGE_KEY_PASSWORD }}
           FORAGE_KEY_ALIAS: ${{ secrets.FORAGE_KEY_ALIAS }}
         run: |
-          echo "$FORAGE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/forage-release.jks"
+          if [[ -z "$FORAGE_KEYSTORE_BASE64" || -z "$FORAGE_STORE_PASSWORD" || -z "$FORAGE_KEY_PASSWORD" || -z "$FORAGE_KEY_ALIAS" ]]; then
+            echo '::error::Android signing secrets are incomplete. Configure FORAGE_KEYSTORE_BASE64, FORAGE_STORE_PASSWORD, FORAGE_KEY_PASSWORD and FORAGE_KEY_ALIAS.'
+            exit 1
+          fi
+          if ! printf '%s' "$FORAGE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/forage-release.jks"; then
+            echo '::error::FORAGE_KEYSTORE_BASE64 is not valid Base64.'
+            exit 1
+          fi
+          if ! keytool -list -keystore "$RUNNER_TEMP/forage-release.jks" -storepass "$FORAGE_STORE_PASSWORD" -alias "$FORAGE_KEY_ALIAS" >/dev/null 2>&1; then
+            echo '::error::The Android keystore secret cannot be opened. Re-encode the original .jks file and verify its password and alias.'
+            exit 1
+          fi
           cat > "$RUNNER_TEMP/forage-signing.properties" <<EOF
           storeFile=$RUNNER_TEMP/forage-release.jks
           storePassword=$FORAGE_STORE_PASSWORD
