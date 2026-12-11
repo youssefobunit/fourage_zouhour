@@ -3979,8 +3979,9 @@ class AppDatabase {
         where: 'id = ? AND finished_at = ?',
         whereArgs: [operation.id, operation.finishedAt!.millisecondsSinceEpoch],
       );
-      if (changed != 1)
+      if (changed != 1) {
         throw StateError('Cette opération a changé. Rouvrez-la.');
+      }
     });
   }
 
@@ -6686,8 +6687,9 @@ class _ForageHomeState extends State<ForageHome> {
               ],
             );
             _stockPartnerRevision.value++;
-            if (widget.database.cloudSync != null)
+            if (widget.database.cloudSync != null) {
               unawaited(_synchronizeWorkshop());
+            }
           },
         ),
       ),
@@ -7321,11 +7323,12 @@ class _ForageHomeState extends State<ForageHome> {
     } on StateError catch (error) {
       if (mounted) message(context, error.message);
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         message(
           context,
           'Correction indisponible. Vérifiez la connexion et réessayez.',
         );
+      }
     } finally {
       _openingValidationEditor = false;
     }

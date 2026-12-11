@@ -603,7 +603,6 @@ class _LiquidTapTarget extends StatefulWidget {
     this.radius = 21,
     this.selected = false,
     this.idleOpacity = .91,
-    this.selectedOpacity = 1,
   });
 
   final VoidCallback onTap;
@@ -612,7 +611,6 @@ class _LiquidTapTarget extends StatefulWidget {
   final double radius;
   final bool selected;
   final double idleOpacity;
-  final double selectedOpacity;
 
   @override
   State<_LiquidTapTarget> createState() => _LiquidTapTargetState();
@@ -709,7 +707,7 @@ class _LiquidTapTargetState extends State<_LiquidTapTarget>
           press: pressure,
           accent: widget.accent,
           opacity: widget.selected
-              ? widget.selectedOpacity
+              ? 1
               : ui.lerpDouble(widget.idleOpacity, 1, pressure)!,
           child: child,
         ),
