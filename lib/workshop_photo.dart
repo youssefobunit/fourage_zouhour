@@ -6,15 +6,14 @@ const _transactionPhotoLimit = 10;
 bool _requiresTransactionPhoto(bool? draft, ValidationDraftPhotos? existing) =>
     draft != false || (existing?.count ?? 0) > 0;
 
-String _transactionPhotoRequired(bool allowGallery) => allowGallery
-    ? 'Ajoutez au moins une photo.'
-    : 'Prenez au moins une photo avec la caméra.';
+const _transactionPhotoRequired = 'Prenez au moins une photo avec la caméra.';
 
 class _TransactionPhotoInput extends StatefulWidget {
   const _TransactionPhotoInput({
     required this.images,
     required this.count,
-    required this.allowGallery,
+    required this.cloud,
+    required this.purpose,
     required this.showPreviews,
     required this.onAdd,
     required this.onRemove,
@@ -22,7 +21,8 @@ class _TransactionPhotoInput extends StatefulWidget {
 
   final List<Uint8List> images;
   final int count;
-  final bool allowGallery;
+  final CloudSyncClient? cloud;
+  final _PhonePhotoPurpose purpose;
   final bool showPreviews;
   final ValueChanged<Uint8List> onAdd;
   final ValueChanged<int> onRemove;
@@ -41,11 +41,11 @@ class _TransactionPhotoInputState extends State<_TransactionPhotoInput> {
     }
     setState(() => _picking = true);
     try {
-      final source = widget.allowGallery
-          ? await _chooseWorkshopPhotoSource(context)
-          : ImageSource.camera;
-      if (source == null || !mounted) return;
-      final photo = await _pickWorkshopPhoto(context, source);
+      final photo = await _captureFormPhoto(
+        context,
+        widget.cloud,
+        widget.purpose,
+      );
       if (photo != null && mounted && widget.count < _transactionPhotoLimit) {
         widget.onAdd(photo);
       }
@@ -56,14 +56,14 @@ class _TransactionPhotoInputState extends State<_TransactionPhotoInput> {
 
   @override
   Widget build(BuildContext context) {
-    final action = widget.allowGallery
-        ? 'Ajouter une photo'
+    final action = Platform.isWindows
+        ? 'Photographier par QR'
         : 'Prendre une photo';
     return MultiImageInput(
       images: widget.images,
       label: '$action (${widget.count}/$_transactionPhotoLimit)',
-      icon: widget.allowGallery
-          ? PhosphorIconsRegular.paperclip
+      icon: Platform.isWindows
+          ? Icons.qr_code_rounded
           : PhosphorIconsRegular.camera,
       showPreviews: widget.showPreviews,
       onPreview: widget.showPreviews

@@ -19,11 +19,13 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:image/image.dart' as image;
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:path/path.dart' show join;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import 'package:printing/printing.dart';
+import 'package:qr/qr.dart';
 import 'package:sqflite/sqflite.dart' as sqflite;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:cryptography/cryptography.dart';
@@ -53,6 +55,7 @@ part 'validation_editing.dart';
 part 'workshop_sync.dart';
 part 'workshop_notifications.dart';
 part 'workshop_photo.dart';
+part 'phone_photo.dart';
 part 'tube_montage.dart';
 part 'workspace_search.dart';
 part 'workspace_assistant.dart';
@@ -3790,6 +3793,55 @@ class AppDatabase {
       (await _database).insert('suppliers', _supplierToRow(supplier));
   Future<void> insertClient(Client client) async =>
       (await _database).insert('clients', _clientToRow(client));
+  Future<void> updateSupplier(Supplier supplier) async =>
+      (await _database).update(
+        'suppliers',
+        _supplierToRow(supplier),
+        where: 'id = ?',
+        whereArgs: [supplier.id],
+      );
+  Future<void> updateClient(Client client) async => (await _database).update(
+    'clients',
+    _clientToRow(client),
+    where: 'id = ?',
+    whereArgs: [client.id],
+  );
+  Future<void> deleteSupplier(String id) async {
+    final linked = await (await _database).query(
+      'stock_additions',
+      columns: ['id'],
+      where: 'supplier_id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (linked.isNotEmpty) {
+      throw StateError(
+        'Ce fournisseur est lié à des achats. Modifiez sa fiche au lieu de le supprimer.',
+      );
+    }
+    await (await _database).delete(
+      'suppliers',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<void> deleteClient(String id) async {
+    final linked = await (await _database).query(
+      'sales',
+      columns: ['id'],
+      where: 'client_id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (linked.isNotEmpty) {
+      throw StateError(
+        'Ce client est lié à des ventes. Modifiez sa fiche au lieu de le supprimer.',
+      );
+    }
+    await (await _database).delete('clients', where: 'id = ?', whereArgs: [id]);
+  }
+
   Future<void> insertCompetitor(Competitor competitor) async =>
       (await _database).insert('competitors', _competitorToRow(competitor));
   Future<void> insertTransactionPayments({
@@ -6512,6 +6564,7 @@ class _ForageHomeState extends State<ForageHome> {
           depots: depots,
           categories: categories,
           catalogFamilies: catalogFamilies,
+          photoSync: widget.database.cloudSync,
           onManageCatalog: () async {
             await _openCategories(context);
             return categories;
@@ -6546,6 +6599,63 @@ class _ForageHomeState extends State<ForageHome> {
     return item.product;
   }
 
+  bool _scanningPhonePhoto = false;
+
+  VoidCallback? get _photoScannerAction {
+    final cloud = widget.database.cloudSync;
+    final user = widget.user;
+    if ((!Platform.isAndroid && !Platform.isIOS) ||
+        cloud is! SupabaseCloudSyncClient ||
+        cloud.accountId != user.id ||
+        !(user.canWritePage(AppPage.stock) ||
+            user.canWritePage(AppPage.products) ||
+            user.canValidate)) {
+      return null;
+    }
+    return () async {
+      if (_scanningPhonePhoto) return;
+      _scanningPhonePhoto = true;
+      try {
+        await _scanPhonePhoto(cloud);
+      } finally {
+        _scanningPhonePhoto = false;
+      }
+    };
+  }
+
+  Future<void> _scanPhonePhoto(SupabaseCloudSyncClient cloud) async {
+    final id = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const _PhonePhotoScanner()),
+    );
+    if (id == null || !mounted) return;
+    final String? name;
+    try {
+      name = await cloud.sendPhonePhoto(id);
+    } catch (_) {
+      if (mounted) {
+        message(context, 'Vérification du QR impossible. Réessayez.');
+      }
+      return;
+    }
+    if (!mounted) return;
+    final purpose = _PhonePhotoPurpose.values
+        .where((value) => value.name == name)
+        .firstOrNull;
+    if (purpose == null) {
+      return message(
+        context,
+        'QR expiré, déjà utilisé ou associé à un autre compte.',
+      );
+    }
+    final sent = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) =>
+            _PhonePhotoSender(cloud: cloud, id: id, purpose: purpose),
+      ),
+    );
+    if (sent == true && mounted) message(context, 'Photo envoyée au PC.');
+  }
+
   Future<void> addStock({String? initialProductId}) async {
     if (!widget.user.canWritePage(AppPage.stock)) {
       return forbidden('Seul l’administrateur peut ajouter du stock.');
@@ -6562,7 +6672,7 @@ class _ForageHomeState extends State<ForageHome> {
           suppliers: suppliers,
           onAddSupplier: addSupplier,
           canPreviewAttachments: widget.user.isAdmin,
-          allowGallery: widget.user.isDeveloper,
+          photoSync: widget.database.cloudSync,
           initialProductId: initialProductId,
         ),
       ),
@@ -6675,7 +6785,7 @@ class _ForageHomeState extends State<ForageHome> {
           available: depotStock,
           onAddClient: addClient,
           canPreviewAttachments: widget.user.isAdmin,
-          allowGallery: widget.user.isDeveloper,
+          photoSync: widget.database.cloudSync,
         ),
       ),
     );
@@ -7886,7 +7996,7 @@ class _ForageHomeState extends State<ForageHome> {
             ? addSupplier
             : null,
         canPreviewAttachments: widget.user.isAdmin,
-        allowGallery: widget.user.isDeveloper,
+        photoSync: widget.database.cloudSync,
         initialDraft: widget.database._stockAdditionFromRow(draft.row),
         existingPhotos: draft.attachments,
       ),
@@ -7924,7 +8034,7 @@ class _ForageHomeState extends State<ForageHome> {
       available: depotStock,
       onAddClient: widget.user.canWritePage(AppPage.stock) ? addClient : null,
       canPreviewAttachments: widget.user.isAdmin,
-      allowGallery: widget.user.isDeveloper,
+      photoSync: widget.database.cloudSync,
       initialDraft: widget.database._saleFromRow(draft.row),
       existingPhotos: draft.attachments,
     ),
@@ -8379,6 +8489,7 @@ class _ForageHomeState extends State<ForageHome> {
                 AppHeader(
                   title: 'Validations',
                   user: widget.user,
+                  onScanPhoto: _photoScannerAction,
                   onLogout: widget.onLogout,
                   onOpenTeam: () {},
                   onOpenBackups: () {},
@@ -8598,6 +8709,7 @@ class _ForageHomeState extends State<ForageHome> {
                     AppHeader(
                       title: titles[section],
                       user: widget.user,
+                      onScanPhoto: _photoScannerAction,
                       onLogout: widget.onLogout,
                       onOpenTeam: () => _selectSection(4),
                       onOpenBackups: () => _openBackups(context),
@@ -9983,6 +10095,7 @@ class AppHeader extends StatelessWidget {
     required this.onOpenExport,
     this.onOpenActivity,
     this.onOpenDeveloper,
+    this.onScanPhoto,
     this.onRenameProfile,
     this.notifications,
   });
@@ -9997,6 +10110,7 @@ class AppHeader extends StatelessWidget {
   final VoidCallback onOpenExport;
   final VoidCallback? onOpenActivity;
   final VoidCallback? onOpenDeveloper;
+  final VoidCallback? onScanPhoto;
 
   final Future<void> Function(String)? onRenameProfile;
   final WorkshopNotifications? notifications;
@@ -10063,6 +10177,14 @@ class AppHeader extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 4),
+              if (onScanPhoto case final scan?) ...[
+                _DashboardHeaderButton(
+                  label: 'Scanner un QR photo',
+                  onTap: scan,
+                  child: const Icon(Icons.qr_code_scanner_rounded, size: 21),
+                ),
+                const SizedBox(width: 7),
+              ],
               if (canAccessAnalytics) ...[
                 _DashboardHeaderButton(
                   label: 'Analyses',
@@ -16548,6 +16670,80 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
     }
   }
 
+  Future<void> _editSupplier() async {
+    final supplier = await _select(
+      title: 'Modifier un fournisseur',
+      values: widget.suppliers,
+      label: (item) => item.company.trim().isEmpty
+          ? item.name
+          : '${item.name} · ${item.company}',
+    );
+    if (supplier == null || !mounted) return;
+    final updated = await _openForm<Supplier>(SupplierForm(initial: supplier));
+    if (updated == null || !mounted) return;
+    await _saveEdit(
+      () => widget.database.updateSupplier(updated),
+      'Fournisseur modifié.',
+    );
+  }
+
+  Future<void> _deleteSupplier() async {
+    final supplier = await _select(
+      title: 'Supprimer un fournisseur',
+      values: widget.suppliers,
+      label: (item) => item.company.trim().isEmpty
+          ? item.name
+          : '${item.name} · ${item.company}',
+    );
+    if (supplier == null ||
+        !await _confirm('Supprimer définitivement cette fiche fournisseur ?')) {
+      return;
+    }
+    try {
+      await widget.database.deleteSupplier(supplier.id);
+      await _finish('Fournisseur supprimé.');
+    } on StateError catch (error) {
+      if (mounted) message(context, error.message);
+    }
+  }
+
+  Future<void> _editClient() async {
+    final client = await _select(
+      title: 'Modifier un client',
+      values: widget.clients,
+      label: (item) => item.company.trim().isEmpty
+          ? item.name
+          : '${item.name} · ${item.company}',
+    );
+    if (client == null || !mounted) return;
+    final updated = await _openForm<Client>(ClientForm(initial: client));
+    if (updated == null || !mounted) return;
+    await _saveEdit(
+      () => widget.database.updateClient(updated),
+      'Client modifié.',
+    );
+  }
+
+  Future<void> _deleteClient() async {
+    final client = await _select(
+      title: 'Supprimer un client',
+      values: widget.clients,
+      label: (item) => item.company.trim().isEmpty
+          ? item.name
+          : '${item.name} · ${item.company}',
+    );
+    if (client == null ||
+        !await _confirm('Supprimer définitivement cette fiche client ?')) {
+      return;
+    }
+    try {
+      await widget.database.deleteClient(client.id);
+      await _finish('Client supprimé.');
+    } on StateError catch (error) {
+      if (mounted) message(context, error.message);
+    }
+  }
+
   Future<void> _deletePurchase() async {
     final purchase = await _select(
       title: 'Supprimer un achat',
@@ -16601,7 +16797,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
         suppliers: widget.suppliers,
         onAddSupplier: widget.onAddSupplier,
         canPreviewAttachments: true,
-        allowGallery: true,
+        photoSync: widget.database.cloudSync,
         initialDraft: item,
         existingPhotos: photos,
       ),
@@ -16749,7 +16945,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                 : 0),
         onAddClient: widget.onAddClient,
         canPreviewAttachments: true,
-        allowGallery: true,
+        photoSync: widget.database.cloudSync,
         initialDraft: item,
         existingPhotos: photos,
       ),
@@ -17403,6 +17599,42 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                         'Les produits restent dans la catégorie.',
                       ),
                       onTap: _deleteModel,
+                    ),
+                    const Divider(),
+                    ListTile(
+                      leading: Icon(
+                        PhosphorIconsRegular.pencilSimple,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                      title: const Text('Modifier un fournisseur'),
+                      onTap: _editSupplier,
+                    ),
+                    const Divider(),
+                    ListTile(
+                      leading: const Icon(
+                        Icons.person_remove_alt_1_rounded,
+                        color: Color(0xFFB91C1C),
+                      ),
+                      title: const Text('Supprimer un fournisseur'),
+                      onTap: _deleteSupplier,
+                    ),
+                    const Divider(),
+                    ListTile(
+                      leading: Icon(
+                        PhosphorIconsRegular.pencilSimple,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                      title: const Text('Modifier un client'),
+                      onTap: _editClient,
+                    ),
+                    const Divider(),
+                    ListTile(
+                      leading: const Icon(
+                        Icons.person_remove_alt_1_rounded,
+                        color: Color(0xFFB91C1C),
+                      ),
+                      title: const Text('Supprimer un client'),
+                      onTap: _deleteClient,
                     ),
                     const Divider(),
                     ListTile(
@@ -18249,6 +18481,7 @@ class ProductForm extends StatefulWidget {
     this.initialModelId,
     this.lockClassification = false,
     this.existingMontages = const [],
+    this.photoSync,
     this.onManageCatalog,
     this.initial,
   });
@@ -18262,6 +18495,7 @@ class ProductForm extends StatefulWidget {
   final String? initialModelId;
   final bool lockClassification;
   final List<Product> existingMontages;
+  final CloudSyncClient? photoSync;
   final Future<List<ProductCategory>> Function()? onManageCatalog;
 
   @override
@@ -18282,6 +18516,7 @@ class _ProductFormState extends State<ProductForm> {
   final _montageDrafts = <int, _MontageDraft>{};
   final _customMontages = <int>{};
   Uint8List? image;
+  bool _pickingPhoto = false;
   String? initialDepotId;
   String? categoryId;
   String? modelId;
@@ -18412,10 +18647,25 @@ class _ProductFormState extends State<ProductForm> {
   String get productName => productNameInput.text.trim();
 
   Future<void> pick() async {
-    final source = await _chooseWorkshopPhotoSource(context);
-    if (source == null || !mounted) return;
-    final photo = await _pickWorkshopPhoto(context, source);
-    if (photo != null && mounted) setState(() => image = photo);
+    if (_pickingPhoto) return;
+    _pickingPhoto = true;
+    try {
+      final Uint8List? photo;
+      if (widget.initial == null) {
+        photo = await _captureFormPhoto(
+          context,
+          widget.photoSync,
+          _PhonePhotoPurpose.product,
+        );
+      } else {
+        final source = await _chooseWorkshopPhotoSource(context);
+        if (source == null || !mounted) return;
+        photo = await _pickWorkshopPhoto(context, source);
+      }
+      if (photo != null && mounted) setState(() => image = photo);
+    } finally {
+      _pickingPhoto = false;
+    }
   }
 
   void save() {
@@ -18529,6 +18779,11 @@ class _ProductFormState extends State<ProductForm> {
                 first: ImageInput(
                   bytes: image,
                   label: 'Photo du produit (facultative)',
+                  hint: widget.initial != null
+                      ? null
+                      : Platform.isWindows
+                      ? 'Photographier par QR'
+                      : 'Prendre une photo',
                   onTap: pick,
                 ),
                 second: Column(
@@ -19079,7 +19334,7 @@ class StockForm extends StatefulWidget {
     required this.suppliers,
     required this.onAddSupplier,
     this.canPreviewAttachments = false,
-    this.allowGallery = false,
+    this.photoSync,
     this.initialProductId,
     this.initialDraft,
     this.existingPhotos,
@@ -19092,7 +19347,7 @@ class StockForm extends StatefulWidget {
   final List<Supplier> suppliers;
   final Future<Supplier?> Function()? onAddSupplier;
   final bool canPreviewAttachments;
-  final bool allowGallery;
+  final CloudSyncClient? photoSync;
   final String? initialProductId;
   final StockAddition? initialDraft;
   final ValidationDraftPhotos? existingPhotos;
@@ -19102,7 +19357,9 @@ class StockForm extends StatefulWidget {
 }
 
 class SupplierForm extends StatefulWidget {
-  const SupplierForm({super.key});
+  const SupplierForm({super.key, this.initial});
+
+  final Supplier? initial;
 
   @override
   State<SupplierForm> createState() => _SupplierFormState();
@@ -19115,6 +19372,19 @@ class _SupplierFormState extends State<SupplierForm> {
   final fax = TextEditingController();
   final ice = TextEditingController();
   final images = <Uint8List>[];
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initial;
+    if (initial == null) return;
+    name.text = initial.name;
+    company.text = initial.company;
+    phone.text = initial.contact;
+    fax.text = initial.fax;
+    ice.text = initial.ice;
+    images.addAll(initial.images);
+  }
 
   @override
   void dispose() {
@@ -19160,7 +19430,9 @@ class _SupplierFormState extends State<SupplierForm> {
     Navigator.pop(
       context,
       Supplier(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        id:
+            widget.initial?.id ??
+            DateTime.now().microsecondsSinceEpoch.toString(),
         name: personalName,
         company: companyName,
         contact: personalName.isEmpty ? '' : phone.text.trim(),
@@ -19173,7 +19445,9 @@ class _SupplierFormState extends State<SupplierForm> {
 
   @override
   Widget build(BuildContext context) => FormShell(
-    title: 'Ajouter un fournisseur',
+    title: widget.initial == null
+        ? 'Ajouter un fournisseur'
+        : 'Modifier un fournisseur',
     icon: PhosphorIconsRegular.truck,
     child: Column(
       children: [
@@ -19240,7 +19514,11 @@ class _SupplierFormState extends State<SupplierForm> {
           width: double.infinity,
           child: FilledButton(
             onPressed: save,
-            child: const Text('Enregistrer le fournisseur'),
+            child: Text(
+              widget.initial == null
+                  ? 'Enregistrer le fournisseur'
+                  : 'Enregistrer les modifications',
+            ),
           ),
         ),
       ],
@@ -19249,7 +19527,9 @@ class _SupplierFormState extends State<SupplierForm> {
 }
 
 class ClientForm extends StatefulWidget {
-  const ClientForm({super.key});
+  const ClientForm({super.key, this.initial});
+
+  final Client? initial;
 
   @override
   State<ClientForm> createState() => _ClientFormState();
@@ -19262,6 +19542,27 @@ class _ClientFormState extends State<ClientForm> {
   final phone = TextEditingController();
   final ice = TextEditingController();
   final images = <Uint8List>[];
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initial;
+    if (initial == null) return;
+    name.text = initial.name;
+    company.text = initial.company;
+    phone.text = initial.phone;
+    ice.text = initial.ice;
+    images.addAll(initial.images);
+  }
+
+  @override
+  void dispose() {
+    name.dispose();
+    company.dispose();
+    phone.dispose();
+    ice.dispose();
+    super.dispose();
+  }
 
   Future<void> pickImages() async {
     final available = 10 - images.length;
@@ -19292,7 +19593,9 @@ class _ClientFormState extends State<ClientForm> {
     Navigator.pop(
       context,
       Client(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        id:
+            widget.initial?.id ??
+            DateTime.now().microsecondsSinceEpoch.toString(),
         name: name.text.trim(),
         company: company.text.trim(),
         phone: phone.text.trim(),
@@ -19304,7 +19607,7 @@ class _ClientFormState extends State<ClientForm> {
 
   @override
   Widget build(BuildContext context) => FormShell(
-    title: 'Ajouter un client',
+    title: widget.initial == null ? 'Ajouter un client' : 'Modifier un client',
     icon: PhosphorIconsRegular.identificationCard,
     child: Form(
       key: form,
@@ -19368,7 +19671,11 @@ class _ClientFormState extends State<ClientForm> {
             width: double.infinity,
             child: FilledButton(
               onPressed: save,
-              child: const Text('Enregistrer le client'),
+              child: Text(
+                widget.initial == null
+                    ? 'Enregistrer le client'
+                    : 'Enregistrer les modifications',
+              ),
             ),
           ),
         ],
@@ -19388,7 +19695,7 @@ class SaleForm extends StatefulWidget {
     required this.available,
     required this.onAddClient,
     this.canPreviewAttachments = false,
-    this.allowGallery = false,
+    this.photoSync,
     this.initialDraft,
     this.existingPhotos,
   });
@@ -19400,7 +19707,7 @@ class SaleForm extends StatefulWidget {
   final int Function(String, String) available;
   final Future<Client?> Function()? onAddClient;
   final bool canPreviewAttachments;
-  final bool allowGallery;
+  final CloudSyncClient? photoSync;
   final Sale? initialDraft;
   final ValidationDraftPhotos? existingPhotos;
 
@@ -19540,7 +19847,7 @@ class _SaleFormState extends State<SaleForm> {
       );
     }
     if (requiresPhoto && photoCount == 0) {
-      return message(context, _transactionPhotoRequired(widget.allowGallery));
+      return message(context, _transactionPhotoRequired);
     }
     if (pieces > widget.available(productId!, depotId!)) {
       return message(
@@ -19763,7 +20070,8 @@ class _SaleFormState extends State<SaleForm> {
         _TransactionPhotoInput(
           images: images,
           count: photoCount,
-          allowGallery: widget.allowGallery,
+          cloud: widget.photoSync,
+          purpose: _PhonePhotoPurpose.sale,
           showPreviews: widget.canPreviewAttachments,
           onAdd: (photo) => setState(() => images.add(photo)),
           onRemove: (index) => setState(() => images.removeAt(index)),
@@ -19896,7 +20204,7 @@ class _StockFormState extends State<StockForm> {
       return;
     }
     if (requiresPhoto && photoCount == 0) {
-      message(context, _transactionPhotoRequired(widget.allowGallery));
+      message(context, _transactionPhotoRequired);
       return;
     }
     Navigator.pop(
@@ -20073,7 +20381,8 @@ class _StockFormState extends State<StockForm> {
         _TransactionPhotoInput(
           images: images,
           count: photoCount,
-          allowGallery: widget.allowGallery,
+          cloud: widget.photoSync,
+          purpose: _PhonePhotoPurpose.purchase,
           showPreviews: widget.canPreviewAttachments,
           onAdd: (photo) => setState(() => images.add(photo)),
           onRemove: (index) => setState(() => images.removeAt(index)),
@@ -23010,10 +23319,12 @@ class ImageInput extends StatelessWidget {
     required this.bytes,
     required this.label,
     required this.onTap,
+    this.hint,
   });
   final Uint8List? bytes;
   final String label;
   final VoidCallback onTap;
+  final String? hint;
 
   @override
   Widget build(BuildContext context) {
@@ -23062,7 +23373,7 @@ class ImageInput extends StatelessWidget {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'Touchez pour choisir une image',
+                              hint ?? 'Touchez pour choisir une image',
                               style: TextStyle(
                                 color: scheme.onSurfaceVariant,
                                 fontSize: 12,
