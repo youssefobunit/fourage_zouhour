@@ -30,40 +30,41 @@ jobs:
         run: flutter pub get
 
       
-      - name: Restore signing key
+      
+      - name: Verify the update uses the original Forage signing certificate
         env:
-          FORAGE_KEYSTORE_BASE64: ${{ secrets.FORAGE_KEYSTORE_BASE64 }}
-          FORAGE_STORE_PASSWORD: ${{ secrets.FORAGE_STORE_PASSWORD }}
-          FORAGE_KEY_PASSWORD: ${{ secrets.FORAGE_KEY_PASSWORD }}
-          FORAGE_KEY_ALIAS: ${{ secrets.FORAGE_KEY_ALIAS }}
+          APK: ${{ steps.build.outputs.apk }}
         run: |
-          set -e
-          umask 077
+          set -euo pipefail
 
-          if [[ -z "$FORAGE_KEYSTORE_BASE64" || -z "$FORAGE_STORE_PASSWORD" || -z "$FORAGE_KEY_PASSWORD" || -z "$FORAGE_KEY_ALIAS" ]]; then
-            echo "::error::Android signing secrets are incomplete."
+          apksigner=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -type f -name apksigner | sort -V | tail -n 1)
+
+          expected="675366284f45464408f276b3635e8eba6664eaf42d854002c2b393065aea8444"
+
+          report=$("$apksigner" verify --print-certs "$APK")
+
+          printf '%s\n' "$report"
+
+          signer=$(printf '%s\n' "$report" |
+            sed -En 's/^[[:space:]]*(Signer #[0-9]+|V[0-9.]+ Signer:).*certificate SHA-256 digest:[[:space:]]*([a-fA-F0-9]{64})[[:space:]]*$/\2/p' |
+            tr '[:upper:]' '[:lower:]' |
+            sort -u)
+
+          echo "Expected SHA256: $expected"
+          echo "Actual SHA256: $signer"
+
+          if [[ -z "$signer" ]]; then
+            echo "::error::Unable to extract signing certificate."
             exit 1
           fi
 
-          KEYSTORE="$RUNNER_TEMP/forage-release.p12"
-
-          if ! printf '%s' "$FORAGE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"; then
-            echo "::error::Invalid Base64 keystore."
+          if [[ "$signer" != "$expected" ]]; then
+            echo "::error::Signing certificate mismatch."
             exit 1
           fi
 
-          keytool -list \
-            -storetype PKCS12 \
-            -keystore "$KEYSTORE" \
-            -storepass:env FORAGE_STORE_PASSWORD \
-            -alias "$FORAGE_KEY_ALIAS"
+          echo "Original Forage signing certificate verified successfully."
 
-          cat > "$RUNNER_TEMP/forage-signing.properties" <<EOF
-          storeFile=$KEYSTORE
-          storePassword=$FORAGE_STORE_PASSWORD
-          keyAlias=$FORAGE_KEY_ALIAS
-          keyPassword=$FORAGE_KEY_PASSWORD
-          EOF
 
 
       - name: Build Android APK
