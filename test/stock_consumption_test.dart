@@ -69,6 +69,7 @@ void main() {
         AppUser? actor,
         String? machine = 'machine',
         String? beneficiary,
+        DateTime? operationDate,
       }) => database.recordStockConsumption(
         id: id.padLeft(32, '0'),
         actor: actor ?? admin,
@@ -76,6 +77,7 @@ void main() {
         depotId: 'general-depot',
         machineId: machine,
         beneficiary: beneficiary,
+        operationDate: operationDate,
         pieces: pieces,
         photos: List.filled(count, photo),
       );
@@ -91,12 +93,24 @@ void main() {
         role: UserRole.visitor,
       );
       await expectLater(record('1', 1, 1, actor: visitor), throwsStateError);
-      final item = await record('1', 2, 1);
+      final operationDate = DateTime(2026, 11, 28);
+      final item = await record('1', 2, 1, operationDate: operationDate);
       expect(item.actorId, 'owner');
       expect(item.actorName, 'Responsable');
       expect(item.machineName, 'Foreuse A');
       expect(item.images.single, photo);
-      expect((await record('1', 2, 1)).id, item.id);
+      expect(item.operationDate, operationDate);
+      expect(
+        (await database.loadWorkshop()).stockConsumptions.single.operationDate,
+        operationDate,
+      );
+      final retry = await record('1', 2, 1, operationDate: operationDate);
+      expect(retry.id, item.id);
+      expect(retry.createdAt, item.createdAt);
+      await expectLater(
+        record('1', 2, 1, operationDate: DateTime(2026, 11, 29)),
+        throwsStateError,
+      );
       await expectLater(record('1', 1, 1), throwsStateError);
       await expectLater(record('2', 4, 1), throwsStateError);
       await expectLater(

@@ -97,8 +97,20 @@ void main() {
       await tester.ensureVisible(save);
       await tester.tap(save);
       await tester.pumpAndSettle();
+      expect(corrected, isNull);
+      expect(find.text('Choisissez la date de la vente.'), findsOneWidget);
+      final dateField = find.text('Date de la vente * · Choisir');
+      await tester.ensureVisible(dateField);
+      await tester.tap(dateField);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
       expect(corrected?.id, original.id);
       expect(corrected?.createdAt, original.createdAt);
+      expect(corrected?.operationDate, DateUtils.dateOnly(DateTime.now()));
       expect(corrected?.quantity, original.quantity);
       expect(corrected?.draft, isTrue);
     },

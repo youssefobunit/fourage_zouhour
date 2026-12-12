@@ -36,6 +36,10 @@ class CloudSyncDepotTypesUpgradeRequired implements Exception {
   const CloudSyncDepotTypesUpgradeRequired();
 }
 
+class CloudSyncOperationDatesUpgradeRequired implements Exception {
+  const CloudSyncOperationDatesUpgradeRequired();
+}
+
 abstract interface class CloudSyncClient {
   String? get accountId;
   Future<CloudWorkshop> read(String account, {String? knownRevision});
@@ -153,6 +157,7 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     required String depotId,
     String? machineId,
     String? beneficiary,
+    String? operationDate,
     required int pieces,
     required List<String> photos,
   }) async {
@@ -164,7 +169,11 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
             'p_product': productId,
             'p_depot': depotId,
             'p_machine': machineId,
-            'p_beneficiary': ?beneficiary,
+            if (operationDate != null) ...{
+              'p_beneficiary': beneficiary,
+              'p_operation_date': operationDate,
+            } else
+              'p_beneficiary': ?beneficiary,
             'p_pieces': pieces,
             'p_photos': photos,
           },
@@ -182,9 +191,21 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
   }
 
   Future<Map<String, dynamic>?> validationDraft(String table, String id) async {
+    final params = {'p_table': table, 'p_id': id};
+    if (table == 'sales' || table == 'stock_additions') {
+      try {
+        final result = await _client.rpc(
+          'get_forage_validation_draft_with_dates',
+          params: params,
+        );
+        return result == null ? null : Map<String, dynamic>.from(result as Map);
+      } on PostgrestException catch (error) {
+        if (error.code != 'PGRST202') rethrow;
+      }
+    }
     final result = await _client.rpc(
       'get_forage_validation_draft',
-      params: {'p_table': table, 'p_id': id},
+      params: params,
     );
     return result == null ? null : Map<String, dynamic>.from(result as Map);
   }
@@ -197,16 +218,30 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     required List<int> removedPhotos,
     required List<String> addedPhotos,
   }) async {
+    final params = {
+      'p_table': table,
+      'p_id': id,
+      'p_revision': revision,
+      'p_changes': changes,
+      'p_removed_photos': removedPhotos,
+      'p_added_photos': addedPhotos,
+    };
+    if (table == 'sales' || table == 'stock_additions') {
+      try {
+        final result = await _client.rpc(
+          'edit_forage_validation_draft_with_dates',
+          params: params,
+        );
+        return Map<String, dynamic>.from(result as Map);
+      } on PostgrestException catch (error) {
+        if (error.code != 'PGRST202' || changes.containsKey('operation_date')) {
+          rethrow;
+        }
+      }
+    }
     final result = await _client.rpc(
       'edit_forage_validation_draft',
-      params: {
-        'p_table': table,
-        'p_id': id,
-        'p_revision': revision,
-        'p_changes': changes,
-        'p_removed_photos': removedPhotos,
-        'p_added_photos': addedPhotos,
-      },
+      params: params,
     );
     return Map<String, dynamic>.from(result as Map);
   }
@@ -291,6 +326,11 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
       needsDepotTypes:
           payload['depots']?.any((depot) => depot['depot_type'] is String) ??
           false,
+      needsOperationDates: const ['sales', 'stock_additions'].any(
+        (table) =>
+            payload[table]?.any((row) => row['operation_date'] is String) ??
+            false,
+      ),
     );
     return response == null ? null : _parseWorkshop(response);
   }
@@ -300,7 +340,25 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     Map<String, dynamic> params, {
     bool needsDepotNotes = false,
     bool needsDepotTypes = false,
+    bool needsOperationDates = false,
   }) async {
+    try {
+      return await _client.rpc(
+        name,
+        params: {
+          ...params,
+          'p_include_depot_notes': true,
+          'p_include_consumption_beneficiaries': true,
+          'p_include_depot_types': true,
+          'p_include_operation_dates': true,
+        },
+      );
+    } on PostgrestException catch (error) {
+      if (error.code != 'PGRST202') rethrow;
+      if (needsOperationDates) {
+        throw const CloudSyncOperationDatesUpgradeRequired();
+      }
+    }
     try {
       return await _client.rpc(
         name,

@@ -1541,6 +1541,7 @@ class Sale {
     required this.unit,
     required this.images,
     required this.createdAt,
+    this.operationDate,
     this.draft = true,
     this.transportCharge = TransportCharge.none,
     this.payments = const [],
@@ -1554,6 +1555,7 @@ class Sale {
   final InventoryUnit unit;
   final List<Uint8List> images;
   final DateTime createdAt;
+  final DateTime? operationDate;
   final bool draft;
   final TransportCharge transportCharge;
   final List<PaymentAllocation> payments;
@@ -2298,7 +2300,7 @@ class AppDatabase {
   Future<Database> _open() async {
     final database = await openDatabase(
       _databasePath ?? join(await getDatabasesPath(), _databaseName),
-      version: 45,
+      version: 46,
       onCreate: (database, version) async {
         await database.execute(
           "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL, full_name TEXT NOT NULL, admin INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'operator', roles TEXT NOT NULL DEFAULT '[\"operator\"]', allowed_pages TEXT NOT NULL DEFAULT '[]', writable_pages TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', leave_until INTEGER, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, is_private_owner INTEGER NOT NULL DEFAULT 0)",
@@ -2320,7 +2322,7 @@ class AppDatabase {
           'CREATE TABLE operations (id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, operator_id TEXT NOT NULL, pieces INTEGER NOT NULL, hopper_pieces INTEGER, started_at INTEGER NOT NULL, finished_at INTEGER, output_pieces INTEGER, final_image BLOB, product_id TEXT NOT NULL, source_depot_id TEXT NOT NULL DEFAULT \'general-depot\', output_depot_id TEXT, remainder_depot_id TEXT, machine_unit_number INTEGER NOT NULL, remainder_image BLOB, needs_review INTEGER NOT NULL DEFAULT 0, scrap_pieces INTEGER NOT NULL DEFAULT 0, completion_draft INTEGER NOT NULL DEFAULT 0, validated_at INTEGER, output_product_id TEXT, external_production INTEGER NOT NULL DEFAULT 0, remainder_pieces INTEGER NOT NULL DEFAULT 0, scrap_depot_id TEXT, scrap_product_id TEXT, scrap_image BLOB)',
         );
         await database.execute(
-          'CREATE TABLE stock_additions (id INTEGER PRIMARY KEY AUTOINCREMENT, product_id TEXT NOT NULL, depot_id TEXT NOT NULL DEFAULT \'general-depot\', pieces INTEGER NOT NULL, receipt_number TEXT NOT NULL, supplier_id TEXT, return_purchase_id INTEGER, quantity REAL, unit TEXT, images TEXT NOT NULL DEFAULT \'[]\', transport_charge TEXT NOT NULL DEFAULT \'none\', created_at INTEGER NOT NULL, draft INTEGER NOT NULL DEFAULT 1)',
+          'CREATE TABLE stock_additions (id INTEGER PRIMARY KEY AUTOINCREMENT, product_id TEXT NOT NULL, depot_id TEXT NOT NULL DEFAULT \'general-depot\', pieces INTEGER NOT NULL, receipt_number TEXT NOT NULL, supplier_id TEXT, return_purchase_id INTEGER, quantity REAL, unit TEXT, images TEXT NOT NULL DEFAULT \'[]\', transport_charge TEXT NOT NULL DEFAULT \'none\', created_at INTEGER NOT NULL, operation_date TEXT, draft INTEGER NOT NULL DEFAULT 1)',
         );
         await database.execute(
           "CREATE TABLE depots (id TEXT PRIMARY KEY, name TEXT NOT NULL, image BLOB, note TEXT, depot_type TEXT CHECK (depot_type IN ('stock', 'production')))",
@@ -2701,6 +2703,17 @@ class AppDatabase {
           );
           await _setWorkshopSyncSetting(database, 'cloud_sync_revision', null);
         }
+        if (oldVersion < 46) {
+          for (final table in ['sales', 'stock_additions', _consumptionTable]) {
+            await _addColumnIfMissing(
+              database,
+              table: table,
+              column: 'operation_date',
+              definition: 'operation_date TEXT',
+            );
+          }
+          await _setWorkshopSyncSetting(database, 'cloud_sync_revision', null);
+        }
       },
     );
     await database.insert('depots', const {
@@ -2831,7 +2844,7 @@ class AppDatabase {
       'CREATE TABLE clients (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT \'\', company TEXT NOT NULL DEFAULT \'\', phone TEXT NOT NULL DEFAULT \'\', ice TEXT NOT NULL DEFAULT \'\', images TEXT NOT NULL DEFAULT \'[]\')',
     );
     await database.execute(
-      'CREATE TABLE sales (id TEXT PRIMARY KEY, product_id TEXT NOT NULL, depot_id TEXT NOT NULL, client_id TEXT NOT NULL, pieces INTEGER NOT NULL, quantity REAL NOT NULL, unit TEXT NOT NULL, images TEXT NOT NULL DEFAULT \'[]\', transport_charge TEXT NOT NULL DEFAULT \'none\', created_at INTEGER NOT NULL, draft INTEGER NOT NULL DEFAULT 1)',
+      'CREATE TABLE sales (id TEXT PRIMARY KEY, product_id TEXT NOT NULL, depot_id TEXT NOT NULL, client_id TEXT NOT NULL, pieces INTEGER NOT NULL, quantity REAL NOT NULL, unit TEXT NOT NULL, images TEXT NOT NULL DEFAULT \'[]\', transport_charge TEXT NOT NULL DEFAULT \'none\', created_at INTEGER NOT NULL, operation_date TEXT, draft INTEGER NOT NULL DEFAULT 1)',
     );
   }
 
@@ -3834,6 +3847,7 @@ class AppDatabase {
       'images': _imagesToJson(addition.images),
       'transport_charge': addition.transportCharge.name,
       'created_at': addition.addedAt.millisecondsSinceEpoch,
+      'operation_date': _operationDateValue(addition.operationDate),
       'draft': addition.draft ? 1 : 0,
     });
     return StockAddition(
@@ -3848,6 +3862,7 @@ class AppDatabase {
       unit: addition.unit,
       images: addition.images,
       addedAt: addition.addedAt,
+      operationDate: addition.operationDate,
       draft: addition.draft,
       transportCharge: addition.transportCharge,
       payments: addition.payments,
@@ -3872,6 +3887,8 @@ class AppDatabase {
       'unit': addition.unit.name,
       'return_purchase_id': addition.returnOfPurchaseId,
       'transport_charge': addition.transportCharge.name,
+      if (addition.operationDate != null)
+        'operation_date': _operationDateValue(addition.operationDate),
       'draft': addition.draft ? 1 : 0,
     },
     where: 'id = ?',
@@ -4312,6 +4329,7 @@ class AppDatabase {
         ),
         images: _imagesFromJson(row['images'] as String? ?? '[]'),
         addedAt: DateTime.fromMillisecondsSinceEpoch(row['created_at'] as int),
+        operationDate: _operationDateFromRow(row),
         draft: row['draft'] == 1,
         transportCharge: TransportCharge.values.byName(
           row['transport_charge'] as String? ?? TransportCharge.none.name,
@@ -4385,6 +4403,8 @@ class AppDatabase {
     'images': _imagesToJson(sale.images),
     'transport_charge': sale.transportCharge.name,
     'created_at': sale.createdAt.millisecondsSinceEpoch,
+    if (sale.operationDate != null)
+      'operation_date': _operationDateValue(sale.operationDate),
     'draft': sale.draft ? 1 : 0,
   };
   Sale _saleFromRow(Map<String, Object?> row) => Sale(
@@ -4397,6 +4417,7 @@ class AppDatabase {
     unit: InventoryUnit.values.byName(row['unit'] as String),
     images: _imagesFromJson(row['images'] as String? ?? '[]'),
     createdAt: DateTime.fromMillisecondsSinceEpoch(row['created_at'] as int),
+    operationDate: _operationDateFromRow(row),
     draft: row['draft'] == 1,
     transportCharge: TransportCharge.values.byName(
       row['transport_charge'] as String? ?? TransportCharge.none.name,
@@ -5916,6 +5937,11 @@ class _ForageHomeState extends State<ForageHome> {
         'Le serveur doit être mis à jour pour synchroniser les types de dépôt. Vos modifications restent sur cet appareil.',
         showStatus,
       );
+    } on CloudSyncOperationDatesUpgradeRequired {
+      _showSyncNotice(
+        'Le serveur doit être mis à jour pour synchroniser les dates d’opération. Vos modifications restent sur cet appareil.',
+        showStatus,
+      );
     } on PostgrestException catch (error) {
       _showSyncNotice(switch ((error.code, error.message)) {
         ('PGRST202', _) =>
@@ -6561,7 +6587,8 @@ class _ForageHomeState extends State<ForageHome> {
         quantity: item.quantity,
         unit: item.unit,
         images: item.images,
-        addedAt: item.addedAt,
+        addedAt: DateTime.now(),
+        operationDate: item.operationDate,
         draft: item.draft,
         transportCharge: item.transportCharge,
         payments: payment.allocations,
@@ -6636,7 +6663,7 @@ class _ForageHomeState extends State<ForageHome> {
     if (!widget.user.canWritePage(AppPage.stock)) {
       return forbidden('Seul l’administrateur peut enregistrer une vente.');
     }
-    final item = await Navigator.push<Sale>(
+    final sale = await Navigator.push<Sale>(
       context,
       MaterialPageRoute(
         builder: (_) => SaleForm(
@@ -6652,7 +6679,7 @@ class _ForageHomeState extends State<ForageHome> {
         ),
       ),
     );
-    if (!mounted || item == null) return;
+    if (!mounted || sale == null) return;
     final payment = await Navigator.push<PaymentEntryResult>(
       context,
       MaterialPageRoute(builder: (_) => PaymentForm(competitors: competitors)),
@@ -6661,6 +6688,19 @@ class _ForageHomeState extends State<ForageHome> {
     for (final competitor in payment.newCompetitors) {
       await widget.database.insertCompetitor(competitor);
     }
+    final item = Sale(
+      id: sale.id,
+      productId: sale.productId,
+      depotId: sale.depotId,
+      clientId: sale.clientId,
+      pieces: sale.pieces,
+      quantity: sale.quantity,
+      unit: sale.unit,
+      images: sale.images,
+      createdAt: DateTime.now(),
+      operationDate: sale.operationDate,
+      transportCharge: sale.transportCharge,
+    );
     await widget.database.insertSale(item);
     await widget.database.insertTransactionPayments(
       saleId: item.id,
@@ -6839,6 +6879,7 @@ class _ForageHomeState extends State<ForageHome> {
               depotId: value.depotId,
               machineId: value.machineId,
               beneficiary: value.beneficiary,
+              operationDate: value.operationDate,
               pieces: value.pieces,
               photos: value.photos,
             );
@@ -7697,6 +7738,7 @@ class _ForageHomeState extends State<ForageHome> {
       unit: draft.unit,
       images: draft.images,
       addedAt: draft.addedAt,
+      operationDate: draft.operationDate,
       draft: false,
       transportCharge: draft.transportCharge,
     );
@@ -7857,6 +7899,7 @@ class _ForageHomeState extends State<ForageHome> {
         'unit': purchase.unit.name,
         'receipt_number': purchase.receiptNumber,
         'transport_charge': purchase.transportCharge.name,
+        'operation_date': _operationDateValue(purchase.operationDate),
       },
       newPhotos: (purchase) => purchase.images,
       updateLocal: (row) => stockAdditions = [
@@ -8034,6 +8077,7 @@ class _ForageHomeState extends State<ForageHome> {
       unit: draft.unit,
       images: draft.images,
       createdAt: draft.createdAt,
+      operationDate: draft.operationDate,
       draft: false,
       transportCharge: draft.transportCharge,
     );
@@ -12477,6 +12521,7 @@ class StockAddition {
     this.supplierId,
     this.returnOfPurchaseId,
     required this.addedAt,
+    this.operationDate,
     this.draft = true,
     this.transportCharge = TransportCharge.none,
     this.payments = const [],
@@ -12495,6 +12540,7 @@ class StockAddition {
   final InventoryUnit unit;
   final List<Uint8List> images;
   final DateTime addedAt;
+  final DateTime? operationDate;
   final bool draft;
   final TransportCharge transportCharge;
   final List<PaymentAllocation> payments;
@@ -13422,6 +13468,7 @@ class _TransactionPaymentsPageState extends State<TransactionPaymentsPage> {
     final InventoryUnit unit;
     final TransportCharge transport;
     final DateTime date;
+    final DateTime? operationDate;
     final bool draft;
     final String? receiptNumber;
     if (sale != null) {
@@ -13433,6 +13480,7 @@ class _TransactionPaymentsPageState extends State<TransactionPaymentsPage> {
       unit = sale.unit;
       transport = sale.transportCharge;
       date = sale.createdAt;
+      operationDate = sale.operationDate;
       draft = sale.draft;
       receiptNumber = null;
     } else if (purchase != null) {
@@ -13444,6 +13492,7 @@ class _TransactionPaymentsPageState extends State<TransactionPaymentsPage> {
       unit = purchase.unit;
       transport = purchase.transportCharge;
       date = purchase.addedAt;
+      operationDate = purchase.operationDate;
       draft = purchase.draft;
       receiptNumber = purchase.receiptNumber;
     } else {
@@ -13475,8 +13524,9 @@ class _TransactionPaymentsPageState extends State<TransactionPaymentsPage> {
               _PaymentDetail(label: 'Transport', value: transport.label),
               _PaymentDetail(
                 label: 'Date de l’opération',
-                value: dateText(date),
+                value: _operationDayText(operationDate),
               ),
+              _PaymentDetail(label: 'Date de création', value: dateText(date)),
               _PaymentDetail(
                 label: 'Statut',
                 value: draft ? 'Brouillon à valider' : 'Validé',
@@ -14393,7 +14443,9 @@ class _StockRecordsPageState extends State<StockRecordsPage> {
         style: const TextStyle(fontWeight: FontWeight.w800),
       ),
       subtitle: Text(
-        '${product(addition.productId)?.displayReference ?? 'Produit'} · ${widget.depotName(addition.depotId)}\n${supplierName(addition.supplierId)} · ${addition.receiptNumber.isEmpty ? 'Sans n° de bon' : 'Bon n° ${addition.receiptNumber}'} · ${addition.draft ? 'Brouillon à valider' : 'Validé'} · ${addition.addedAt.millisecondsSinceEpoch == 0 ? 'Ajout antérieur' : dateText(addition.addedAt)}',
+        '${product(addition.productId)?.displayReference ?? 'Produit'} · ${widget.depotName(addition.depotId)}\n'
+        '${supplierName(addition.supplierId)} · ${addition.receiptNumber.isEmpty ? 'Sans n° de bon' : 'Bon n° ${addition.receiptNumber}'} · ${addition.draft ? 'Brouillon à valider' : 'Validé'}\n'
+        '${isReturn ? dateText(addition.addedAt) : _transactionDatesText('Date de l’achat', addition.operationDate, addition.addedAt)}',
       ),
       isThreeLine: true,
       trailing: _recordActions(
@@ -14470,9 +14522,13 @@ class _StockRecordsPageState extends State<StockRecordsPage> {
         style: const TextStyle(fontWeight: FontWeight.w800),
       ),
       subtitle: Text(
-        '${product(sale.productId)?.displayReference ?? 'Produit'} · ${widget.depotName(sale.depotId)}\n${clientName(sale.clientId)} · ${dateText(sale.createdAt)}${approved > 0 ? '\nRetour validé : ${product(sale.productId) == null ? approved : productQuantityLabel(product(sale.productId)!, approved)}' : ''}${pending > 0 ? '\nRetour en attente : ${product(sale.productId) == null ? pending : productQuantityLabel(product(sale.productId)!, pending)}' : ''}',
+        '${product(sale.productId)?.displayReference ?? 'Produit'} · ${widget.depotName(sale.depotId)}\n'
+        '${clientName(sale.clientId)}\n'
+        '${_transactionDatesText('Date de la vente', sale.operationDate, sale.createdAt)}'
+        '${approved > 0 ? '\nRetour validé : ${product(sale.productId) == null ? approved : productQuantityLabel(product(sale.productId)!, approved)}' : ''}'
+        '${pending > 0 ? '\nRetour en attente : ${product(sale.productId) == null ? pending : productQuantityLabel(product(sale.productId)!, pending)}' : ''}',
       ),
-      isThreeLine: approved > 0 || pending > 0,
+      isThreeLine: true,
       trailing: _recordActions(
         sale: true,
         id: sale.id,
@@ -16589,6 +16645,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
           unit: updated.unit,
           images: _savedPhotos(photos, updated.images),
           addedAt: item.addedAt,
+          operationDate: updated.operationDate,
           draft: item.draft,
           transportCharge: updated.transportCharge,
         ),
@@ -16727,6 +16784,7 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
           unit: updated.unit,
           images: _savedPhotos(photos, updated.images),
           createdAt: item.createdAt,
+          operationDate: updated.operationDate,
           draft: item.draft,
           transportCharge: updated.transportCharge,
         ),
@@ -19355,6 +19413,7 @@ class _SaleFormState extends State<SaleForm> {
   String? openedProductFamilyId;
   String? depotId;
   String? clientId;
+  DateTime? operationDate;
   final quantity = TextEditingController();
   final images = <Uint8List>[];
   InventoryUnit unit = InventoryUnit.piece;
@@ -19375,6 +19434,7 @@ class _SaleFormState extends State<SaleForm> {
     openedProductFamilyId = selectedProduct?.parentProductId;
     depotId = draft.depotId;
     clientId = draft.clientId;
+    operationDate = draft.operationDate;
     quantity.text = draft.quantity.toString();
     unit = selectedProduct?.isOther == true
         ? selectedProduct!.stockUnit
@@ -19466,6 +19526,9 @@ class _SaleFormState extends State<SaleForm> {
 
   void save() {
     final entered = number(quantity.text);
+    if (operationDate == null) {
+      return message(context, 'Choisissez la date de la vente.');
+    }
     if (productId == null ||
         depotId == null ||
         clientId == null ||
@@ -19499,6 +19562,7 @@ class _SaleFormState extends State<SaleForm> {
         unit: unit,
         images: images,
         createdAt: widget.initialDraft?.createdAt ?? DateTime.now(),
+        operationDate: operationDate,
         transportCharge: transportCharge,
       ),
     );
@@ -19512,6 +19576,12 @@ class _SaleFormState extends State<SaleForm> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        _OperationDateField(
+          label: 'Date de la vente',
+          date: operationDate,
+          onChanged: (date) => setState(() => operationDate = date),
+        ),
+        const SizedBox(height: 12),
         Row(
           children: [
             Expanded(
@@ -19720,6 +19790,7 @@ class _StockFormState extends State<StockForm> {
   String? selected;
   String? depotId;
   String? supplierId;
+  DateTime? operationDate;
   final pieces = TextEditingController();
   final receiptNumber = TextEditingController();
   final images = <Uint8List>[];
@@ -19785,6 +19856,7 @@ class _StockFormState extends State<StockForm> {
       selected = draft.productId;
       depotId = draft.depotId;
       supplierId = draft.supplierId;
+      operationDate = draft.operationDate;
       pieces.text = draft.quantity.toString();
       receiptNumber.text = draft.receiptNumber;
       unit = selectedProduct?.isOther == true
@@ -19809,6 +19881,9 @@ class _StockFormState extends State<StockForm> {
 
   void save() {
     final count = addedPieces;
+    if (operationDate == null) {
+      return message(context, 'Choisissez la date de l’achat.');
+    }
     if (selected == null ||
         depotId == null ||
         count <= 0 ||
@@ -19837,6 +19912,7 @@ class _StockFormState extends State<StockForm> {
         unit: unit,
         images: images,
         addedAt: widget.initialDraft?.addedAt ?? DateTime.now(),
+        operationDate: operationDate,
         transportCharge: transportCharge,
       ),
     );
@@ -19852,6 +19928,12 @@ class _StockFormState extends State<StockForm> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        _OperationDateField(
+          label: 'Date de l’achat',
+          date: operationDate,
+          onChanged: (date) => setState(() => operationDate = date),
+        ),
+        const SizedBox(height: 12),
         const Text(
           'Choisissez un produit',
           style: TextStyle(fontWeight: FontWeight.w900),

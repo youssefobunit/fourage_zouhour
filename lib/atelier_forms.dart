@@ -141,6 +141,55 @@ class _AtelierInputOutline extends OutlineInputBorder {
   }
 }
 
+class _OperationDateField extends StatelessWidget {
+  const _OperationDateField({
+    required this.label,
+    required this.date,
+    required this.onChanged,
+  });
+
+  final String label;
+  final DateTime? date;
+  final ValueChanged<DateTime> onChanged;
+
+  @override
+  Widget build(BuildContext context) => OutlinedButton.icon(
+    icon: const Icon(Icons.calendar_today_outlined),
+    label: Text(
+      '$label * · ${date == null ? 'Choisir' : _operationDayText(date)}',
+    ),
+    onPressed: () async {
+      final selected = await showDatePicker(
+        context: context,
+        helpText: label,
+        initialDate: date ?? DateTime.now(),
+        firstDate: DateTime(1900),
+        lastDate: DateTime(2100, 12, 31),
+      );
+      if (context.mounted && selected != null) onChanged(selected);
+    },
+  );
+}
+
+String? _operationDateValue(DateTime? date) => date == null
+    ? null
+    : DateUtils.dateOnly(date).toIso8601String().split('T').first;
+
+DateTime? _operationDateFromRow(Map<String, Object?> row) =>
+    DateTime.tryParse(row['operation_date'] as String? ?? '');
+
+String _operationDayText(DateTime? date) => date == null
+    ? 'Non renseignée'
+    : '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+
+String _transactionDatesText(
+  String label,
+  DateTime? date,
+  DateTime createdAt,
+) =>
+    '$label : ${_operationDayText(date)}\n'
+    'Créé le : ${createdAt.millisecondsSinceEpoch == 0 ? 'Non renseigné' : dateText(createdAt)}';
+
 class FormShell extends StatelessWidget {
   const FormShell({
     super.key,

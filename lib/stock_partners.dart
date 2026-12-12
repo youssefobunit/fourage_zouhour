@@ -308,6 +308,7 @@ class _StockPartnerDetails extends StatelessWidget {
                         depot: depotName(sale.depotId),
                         quantity: formatQuantity(sale.quantity, sale.unit),
                         date: sale.createdAt,
+                        operationDate: sale.operationDate,
                         draft: sale.draft,
                         onOpenPhotos: onOpenAttachments == null
                             ? null
@@ -331,6 +332,8 @@ class _StockPartnerDetails extends StatelessWidget {
                         purchase.unit,
                       ),
                       date: purchase.addedAt,
+                      operationDate: purchase.operationDate,
+                      showOperationDate: purchase.returnOfPurchaseId == null,
                       draft: purchase.draft,
                       receiptNumber: purchase.receiptNumber,
                       onOpenPhotos: onOpenAttachments == null
@@ -357,9 +360,11 @@ class _StockPartnerHistoryTile extends StatelessWidget {
     required this.depot,
     required this.quantity,
     required this.date,
+    required this.operationDate,
     required this.draft,
     required this.onOpenPhotos,
     this.receiptNumber = '',
+    this.showOperationDate = true,
   });
 
   final String operation;
@@ -367,6 +372,8 @@ class _StockPartnerHistoryTile extends StatelessWidget {
   final String depot;
   final String quantity;
   final DateTime date;
+  final DateTime? operationDate;
+  final bool showOperationDate;
   final bool draft;
   final VoidCallback? onOpenPhotos;
   final String receiptNumber;
@@ -386,7 +393,15 @@ class _StockPartnerHistoryTile extends StatelessWidget {
           subtitle: Text(
             [
               '$quantity · $depot',
-              '$dateLabel · $status',
+              if (showOperationDate)
+                _transactionDatesText(
+                  'Date de l’opération',
+                  operationDate,
+                  date,
+                )
+              else
+                dateLabel,
+              status,
               if (receiptNumber.trim().isNotEmpty) 'Bon n° $receiptNumber',
             ].join('\n'),
           ),

@@ -19,6 +19,7 @@ class StockConsumption {
       pieces = row['pieces'] as int,
       unit = InventoryUnit.values.byName(row['unit'] as String),
       createdAt = DateTime.fromMillisecondsSinceEpoch(row['created_at'] as int),
+      operationDate = _operationDateFromRow(row),
       photoCount = row['photo_count'] as int,
       images = AppDatabase._imagesFromJson(row['images'] as String);
 
@@ -29,6 +30,7 @@ class StockConsumption {
   final int pieces, photoCount;
   final InventoryUnit unit;
   final DateTime createdAt;
+  final DateTime? operationDate;
   final List<Uint8List> images;
 
   String get quantityLabel => '$pieces ${unit.shortLabel}';
@@ -46,6 +48,8 @@ class StockConsumption {
       'actor_name': actorName,
       'local': true,
       if (beneficiary != null) 'beneficiary': beneficiary,
+      if (operationDate != null)
+        'operation_date': _operationDateValue(operationDate),
       'record':
           '$productName · $quantityLabel · $depotName → $destinationLabel · $photoCount photo(s)',
     },
@@ -89,7 +93,8 @@ Future<void> _createStockConsumptions(DatabaseExecutor database) =>
     beneficiary TEXT,
     actor_id TEXT NOT NULL, actor_name TEXT NOT NULL,
     pieces INTEGER NOT NULL CHECK (pieces > 0), unit TEXT NOT NULL,
-    created_at INTEGER NOT NULL, photo_count INTEGER NOT NULL CHECK (photo_count BETWEEN 1 AND 4),
+    created_at INTEGER NOT NULL, operation_date TEXT,
+    photo_count INTEGER NOT NULL CHECK (photo_count BETWEEN 1 AND 4),
     images TEXT NOT NULL
   )
 ''');
@@ -102,6 +107,7 @@ extension StockConsumptionDatabase on AppDatabase {
     required String depotId,
     String? machineId,
     String? beneficiary,
+    DateTime? operationDate,
     required int pieces,
     required List<Uint8List> photos,
   }) async {
@@ -129,6 +135,7 @@ extension StockConsumptionDatabase on AppDatabase {
       );
     }
     final encoded = photos.map(base64Encode).toList();
+    final operationDay = _operationDateValue(operationDate);
     final sync = cloudSync;
     if (sync is SupabaseCloudSyncClient) {
       if (sync.accountId != actor.id) {
@@ -143,6 +150,7 @@ extension StockConsumptionDatabase on AppDatabase {
           depotId: depotId,
           machineId: machineId,
           beneficiary: recipient,
+          operationDate: operationDay,
           pieces: pieces,
           photos: encoded,
         ),
@@ -165,6 +173,7 @@ extension StockConsumptionDatabase on AppDatabase {
             item.depotId == depotId &&
             item.machineId == machineId &&
             item.beneficiary == recipient &&
+            existing.single['operation_date'] == operationDay &&
             item.pieces == pieces &&
             existing.single['images'] == jsonEncode(encoded)) {
           return item;
@@ -230,6 +239,7 @@ extension StockConsumptionDatabase on AppDatabase {
                     : InventoryUnit.piece)
                 .name,
         'created_at': DateTime.now().millisecondsSinceEpoch,
+        'operation_date': operationDay,
         'photo_count': photos.length,
         'images': jsonEncode(encoded),
       };
@@ -245,6 +255,7 @@ typedef _ConsumptionInput = ({
   String depotId,
   String? machineId,
   String? beneficiary,
+  DateTime operationDate,
   int pieces,
   List<Uint8List> photos,
 });
@@ -285,6 +296,7 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
   String? productId;
   String? depotId;
   String? machineId;
+  DateTime? operationDate;
   late bool forMachine = widget.machines.isNotEmpty;
   bool saving = false;
   bool pickingPhoto = false;
@@ -314,6 +326,10 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
 
   Future<void> save() async {
     if (saving || pickingPhoto) return;
+    final date = operationDate;
+    if (date == null) {
+      return message(context, 'Choisissez la date de la consommation.');
+    }
     final pieces = int.tryParse(quantity.text.trim());
     if (productId == null || depotId == null || pieces == null || pieces <= 0) {
       return message(
@@ -345,6 +361,7 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
         depotId: depotId!,
         machineId: forMachine ? machineId : null,
         beneficiary: recipient,
+        operationDate: date,
         pieces: pieces,
         photos: List.unmodifiable(photos),
       ));
@@ -398,6 +415,11 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
             spacing: 13,
             children: [
               Text('Enregistré par ${widget.actor.fullName}'),
+              _OperationDateField(
+                label: 'Date de la consommation',
+                date: operationDate,
+                onChanged: (date) => setState(() => operationDate = date),
+              ),
               SearchChoiceField(
                 label: 'Produit *',
                 options: _choices(
@@ -538,7 +560,8 @@ class _StockConsumptionHistory extends StatelessWidget {
                   title: Text('${item.productName} · −${item.quantityLabel}'),
                   subtitle: Text(
                     '${item.depotName} → ${item.destinationLabel}\n'
-                    '${item.actorName} · ${dateText(item.createdAt)}\n'
+                    '${item.actorName}\n'
+                    '${_transactionDatesText('Date de consommation', item.operationDate, item.createdAt)}\n'
                     '${item.reference} · ${item.photoCount} photo(s)',
                   ),
                   trailing: loadPhotos != null
