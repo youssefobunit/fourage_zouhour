@@ -61,6 +61,53 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
   @override
   String? get accountId => _client.auth.currentUser?.id;
 
+  Future<String> startPhonePhoto(String purpose) async =>
+      await _client
+              .rpc('start_forage_phone_photo', params: {'p_purpose': purpose})
+              .timeout(const Duration(seconds: 12))
+          as String;
+
+  Future<String?> sendPhonePhoto(String id, [Uint8List? photo]) async =>
+      await _client
+              .rpc(
+                'send_forage_phone_photo',
+                params: {
+                  'p_id': id,
+                  'p_photo': photo == null ? null : base64Encode(photo),
+                },
+              )
+              .timeout(const Duration(seconds: 12))
+          as String?;
+
+  Future<({bool unavailable, Uint8List? photo})> readPhonePhoto(
+    String id,
+  ) async {
+    final result =
+        await _client
+                .rpc(
+                  'read_forage_phone_photo',
+                  params: {'p_id': id, 'p_close': false},
+                )
+                .timeout(const Duration(seconds: 8))
+            as Map;
+    return (
+      unavailable: result['status'] == 'unavailable',
+      photo: result['photo'] is String
+          ? base64Decode(result['photo'] as String)
+          : null,
+    );
+  }
+
+  Future<void> closePhonePhoto(String id) async {
+    try {
+      await _client
+          .rpc('read_forage_phone_photo', params: {'p_id': id, 'p_close': true})
+          .timeout(const Duration(seconds: 8));
+    } catch (_) {
+      // The server also expires requests when the receiver disconnects.
+    }
+  }
+
   Future<Map<String, dynamic>> readProduction(
     String account,
     String? revision,
