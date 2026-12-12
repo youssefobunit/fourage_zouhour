@@ -19,6 +19,7 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v') || (github.repository == 'youssefobunit/fourage_zouhour' && github.ref == 'refs/heads/ios-testflight')
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
 
@@ -29,8 +30,54 @@ jobs:
       - name: Install packages
         run: flutter pub get
 
-      
-      
+      - name: Restore signing key
+        env:
+          FORAGE_KEYSTORE_BASE64: ${{ secrets.FORAGE_KEYSTORE_BASE64 }}
+          FORAGE_STORE_PASSWORD: ${{ secrets.FORAGE_STORE_PASSWORD }}
+          FORAGE_KEY_PASSWORD: ${{ secrets.FORAGE_KEY_PASSWORD }}
+          FORAGE_KEY_ALIAS: ${{ secrets.FORAGE_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          if [[ -z "$FORAGE_KEYSTORE_BASE64" || -z "$FORAGE_STORE_PASSWORD" || -z "$FORAGE_KEY_PASSWORD" || -z "$FORAGE_KEY_ALIAS" ]]; then
+            echo "::error::Android signing secrets are incomplete."
+            exit 1
+          fi
+
+          KEYSTORE="$RUNNER_TEMP/forage-release.p12"
+
+          printf '%s' "$FORAGE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+
+          keytool -list \
+            -storetype PKCS12 \
+            -keystore "$KEYSTORE" \
+            -storepass:env FORAGE_STORE_PASSWORD \
+            -alias "$FORAGE_KEY_ALIAS"
+
+          cat > "$RUNNER_TEMP/forage-signing.properties" <<EOF
+          storeFile=$KEYSTORE
+          storePassword=$FORAGE_STORE_PASSWORD
+          keyAlias=$FORAGE_KEY_ALIAS
+          keyPassword=$FORAGE_KEY_PASSWORD
+          EOF
+
+      - name: Build Android APK
+        id: build
+        env:
+          FORAGE_SIGNING_PROPERTIES: ${{ runner.temp }}/forage-signing.properties
+        run: |
+          version=$(awk '/^version:/ { sub(/\+.*/, "", $2); print $2; exit }' pubspec.yaml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          build_code=$((20 + GITHUB_RUN_NUMBER))
+
+          flutter build apk --release --build-name="$version" --build-number="$build_code"
+
+          apk="build/app/outputs/flutter-apk/Forage-Zouhour-Android-$version-$build_code.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$apk"
+
+          printf 'apk=%s\n' "$apk" >> "$GITHUB_OUTPUT"
+
       - name: Verify the update uses the original Forage signing certificate
         env:
           APK: ${{ steps.build.outputs.apk }}
@@ -42,7 +89,6 @@ jobs:
           expected="675366284f45464408f276b3635e8eba6664eaf42d854002c2b393065aea8444"
 
           report=$("$apksigner" verify --print-certs "$APK")
-
           printf '%s\n' "$report"
 
           signer=$(printf '%s\n' "$report" |
@@ -65,34 +111,6 @@ jobs:
 
           echo "Original Forage signing certificate verified successfully."
 
-
-
-      - name: Build Android APK
-        id: build
-        env:
-          FORAGE_SIGNING_PROPERTIES: ${{ runner.temp }}/forage-signing.properties
-        run: |
-          version=$(awk '/^version:/ { sub(/\+.*/, "", $2); print $2; exit }' pubspec.yaml)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          # Published Android builds use version codes above the local bootstrap build 20.
-          build_code=$((20 + GITHUB_RUN_NUMBER))
-          flutter build apk --release --build-name="$version" --build-number="$build_code"
-          apk="build/app/outputs/flutter-apk/Forage-Zouhour-Android-$version-$build_code.apk"
-          cp build/app/outputs/flutter-apk/app-release.apk "$apk"
-          printf 'apk=%s\n' "$apk" >> "$GITHUB_OUTPUT"
-
-      - name: Verify the update uses the original Forage signing certificate
-        env:
-          APK: ${{ steps.build.outputs.apk }}
-        run: |
-          apksigner=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -type f -name apksigner | sort -V | tail -n 1)
-          report=$("$apksigner" verify --print-certs "$APK")
-          signer=$(sed -En 's/^Signer #[0-9]+ certificate SHA-256 digest: //p' <<< "$report")
-          if [[ "$signer" != '675366284f45464408f276b3635e8eba6664eaf42d854002c2b393065aea8444' ]]; then
-            echo '::error::The signing key configured in GitHub does not match the original Forage Android release certificate.'
-            exit 1
-          fi
-
       - name: Publish APK
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -108,6 +126,7 @@ jobs:
           APK: ${{ steps.build.outputs.apk }}
         run: |
           tag=android-updates
+
           if gh release view "$tag" --json assets > release.json; then
             if ! jq -e --arg name "$(basename "$APK")" '.assets | any(.name == $name and .state == "uploaded")' release.json > /dev/null; then
               gh release upload "$tag" "$APK"
