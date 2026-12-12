@@ -29,6 +29,7 @@ jobs:
       - name: Install packages
         run: flutter pub get
 
+      
       - name: Restore signing key
         env:
           FORAGE_KEYSTORE_BASE64: ${{ secrets.FORAGE_KEYSTORE_BASE64 }}
@@ -36,24 +37,34 @@ jobs:
           FORAGE_KEY_PASSWORD: ${{ secrets.FORAGE_KEY_PASSWORD }}
           FORAGE_KEY_ALIAS: ${{ secrets.FORAGE_KEY_ALIAS }}
         run: |
+          set -e
+          umask 077
+
           if [[ -z "$FORAGE_KEYSTORE_BASE64" || -z "$FORAGE_STORE_PASSWORD" || -z "$FORAGE_KEY_PASSWORD" || -z "$FORAGE_KEY_ALIAS" ]]; then
-            echo '::error::Android signing secrets are incomplete. Configure FORAGE_KEYSTORE_BASE64, FORAGE_STORE_PASSWORD, FORAGE_KEY_PASSWORD and FORAGE_KEY_ALIAS.'
+            echo "::error::Android signing secrets are incomplete."
             exit 1
           fi
-          if ! printf '%s' "$FORAGE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/forage-release.jks"; then
-            echo '::error::FORAGE_KEYSTORE_BASE64 is not valid Base64.'
+
+          KEYSTORE="$RUNNER_TEMP/forage-release.p12"
+
+          if ! printf '%s' "$FORAGE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"; then
+            echo "::error::Invalid Base64 keystore."
             exit 1
           fi
-          if ! keytool -list -keystore "$RUNNER_TEMP/forage-release.jks" -storepass "$FORAGE_STORE_PASSWORD" -alias "$FORAGE_KEY_ALIAS" >/dev/null 2>&1; then
-            echo '::error::The Android keystore secret cannot be opened. Re-encode the original .jks file and verify its password and alias.'
-            exit 1
-          fi
+
+          keytool -list \
+            -storetype PKCS12 \
+            -keystore "$KEYSTORE" \
+            -storepass:env FORAGE_STORE_PASSWORD \
+            -alias "$FORAGE_KEY_ALIAS"
+
           cat > "$RUNNER_TEMP/forage-signing.properties" <<EOF
-          storeFile=$RUNNER_TEMP/forage-release.jks
+          storeFile=$KEYSTORE
           storePassword=$FORAGE_STORE_PASSWORD
           keyAlias=$FORAGE_KEY_ALIAS
           keyPassword=$FORAGE_KEY_PASSWORD
           EOF
+
 
       - name: Build Android APK
         id: build
