@@ -79,7 +79,26 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
   }
 
   Future<void> saveProductionMachine(Map<String, Object?> values) async {
-    await _client.rpc('save_forage_order_machine', params: values);
+    await _client.rpc(
+      'save_forage_order_machine',
+      // Keep the RPC signature understood by installed versions of the app.
+      params: {...values, 'p_responsible': null},
+    );
+  }
+
+  Future<void> saveProductionCategories(
+    String process,
+    Set<String> inputCategoryIds,
+    Set<String> outputCategoryIds,
+  ) async {
+    await _client.rpc(
+      'save_forage_production_categories',
+      params: {
+        'p_process': process,
+        'p_input_category_ids': inputCategoryIds.toList(),
+        'p_output_category_ids': outputCategoryIds.toList(),
+      },
+    );
   }
 
   Future<void> saveProductionTeam(String id, String name, double rate) async {

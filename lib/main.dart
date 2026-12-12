@@ -778,7 +778,7 @@ abstract final class AppNotifications {
   }
 }
 
-enum UserRole { admin, operator, visitor, validation }
+enum UserRole { admin, operator, visitor, validation, machineManager }
 
 /// Pages are granted independently from roles. Roles remain useful shortcuts,
 /// while this list lets an administrator give a person only the screens needed.
@@ -839,6 +839,7 @@ extension UserRoleLabel on UserRole {
     UserRole.operator => 'Opérateur',
     UserRole.visitor => 'Visiteur',
     UserRole.validation => 'Validation',
+    UserRole.machineManager => 'Responsable machine',
   };
 }
 
@@ -900,7 +901,10 @@ class AppUser {
   static Set<AppPage> _defaultPages(Set<UserRole> values) {
     if (values.contains(UserRole.admin)) return AppPage.values.toSet();
     final pages = <AppPage>{AppPage.dashboard};
-    if (values.contains(UserRole.operator)) pages.add(AppPage.machines);
+    if (values.contains(UserRole.operator) ||
+        values.contains(UserRole.machineManager)) {
+      pages.add(AppPage.machines);
+    }
     if (values.contains(UserRole.validation)) pages.add(AppPage.validation);
     if (values.contains(UserRole.visitor)) {
       pages.addAll({
@@ -915,15 +919,29 @@ class AppUser {
 
   static Set<AppPage> _defaultWritablePages(Set<UserRole> values) {
     if (values.contains(UserRole.admin)) return AppPage.values.toSet();
-    if (values.contains(UserRole.operator)) return {AppPage.machines};
+    if (values.contains(UserRole.operator) ||
+        values.contains(UserRole.machineManager)) {
+      return {AppPage.machines};
+    }
     if (values.contains(UserRole.validation)) return {AppPage.validation};
     return {};
   }
 
   bool get isAdmin => admin || roles.contains(UserRole.admin);
-  UserRole get effectiveRole => isAdmin ? UserRole.admin : roles.first;
+  UserRole get effectiveRole {
+    if (isAdmin) return UserRole.admin;
+    if (roles.contains(UserRole.machineManager)) return UserRole.machineManager;
+    return roles.first;
+  }
+
   bool get isOperator => roles.contains(UserRole.operator);
   bool get isVisitor => roles.contains(UserRole.visitor);
+  bool get isMachineManager => effectiveRole == UserRole.machineManager;
+  bool get canManageProductionOrders =>
+      canLogIn &&
+      isMachineManager &&
+      canAccess(AppPage.machines) &&
+      canWritePage(AppPage.machines);
   bool get canValidate => isAdmin || roles.contains(UserRole.validation);
   bool get isDeveloper =>
       isAdmin && canLogIn && (isPrivateOwner || developerAccess);
@@ -7145,8 +7163,11 @@ class _ForageHomeState extends State<ForageHome> {
             'Terminez l’ordre en cours sur cette machine.',
           (_, 'Finish open operations before converting the machine') =>
             'Terminez et validez les opérations ouvertes avant la conversion.',
-          (_, 'Invalid machine or responsible account') =>
-            'Vérifiez le compte actif du responsable, la photo et l’équipe.',
+          (_, 'Invalid machine configuration') =>
+            'Vérifiez le nom, le type, la photo et l’équipe de la machine.',
+          (_, 'Production categories not configured') => 'Configurez les catégories de ce type de machine dans Paramètres de production.',
+          (_, 'Production category no longer exists') => 'Une catégorie sélectionnée n’est plus dans le catalogue. Synchronisez le catalogue puis vérifiez les paramètres.',
+          (_, 'Production products outside configured categories') => 'Les catégories autorisées ont changé. Vérifiez les paramètres puis rouvrez l’ordre.',
           (_, 'Unbalanced production quantities') => 'Les quantités de matière, de retour et de déchets ne correspondent pas.',
           (_, 'Material already collected') =>
             'Le prélèvement est déjà confirmé.',
@@ -7192,7 +7213,6 @@ class _ForageHomeState extends State<ForageHome> {
       MaterialPageRoute(
         builder: (_) => _OrderMachineForm(
           depots: depots,
-          users: widget.users,
           teams: _production.value.teams,
           machine: machine,
           legacy: legacy,
@@ -7208,14 +7228,49 @@ class _ForageHomeState extends State<ForageHome> {
 
   Future<void> addMachine() => _configureProductionMachine();
 
+  Future<void> _openProductionSettings({_ProductionProcess? process}) async {
+    if (!widget.user.isAdmin) return;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _ProductionSettingsForm(
+          categories: categories,
+          rules: _production.value.categoryRules,
+          initialProcess: process ?? _ProductionProcess.values.first,
+          save: (type, rules) => _changeProduction(
+            'production-categories-${type.name}',
+            (cloud) => cloud.saveProductionCategories(
+              type.name,
+              rules.inputs,
+              rules.outputs,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _addProductionOrder(_ProductionMachine machine) async {
     if (!widget.user.isAdmin) return;
+    final rules = _production.value.categoryRules[machine.process];
+    final inputs = categories
+        .where((category) => rules?.inputs.contains(category.id) ?? false)
+        .toList();
+    final outputs = categories
+        .where((category) => rules?.outputs.contains(category.id) ?? false)
+        .toList();
+    if (inputs.isEmpty || outputs.isEmpty) {
+      await _openProductionSettings(process: machine.process);
+      return;
+    }
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
         builder: (_) => _NewProductionOrderForm(
           machine: machine,
           products: products,
+          inputCategories: inputs,
+          outputCategories: outputs,
           depots: depots,
           available: depotStock,
           save: (id, values) => _changeProduction(
@@ -7265,7 +7320,7 @@ class _ForageHomeState extends State<ForageHome> {
           content: Text(
             pickup
                 ? '${_productionQuantity(order.inputQuantity, order.inputUnit)} de ${order.inputName} seront retirés de ${order.sourceName} pour ${order.productionDepotName}.'
-                : 'Le responsable ne pourra plus prélever la matière pour cet ordre.',
+                : 'Les responsables ne pourront plus prélever la matière pour cet ordre.',
           ),
           actions: [
             TextButton(
@@ -8236,7 +8291,7 @@ class _ForageHomeState extends State<ForageHome> {
         : operations
               .where((operation) => operation.operatorId == widget.user.id)
               .toList();
-    if (widget.user.isOperator &&
+    if ((widget.user.isOperator || widget.user.isMachineManager) &&
         widget.user.allowedPages.length == 1 &&
         widget.user.allowedPages.contains(AppPage.machines)) {
       return Scaffold(
@@ -8537,7 +8592,11 @@ class _ForageHomeState extends State<ForageHome> {
     final converted = _production.value.machines
         .map((machine) => machine.legacyId)
         .toSet();
-    final displayed = target == null ? machines : [target];
+    final displayed = widget.user.isMachineManager && !widget.user.isOperator
+        ? const <FactoryMachine>[]
+        : target == null
+        ? machines
+        : [target];
     return MachinesPage(
       machines: displayed
           .where((machine) => !converted.contains(machine.id))
@@ -8557,6 +8616,9 @@ class _ForageHomeState extends State<ForageHome> {
           ? (machine) => _configureProductionMachine(legacy: machine)
           : null,
       onAddExternal: widget.user.isAdmin ? _addExternalProduction : null,
+      onProductionSettings: widget.user.isAdmin
+          ? _openProductionSettings
+          : null,
       productionMachineCount: _production.value.machines.length,
       productionSection: _ProductionSection(
         data: _production.value,
@@ -14807,6 +14869,7 @@ class MachinesPage extends StatelessWidget {
     this.productionMachineCount = 0,
     this.onConfigureOrders,
     this.onAddExternal,
+    this.onProductionSettings,
   });
   final List<FactoryMachine> machines;
   final List<Operation> operations;
@@ -14826,6 +14889,7 @@ class MachinesPage extends StatelessWidget {
   final int productionMachineCount;
   final ValueChanged<FactoryMachine>? onConfigureOrders;
   final VoidCallback? onAddExternal;
+  final VoidCallback? onProductionSettings;
   @override
   Widget build(BuildContext context) => Page(
     child: Column(
@@ -14838,40 +14902,49 @@ class MachinesPage extends StatelessWidget {
               '${productionMachineCount + machines.where((machine) => !machine.temporary).length} machine(s) · ${machines.where((machine) => machine.temporary).length} travail(s) externe(s)',
         ),
         const SizedBox(height: 14),
-        Row(
-          children: [
-            const Spacer(),
-            if (showReviews)
-              Badge(
-                isLabelVisible: pendingReviews > 0,
-                label: Text('$pendingReviews'),
-                child: Tooltip(
-                  message: pendingReviews == 0
-                      ? 'Contrôles'
-                      : '$pendingReviews contrôle(s) à vérifier',
-                  child: OutlinedButton.icon(
-                    onPressed: onOpenReviews,
-                    icon: const Icon(_WorkspaceIcons.checks),
-                    label: const Text('Contrôles'),
+        Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (showReviews)
+                Badge(
+                  isLabelVisible: pendingReviews > 0,
+                  label: Text('$pendingReviews'),
+                  child: Tooltip(
+                    message: pendingReviews == 0
+                        ? 'Contrôles'
+                        : '$pendingReviews contrôle(s) à vérifier',
+                    child: OutlinedButton.icon(
+                      onPressed: onOpenReviews,
+                      icon: const Icon(_WorkspaceIcons.checks),
+                      label: const Text('Contrôles'),
+                    ),
                   ),
                 ),
-              ),
-            if (onAddExternal case final addExternal?)
-              IconButton(
-                tooltip: 'Ajouter un travail externe',
-                onPressed: addExternal,
-                icon: const Icon(Icons.local_shipping_outlined),
-              ),
-            if (user.isAdmin)
-              Padding(
-                padding: const EdgeInsets.only(left: 8),
-                child: FilledButton.icon(
+              if (onAddExternal case final addExternal?)
+                IconButton(
+                  tooltip: 'Ajouter un travail externe',
+                  onPressed: addExternal,
+                  icon: const Icon(Icons.local_shipping_outlined),
+                ),
+              if (onProductionSettings case final openSettings?)
+                OutlinedButton.icon(
+                  onPressed: openSettings,
+                  icon: const Icon(PhosphorIconsRegular.gearSix),
+                  label: const Text('Paramètres'),
+                ),
+              if (user.isAdmin)
+                FilledButton.icon(
                   onPressed: onAdd,
                   icon: const Icon(Icons.add),
                   label: const Text('Ajouter'),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
         if (productionSection case final production?) ...[
           const SizedBox(height: 12),
@@ -14895,11 +14968,13 @@ class MachinesPage extends StatelessWidget {
             ),
           ),
         const SizedBox(height: 14),
-        if (machines.isEmpty && productionMachineCount == 0)
+        if (machines.isEmpty &&
+            productionMachineCount == 0 &&
+            !user.isMachineManager)
           const Empty(
             icon: _WorkspaceIcons.machines,
             title: 'Aucune machine',
-            detail: 'Ajoutez une machine et son opérateur responsable.',
+            detail: 'Ajoutez une machine pour préparer un ordre de production.',
           )
         else if (machines.isNotEmpty)
           Wrap(
@@ -22314,6 +22389,10 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
                 : (value) => setState(() {
                     if (value ?? false) {
                       roles.add(role);
+                      if (role == UserRole.machineManager) {
+                        pages.add(AppPage.machines);
+                        writablePages.add(AppPage.machines);
+                      }
                     } else {
                       roles.remove(role);
                     }
@@ -22615,20 +22694,22 @@ class _UserFormState extends State<UserForm> {
             ),
           ),
           const SizedBox(height: 8),
-          SegmentedButton<UserRole>(
-            showSelectedIcon: MediaQuery.sizeOf(context).width >= 440,
-            segments: const [
-              ButtonSegment(value: UserRole.operator, label: Text('Opérateur')),
-              ButtonSegment(value: UserRole.visitor, label: Text('Visiteur')),
-              ButtonSegment(
-                value: UserRole.validation,
-                label: Text('Validation'),
-              ),
-            ],
-            selected: {role},
-            onSelectionChanged: saving
-                ? null
-                : (value) => setState(() => role = value.first),
+          LayoutBuilder(
+            builder: (context, constraints) => SegmentedButton<UserRole>(
+              direction: constraints.maxWidth < 500
+                  ? Axis.vertical
+                  : Axis.horizontal,
+              segments: [
+                for (final option in UserRole.values.where(
+                  (option) => option != UserRole.admin,
+                ))
+                  ButtonSegment(value: option, label: Text(option.label)),
+              ],
+              selected: {role},
+              onSelectionChanged: saving
+                  ? null
+                  : (value) => setState(() => role = value.first),
+            ),
           ),
           const SizedBox(height: 18),
           _FormSubmit(

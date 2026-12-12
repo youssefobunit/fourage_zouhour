@@ -56,8 +56,6 @@ class _ProductionMachine {
       name = row['name'] as String,
       process = _ProductionProcess.values.byName(row['process'] as String),
       depotId = row['depot_id'] as String,
-      responsibleId = row['responsible_id'] as String,
-      responsibleName = row['responsible_name'] as String,
       teamId = row['team_id'] as String,
       teamName = row['team_name'] as String,
       photo = base64Decode(row['photo'] as String);
@@ -67,8 +65,6 @@ class _ProductionMachine {
   final String name;
   final _ProductionProcess process;
   final String depotId;
-  final String responsibleId;
-  final String responsibleName;
   final String teamId;
   final String teamName;
   final Uint8List photo;
@@ -84,8 +80,12 @@ class _ProductionOrder {
   String get machineName => _row['machine_name'] as String;
   _ProductionProcess get process =>
       _ProductionProcess.values.byName(_row['process'] as String);
-  String get responsibleId => _row['responsible_id'] as String;
-  String get responsibleName => _row['responsible_name'] as String;
+  String get legacyAssigneeId => _row['responsible_id'] as String? ?? '';
+  String? get legacyAssigneeName =>
+      legacyAssigneeId.isEmpty ? null : _row['responsible_name'] as String?;
+  String? get acceptedBy => _row['accepted_by_name'] as String?;
+  String? get pickedUpBy => _row['picked_up_by_name'] as String?;
+  String? get finishedBy => _row['finished_by_name'] as String?;
   String get teamId => _row['team_id'] as String;
   String get teamName => _row['team_name'] as String;
   double get rate => (_row['meter_rate'] as num?)?.toDouble() ?? 0;
@@ -124,6 +124,24 @@ class _ProductionOrder {
 DateTime _productionDate(Object? value) =>
     DateTime.parse(value as String).toLocal();
 
+String _productionStepLabel(DateTime date, String? actor) =>
+    [dateText(date), ?actor].join(' · ');
+
+class _ProductionCategoryRules {
+  const _ProductionCategoryRules({
+    this.inputs = const {},
+    this.outputs = const {},
+  });
+
+  factory _ProductionCategoryRules.fromRow(Map row) => _ProductionCategoryRules(
+    inputs: Set<String>.from(row['input_category_ids'] as List),
+    outputs: Set<String>.from(row['output_category_ids'] as List),
+  );
+
+  final Set<String> inputs;
+  final Set<String> outputs;
+}
+
 class _ProductionData {
   const _ProductionData.empty()
     : revision = null,
@@ -132,7 +150,8 @@ class _ProductionData {
       movements = const [],
       teams = const [],
       payments = const [],
-      stockDeltas = const {};
+      stockDeltas = const {},
+      categoryRules = const {};
 
   factory _ProductionData.fromRow(Map<String, dynamic> row) {
     List<Map> rows(String key) => (row[key] as List).cast<Map>();
@@ -163,6 +182,12 @@ class _ProductionData {
       teams: rows('teams').map(_ProductionTeam.fromRow).toList(),
       payments: rows('payments'),
       stockDeltas: stockDeltas,
+      categoryRules: {
+        for (final row
+            in (row['category_rules'] as List? ?? const []).cast<Map>())
+          _ProductionProcess.values.byName(row['process'] as String):
+              _ProductionCategoryRules.fromRow(row),
+      },
     );
   }
 
@@ -174,6 +199,7 @@ class _ProductionData {
     required this.teams,
     required this.payments,
     required this.stockDeltas,
+    required this.categoryRules,
   });
 
   final String? revision;
@@ -183,12 +209,133 @@ class _ProductionData {
   final List<_ProductionTeam> teams;
   final List<Map> payments;
   final Map<(String, String), int> stockDeltas;
+  final Map<_ProductionProcess, _ProductionCategoryRules> categoryRules;
+}
+
+class _ProductionSettingsForm extends StatefulWidget {
+  const _ProductionSettingsForm({
+    required this.categories,
+    required this.rules,
+    required this.initialProcess,
+    required this.save,
+  });
+
+  final List<ProductCategory> categories;
+  final Map<_ProductionProcess, _ProductionCategoryRules> rules;
+  final _ProductionProcess initialProcess;
+  final Future<bool> Function(_ProductionProcess, _ProductionCategoryRules)
+  save;
+
+  @override
+  State<_ProductionSettingsForm> createState() =>
+      _ProductionSettingsFormState();
+}
+
+class _ProductionSettingsFormState extends State<_ProductionSettingsForm> {
+  late final _drafts = {...widget.rules};
+  late var _process = widget.initialProcess;
+  bool _saving = false;
+
+  Future<void> _save(_ProductionCategoryRules rules) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final saved = await widget.save(_process, rules);
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (saved) {
+      message(context, 'Paramètres enregistrés pour ${_process.label}.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final categories = _choices(
+      widget.categories,
+      (item) => item.id,
+      (item) => item.name,
+    );
+    final rules = _drafts[_process] ?? const _ProductionCategoryRules();
+    final selected = _ProductionCategoryRules(
+      inputs: rules.inputs.where(categories.containsKey).toSet(),
+      outputs: rules.outputs.where(categories.containsKey).toSet(),
+    );
+    return FormShell(
+      title: 'Paramètres de production',
+      icon: PhosphorIconsRegular.gearSix,
+      child: Column(
+        spacing: 12,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          LiquidSelectFormField<_ProductionProcess>(
+            initialValue: _process,
+            decoration: const InputDecoration(labelText: 'Type de machine'),
+            items: [
+              for (final process in _ProductionProcess.values)
+                DropdownMenuItem(value: process, child: Text(process.label)),
+            ],
+            onChanged: _saving
+                ? null
+                : (process) {
+                    if (process != null) setState(() => _process = process);
+                  },
+          ),
+          if (categories.isEmpty)
+            const Text(
+              'Créez des catégories dans le catalogue pour configurer les ordres.',
+            )
+          else ...[
+            IgnorePointer(
+              ignoring: _saving,
+              child: Column(
+                spacing: 12,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SearchChoiceField(
+                    label: 'Catégories de matières premières',
+                    options: categories,
+                    selected: selected.inputs,
+                    multiple: true,
+                    allowClear: false,
+                    onChanged: (ids) => setState(
+                      () => _drafts[_process] = _ProductionCategoryRules(
+                        inputs: ids,
+                        outputs: selected.outputs,
+                      ),
+                    ),
+                  ),
+                  SearchChoiceField(
+                    label: 'Catégories de produits finis',
+                    options: categories,
+                    selected: selected.outputs,
+                    multiple: true,
+                    allowClear: false,
+                    onChanged: (ids) => setState(
+                      () => _drafts[_process] = _ProductionCategoryRules(
+                        inputs: selected.inputs,
+                        outputs: ids,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            FilledButton(
+              onPressed:
+                  _saving || selected.inputs.isEmpty || selected.outputs.isEmpty
+                  ? null
+                  : () => _save(selected),
+              child: const Text('Enregistrer les paramètres'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 class _OrderMachineForm extends StatefulWidget {
   const _OrderMachineForm({
     required this.depots,
-    required this.users,
     required this.teams,
     required this.addTeam,
     required this.save,
@@ -197,7 +344,6 @@ class _OrderMachineForm extends StatefulWidget {
   });
 
   final List<Depot> depots;
-  final List<AppUser> users;
   final List<_ProductionTeam> teams;
   final Future<_ProductionTeam?> Function() addTeam;
   final Future<bool> Function(Map<String, Object?>) save;
@@ -216,8 +362,6 @@ class _OrderMachineFormState extends State<_OrderMachineForm> {
   );
   late final _teams = [...widget.teams];
   late String? _depot = widget.machine?.depotId;
-  late String? _responsible =
-      widget.machine?.responsibleId ?? widget.legacy?.operatorIds.firstOrNull;
   late String? _team = widget.machine?.teamId;
   late _ProductionProcess? _process =
       widget.machine?.process ??
@@ -255,7 +399,6 @@ class _OrderMachineFormState extends State<_OrderMachineForm> {
       'p_name': _name.text.trim(),
       'p_process': _process!.name,
       'p_depot': _depot,
-      'p_responsible': _responsible,
       'p_team': _team,
       'p_photo': base64Encode(photo),
       'p_legacy_id': widget.machine?.legacyId ?? widget.legacy?.id,
@@ -272,16 +415,6 @@ class _OrderMachineFormState extends State<_OrderMachineForm> {
   Widget build(BuildContext context) {
     final depots = widget.depots
         .where((depot) => depot.type == DepotType.production)
-        .toList();
-    final users = widget.users
-        .where(
-          (user) =>
-              user.canLogIn &&
-              (user.isAdmin ||
-                  (user.isOperator &&
-                      user.canAccess(AppPage.machines) &&
-                      user.canWritePage(AppPage.machines))),
-        )
         .toList();
     return FormShell(
       title: widget.machine == null && widget.legacy == null
@@ -337,21 +470,6 @@ class _OrderMachineFormState extends State<_OrderMachineForm> {
             ),
             if (depots.isEmpty)
               const Text('Créez un dépôt de type Production dans Dépôts.'),
-            LiquidSelectFormField<String>(
-              initialValue: users.any((user) => user.id == _responsible)
-                  ? _responsible
-                  : null,
-              decoration: const InputDecoration(
-                labelText: 'Responsable de la machine *',
-              ),
-              items: [
-                for (final user in users)
-                  DropdownMenuItem(value: user.id, child: Text(user.fullName)),
-              ],
-              onChanged: (value) => _responsible = value,
-              validator: (value) =>
-                  value == null ? 'Choisissez un responsable.' : null,
-            ),
             Row(
               children: [
                 Expanded(
@@ -481,6 +599,8 @@ class _NewProductionOrderForm extends StatefulWidget {
   const _NewProductionOrderForm({
     required this.machine,
     required this.products,
+    required this.inputCategories,
+    required this.outputCategories,
     required this.depots,
     required this.available,
     required this.save,
@@ -488,6 +608,8 @@ class _NewProductionOrderForm extends StatefulWidget {
 
   final _ProductionMachine machine;
   final List<Product> products;
+  final List<ProductCategory> inputCategories;
+  final List<ProductCategory> outputCategories;
   final List<Depot> depots;
   final int Function(String, String) available;
   final Future<bool> Function(String, Map<String, Object?>) save;
@@ -503,6 +625,8 @@ class _NewProductionOrderFormState extends State<_NewProductionOrderForm> {
   String? _input;
   String? _output;
   String? _source;
+  String _inputCategory = '';
+  String _outputCategory = '';
   bool _saving = false;
 
   @override
@@ -541,30 +665,80 @@ class _NewProductionOrderFormState extends State<_NewProductionOrderForm> {
     }
   }
 
+  Iterable<Product> _productsIn(
+    List<ProductCategory> categories,
+    String selected,
+  ) {
+    final members = {
+      for (final category in categories)
+        if (selected.isEmpty || category.id == selected) ...category.productIds,
+    };
+    return widget.products.where(
+      (product) => members.contains(_catalogMembershipId(product)),
+    );
+  }
+
+  Widget _categoryFilter(
+    String label,
+    List<ProductCategory> categories,
+    String selected,
+    ValueChanged<String> changed,
+  ) {
+    if (categories.length == 1) return Text(categories.single.name);
+    return LiquidSelectFormField<String>(
+      initialValue: selected,
+      decoration: InputDecoration(labelText: label),
+      items: [
+        const DropdownMenuItem(
+          value: '',
+          child: Text('Toutes les catégories autorisées'),
+        ),
+        for (final category in categories)
+          DropdownMenuItem(value: category.id, child: Text(category.name)),
+      ],
+      onChanged: _saving ? null : (value) => changed(value ?? ''),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final sources = widget.depots
         .where((depot) => (depot.type ?? DepotType.stock) == DepotType.stock)
         .toList();
-    final input = widget.products
-        .where((product) => product.id == _input)
-        .firstOrNull;
+    final inputs = _productsIn(widget.inputCategories, _inputCategory)
+        .where(
+          (product) => sources.any(
+            (depot) => widget.available(product.id, depot.id) > 0,
+          ),
+        )
+        .toList();
+    final outputs = _productsIn(widget.outputCategories, _outputCategory);
+    final input = inputs.where((product) => product.id == _input).firstOrNull;
     return FormShell(
       title: 'Nouvel ordre de production',
       icon: _WorkspaceIcons.machines,
-      subtitle: '${widget.machine.name} · ${widget.machine.responsibleName}',
+      subtitle: widget.machine.name,
       child: Column(
         spacing: 12,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          _categoryFilter(
+            'Catégorie de matière première',
+            widget.inputCategories,
+            _inputCategory,
+            (value) {
+              if (value == _inputCategory) return;
+              setState(() {
+                _inputCategory = value;
+                _input = null;
+                _source = null;
+              });
+            },
+          ),
           SearchChoiceField(
             label: 'Matière première *',
             options: _choices(
-              widget.products.where(
-                (product) => sources.any(
-                  (depot) => widget.available(product.id, depot.id) > 0,
-                ),
-              ),
+              inputs,
               (product) => product.id,
               (product) => product.displayReference,
             ),
@@ -575,6 +749,8 @@ class _NewProductionOrderFormState extends State<_NewProductionOrderForm> {
               _source = null;
             }),
           ),
+          if (inputs.isEmpty)
+            const Text('Aucune matière première en stock dans ces catégories.'),
           if (input != null)
             LiquidSelectFormField<String>(
               key: ValueKey(input.id),
@@ -602,10 +778,22 @@ class _NewProductionOrderFormState extends State<_NewProductionOrderForm> {
                 ? null
                 : 'Disponible : ${productQuantityLabel(input, widget.available(input.id, _source!))}',
           ),
+          _categoryFilter(
+            'Catégorie de produit fini',
+            widget.outputCategories,
+            _outputCategory,
+            (value) {
+              if (value == _outputCategory) return;
+              setState(() {
+                _outputCategory = value;
+                _output = null;
+              });
+            },
+          ),
           SearchChoiceField(
-            label: 'Produit à fabriquer *',
+            label: 'Produit fini à fabriquer *',
             options: _choices(
-              widget.products,
+              outputs,
               (product) => product.id,
               (product) => product.displayReference,
             ),
@@ -613,8 +801,12 @@ class _NewProductionOrderFormState extends State<_NewProductionOrderForm> {
             allowClear: false,
             onChanged: (ids) => setState(() => _output = ids.firstOrNull),
           ),
+          if (outputs.isEmpty)
+            const Text('Aucun produit fini dans ces catégories.'),
           FilledButton(
-            onPressed: _saving ? null : _save,
+            onPressed: _saving || inputs.isEmpty || outputs.isEmpty
+                ? null
+                : _save,
             child: const Text('Envoyer l’ordre'),
           ),
         ],
@@ -846,12 +1038,15 @@ class _ProductionSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final active = data.orders.where(
+    final orders = user.isAdmin || user.isMachineManager
+        ? data.orders
+        : data.orders.where((order) => order.legacyAssigneeId == user.id);
+    final active = orders.where(
       (order) =>
           order.stage != _ProductionStage.completed &&
           order.stage != _ProductionStage.cancelled,
     );
-    final history = data.orders.where(
+    final history = orders.where(
       (order) =>
           order.stage == _ProductionStage.completed ||
           order.stage == _ProductionStage.cancelled,
@@ -897,7 +1092,6 @@ class _ProductionSection extends StatelessWidget {
                         Text(
                           '${machine.process.label} · ${depotName(machine.depotId)}',
                         ),
-                        Text('Responsable : ${machine.responsibleName}'),
                         Text('Équipe : ${machine.teamName}'),
                         if (user.isAdmin)
                           Wrap(
@@ -928,6 +1122,8 @@ class _ProductionSection extends StatelessWidget {
           for (final order in active)
             _ProductionOrderCard(order: order, user: user, act: act),
         ],
+        if (active.isEmpty && user.isMachineManager)
+          const Text('Aucun ordre de production en cours.'),
         if (history.isNotEmpty)
           Glass(
             child: ExpansionTile(
@@ -986,16 +1182,20 @@ class _ProductionOrderCard extends StatelessWidget {
         Text(
           '${order.sourceName} → ${order.productionDepotName} · ${order.outputName}',
         ),
-        Text('${order.responsibleName} · ${order.teamName}'),
+        Text('Équipe : ${order.teamName}'),
+        if (order.legacyAssigneeName case final name?)
+          Text('Responsable initial : $name'),
         if (order.accepted case final date?)
-          Text('Accepté : ${dateText(date)}'),
+          Text('Accepté : ${_productionStepLabel(date, order.acceptedBy)}'),
         if (order.pickedUp case final date?)
-          Text('Prélevé : ${dateText(date)}'),
+          Text('Prélevé : ${_productionStepLabel(date, order.pickedUpBy)}'),
         Wrap(
           spacing: 8,
           children: [
-            if (order.responsibleId == user.id &&
-                user.canWritePage(AppPage.machines))
+            if (user.canManageProductionOrders ||
+                (order.legacyAssigneeId == user.id &&
+                    (user.isAdmin || user.isOperator) &&
+                    user.canWritePage(AppPage.machines)))
               switch (order.stage) {
                 _ProductionStage.pending => FilledButton(
                   onPressed: () => act(order, 'accept'),

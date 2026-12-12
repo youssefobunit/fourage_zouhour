@@ -3,12 +3,15 @@ part of 'main.dart';
 List<(String, String)> _productionTicketRows(_ProductionOrder order) => [
   ('Ordre', order.reference),
   ('Machine', '${order.machineName} · ${order.process.label}'),
-  ('Responsable', order.responsibleName),
+  if (order.legacyAssigneeName case final name?) ('Responsable initial', name),
   ('Équipe', order.teamName),
   ('Envoyé', dateText(order.created)),
-  if (order.accepted case final date?) ('Accepté', dateText(date)),
-  if (order.pickedUp case final date?) ('Prélèvement confirmé', dateText(date)),
-  if (order.finished case final date?) ('Terminé', dateText(date)),
+  if (order.accepted case final date?)
+    ('Accepté', _productionStepLabel(date, order.acceptedBy)),
+  if (order.pickedUp case final date?)
+    ('Prélèvement confirmé', _productionStepLabel(date, order.pickedUpBy)),
+  if (order.finished case final date?)
+    ('Terminé', _productionStepLabel(date, order.finishedBy)),
   (
     'Matière prélevée',
     '${order.inputName} · ${_productionQuantity(order.inputQuantity, order.inputUnit)}',

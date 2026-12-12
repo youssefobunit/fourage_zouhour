@@ -5,6 +5,11 @@ import { validateUser, readBoundedJson } from '../../supabase/functions/admin-cr
 const valid = () => ({ username:'worker.one', email:'worker@example.com', fullName:'Ouvrier Un',
   password:'Long_password_2026', role:'operator', allowedPages:['dashboard','machines'], writablePages:['machines'] });
 test('accepts a correctly scoped account', () => assert.equal(validateUser(valid()).role,'operator'));
+test('accepts a machine manager with machine access', () => {
+  const manager = validateUser({...valid(), role: 'machineManager'});
+  assert.equal(manager.role, 'machineManager');
+  assert.deepEqual(manager.writablePages, ['machines']);
+});
 for (const [label, change] of Object.entries({
   'admin escalation': {role:'admin'}, 'unknown field': {isAdmin:true},
   'XSS name': {fullName:'<script>alert(1)</script>'}, 'SQL username': {username:"x' OR 1=1--"},

@@ -321,7 +321,7 @@ void main() {
     await tester.tap(find.text('Ouvrir le formulaire'));
     await tester.pumpAndSettle();
     final fields = find.byType(TextFormField);
-    await tester.enterText(fields.at(0), 'Test opérateur');
+    await tester.enterText(fields.at(0), 'Test responsable');
     await tester.enterText(fields.at(1), 'test.operateur');
     await tester.enterText(fields.at(2), ' Test@Example.com ');
     expect(find.text('Mot de passe *'), findsOneWidget);
@@ -368,8 +368,14 @@ void main() {
     );
     expect(draft, isNull);
     await draw(pads.last, pattern);
+    final managerRole = find.text('Responsable machine');
+    await tester.ensureVisible(managerRole);
+    await tester.tap(managerRole);
     await save();
     expect(draft?.email, 'test@example.com');
+    expect(draft?.effectiveRole, UserRole.machineManager);
+    expect(draft?.canManageProductionOrders, isTrue);
+    expect(draft?.canAccess(AppPage.stock), isFalse);
     expect(securePasswordValidator(draft?.password), isNull);
 
     String? submitted;

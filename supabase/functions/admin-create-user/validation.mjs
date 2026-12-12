@@ -13,7 +13,7 @@ export function validateUser(body) {
   if (!/^[a-z0-9._-]{3,32}$/.test(username) || email.length > 254 ||
       !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email) ||
       !fullName || fullName.length > 120 || /[<>\u0000-\u001f\u007f]/.test(fullName) ||
-      !['operator', 'visitor', 'validation'].includes(role) ||
+      !['operator', 'visitor', 'validation', 'machineManager'].includes(role) ||
       typeof password !== 'string' || password.length < 12 || password.length > 128 ||
       new TextEncoder().encode(password).length > 72 ||
       !/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[0-9]/.test(password) ||

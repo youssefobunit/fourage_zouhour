@@ -596,9 +596,13 @@ class _WorkspaceAssistantPanelState extends State<_WorkspaceAssistantPanel> {
       borderRadius: BorderRadius.circular(18),
       borderSide: BorderSide(color: scheme.outline.withValues(alpha: .65)),
     );
+    final sendColor = scheme.brightness == Brightness.light
+        ? AppPalette.primaryDark
+        : scheme.primary;
     return Container(
       padding: EdgeInsets.symmetric(horizontal: 12, vertical: compact ? 5 : 12),
       decoration: BoxDecoration(
+        color: scheme.surface,
         border: Border(
           top: BorderSide(color: scheme.outline.withValues(alpha: .5)),
         ),
@@ -615,15 +619,17 @@ class _WorkspaceAssistantPanelState extends State<_WorkspaceAssistantPanel> {
               keyboardType: TextInputType.multiline,
               inputFormatters: [LengthLimitingTextInputFormatter(600)],
               textInputAction: TextInputAction.send,
+              textAlignVertical: TextAlignVertical.center,
               onSubmitted: (_) => _send(),
               decoration: InputDecoration(
-                hintText: 'Écrivez votre message…',
+                hintText: 'Votre message…',
                 isDense: true,
+                constraints: const BoxConstraints(minHeight: 48),
                 filled: true,
-                fillColor: scheme.surface,
+                fillColor: scheme.surfaceContainerHigh,
                 contentPadding: const EdgeInsets.symmetric(
                   horizontal: 14,
-                  vertical: 13,
+                  vertical: 12,
                 ),
                 border: border,
                 enabledBorder: border,
@@ -634,17 +640,30 @@ class _WorkspaceAssistantPanelState extends State<_WorkspaceAssistantPanel> {
             ),
           ),
           const SizedBox(width: 8),
-          ValueListenableBuilder<TextEditingValue>(
-            valueListenable: _input,
-            builder: (_, value, _) => IconButton.filled(
-              tooltip: 'Envoyer',
-              onPressed: _busy || value.text.trim().isEmpty ? null : _send,
-              style: IconButton.styleFrom(
-                backgroundColor: scheme.primary,
-                foregroundColor: scheme.onPrimary,
-                minimumSize: const Size.square(44),
+          IconButtonTheme(
+            data: const IconButtonThemeData(),
+            child: ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _input,
+              builder: (_, value, _) => IconButton.filled(
+                tooltip: _busy ? 'Réponse en cours…' : 'Envoyer',
+                onPressed: _busy || value.text.trim().isEmpty ? null : _send,
+                style: IconButton.styleFrom(
+                  backgroundColor: sendColor,
+                  foregroundColor: scheme.onPrimary,
+                  disabledBackgroundColor: scheme.surfaceContainerHigh,
+                  disabledForegroundColor: scheme.onSurfaceVariant,
+                  minimumSize: const Size.square(48),
+                ),
+                icon: _busy
+                    ? SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      )
+                    : const Icon(Icons.arrow_upward_rounded, size: 22),
               ),
-              icon: const Icon(Icons.arrow_upward_rounded, size: 22),
             ),
           ),
         ],
