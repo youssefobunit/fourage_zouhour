@@ -41,13 +41,18 @@ class _TransactionPhotoInputState extends State<_TransactionPhotoInput> {
     }
     setState(() => _picking = true);
     try {
-      final photo = await _captureFormPhoto(
+      final photos = await _captureFormPhotos(
         context,
         widget.cloud,
         widget.purpose,
+        limit: _transactionPhotoLimit - widget.count,
       );
-      if (photo != null && mounted && widget.count < _transactionPhotoLimit) {
-        widget.onAdd(photo);
+      if (mounted) {
+        for (final photo in photos.take(
+          _transactionPhotoLimit - widget.count,
+        )) {
+          widget.onAdd(photo);
+        }
       }
     } finally {
       if (mounted) setState(() => _picking = false);

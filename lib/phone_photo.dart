@@ -20,29 +20,45 @@ Future<Uint8List?> _captureFormPhoto(
   BuildContext context,
   CloudSyncClient? cloud,
   _PhonePhotoPurpose purpose,
-) async {
+) async =>
+    (await _captureFormPhotos(context, cloud, purpose, limit: 1)).firstOrNull;
+
+Future<List<Uint8List>> _captureFormPhotos(
+  BuildContext context,
+  CloudSyncClient? cloud,
+  _PhonePhotoPurpose purpose, {
+  required int limit,
+}) async {
   if (!Platform.isWindows) {
-    return _pickWorkshopPhoto(context, ImageSource.camera);
+    final photo = await _pickWorkshopPhoto(context, ImageSource.camera);
+    return [?photo];
   }
   if (cloud is! SupabaseCloudSyncClient || cloud.accountId == null) {
     message(context, 'Connectez-vous à Forage pour utiliser le QR photo.');
-    return null;
+    return [];
   }
   final result = await showDialog<Object>(
     context: context,
-    builder: (_) => _PhonePhotoReceiver(cloud: cloud, purpose: purpose),
+    builder: (_) =>
+        _PhonePhotoReceiver(cloud: cloud, purpose: purpose, limit: limit),
   );
   if (result == _PhonePhotoFallback.windowsCamera && context.mounted) {
-    return _pickWorkshopPhoto(context, ImageSource.camera);
+    final photo = await _pickWorkshopPhoto(context, ImageSource.camera);
+    return [?photo];
   }
-  return result is Uint8List ? result : null;
+  return result is List<Uint8List> ? result : [];
 }
 
 class _PhonePhotoReceiver extends StatefulWidget {
-  const _PhonePhotoReceiver({required this.cloud, required this.purpose});
+  const _PhonePhotoReceiver({
+    required this.cloud,
+    required this.purpose,
+    required this.limit,
+  });
 
   final SupabaseCloudSyncClient cloud;
   final _PhonePhotoPurpose purpose;
+  final int limit;
 
   @override
   State<_PhonePhotoReceiver> createState() => _PhonePhotoReceiverState();
@@ -65,7 +81,10 @@ class _PhonePhotoReceiverState extends State<_PhonePhotoReceiver> {
   Future<void> _start() async {
     final cloud = widget.cloud;
     try {
-      final id = await cloud.startPhonePhoto(widget.purpose.name);
+      final id = await cloud.startPhonePhoto(
+        widget.purpose.name,
+        limit: widget.limit,
+      );
       if (!mounted) {
         unawaited(cloud.closePhonePhoto(id));
         return;
@@ -80,7 +99,7 @@ class _PhonePhotoReceiverState extends State<_PhonePhotoReceiver> {
         );
       });
       _poll = Timer.periodic(const Duration(seconds: 2), (_) => _read(id));
-      _expiry = Timer(const Duration(minutes: 3), _expire);
+      _expiry = Timer(Duration(minutes: widget.limit == 1 ? 3 : 10), _expire);
     } on PostgrestException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -116,7 +135,7 @@ class _PhonePhotoReceiverState extends State<_PhonePhotoReceiver> {
     if (_reading || _qr == null) return;
     _reading = true;
     try {
-      final result = await widget.cloud.readPhonePhoto(id);
+      final result = await widget.cloud.readPhonePhoto(id, limit: widget.limit);
       if (!mounted ||
           _qr == null ||
           ModalRoute.of(context)?.isCurrent != true) {
@@ -124,10 +143,10 @@ class _PhonePhotoReceiverState extends State<_PhonePhotoReceiver> {
       }
       if (result.unavailable) {
         _expire();
-      } else if (result.photo case final photo?) {
+      } else if (result.photos.isNotEmpty) {
         _poll?.cancel();
         _expiry?.cancel();
-        Navigator.pop(context, photo);
+        Navigator.pop(context, result.photos);
       } else if (_error != null) {
         setState(() => _error = null);
       }
@@ -162,8 +181,10 @@ class _PhonePhotoReceiverState extends State<_PhonePhotoReceiver> {
               painter: _PhonePhotoQrPainter(qr),
             ),
             const SizedBox(height: 14),
-            const Text(
-              'Sur le téléphone, ouvrez le même compte Forage et touchez l’icône QR en haut de l’écran. Le code est valable 3 minutes.',
+            Text(
+              widget.limit == 1
+                  ? 'Scannez avec le même compte dans Forage. Le code est valable 3 minutes.'
+                  : 'Scannez une fois dans Forage, prenez jusqu’à ${widget.limit} photos puis envoyez-les ensemble. Le code est valable 10 minutes.',
               textAlign: TextAlign.center,
             ),
           ] else if (_error == null)
@@ -292,22 +313,25 @@ class _PhonePhotoSender extends StatefulWidget {
     required this.cloud,
     required this.id,
     required this.purpose,
+    required this.limit,
   });
 
   final SupabaseCloudSyncClient cloud;
   final String id;
   final _PhonePhotoPurpose purpose;
+  final int limit;
 
   @override
   State<_PhonePhotoSender> createState() => _PhonePhotoSenderState();
 }
 
 class _PhonePhotoSenderState extends State<_PhonePhotoSender> {
-  Uint8List? _photo;
+  final _photos = <Uint8List>[];
   bool _busy = false;
   bool _expired = false;
 
   Future<void> _capture() async {
+    if (_busy || (_photos.length >= widget.limit && widget.limit > 1)) return;
     setState(() => _busy = true);
     try {
       final photo = await _pickWorkshopPhoto(context, ImageSource.camera);
@@ -317,7 +341,10 @@ class _PhonePhotoSenderState extends State<_PhonePhotoSender> {
       if (jpeg == null || jpeg.length > 120 * 1024) {
         return message(context, 'Impossible de lire cette photo. Reprenez-la.');
       }
-      setState(() => _photo = jpeg);
+      setState(() {
+        if (widget.limit == 1) _photos.clear();
+        _photos.add(jpeg);
+      });
     } catch (_) {
       if (mounted) {
         message(context, 'Impossible de lire cette photo. Reprenez-la.');
@@ -328,13 +355,16 @@ class _PhonePhotoSenderState extends State<_PhonePhotoSender> {
   }
 
   Future<void> _send() async {
-    final photo = _photo;
-    if (_busy || photo == null) return;
+    if (_busy || _photos.isEmpty) return;
     setState(() => _busy = true);
     try {
-      final result = await widget.cloud.sendPhonePhoto(widget.id, photo);
+      final sent = await widget.cloud.sendPhonePhotos(
+        widget.id,
+        _photos,
+        limit: widget.limit,
+      );
       if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-      if (result == null) {
+      if (!sent) {
         setState(() => _expired = true);
         return;
       }
@@ -355,29 +385,34 @@ class _PhonePhotoSenderState extends State<_PhonePhotoSender> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_photo case final photo?)
-          ClipRRect(
-            borderRadius: BorderRadius.circular(16),
-            child: Image.memory(photo, height: 240, fit: BoxFit.contain),
-          ),
         if (_expired)
           const Text(
             'Ce QR est expiré ou déjà utilisé. Ouvrez un nouveau QR sur le PC.',
           )
         else ...[
           const SizedBox(height: 12),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _capture,
-            icon: const Icon(PhosphorIconsRegular.camera),
-            label: Text(
-              _photo == null ? 'Prendre une photo' : 'Reprendre la photo',
-            ),
+          MultiImageInput(
+            images: _photos,
+            icon: PhosphorIconsRegular.camera,
+            label: widget.limit == 1 && _photos.isNotEmpty
+                ? 'Reprendre la photo'
+                : 'Prendre une photo (${_photos.length}/${widget.limit})',
+            onTap: _busy || (widget.limit > 1 && _photos.length >= widget.limit)
+                ? null
+                : _capture,
+            onRemove: (index) {
+              if (!_busy) setState(() => _photos.removeAt(index));
+            },
           ),
-          if (_photo != null)
+          if (_photos.isNotEmpty)
             FilledButton.icon(
               onPressed: _busy ? null : _send,
               icon: const Icon(Icons.send_rounded),
-              label: const Text('Envoyer au PC'),
+              label: Text(
+                widget.limit == 1
+                    ? 'Envoyer au PC'
+                    : 'Envoyer les photos au PC',
+              ),
             ),
         ],
       ],

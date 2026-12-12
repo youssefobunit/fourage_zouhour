@@ -56,6 +56,7 @@ part 'workshop_sync.dart';
 part 'workshop_notifications.dart';
 part 'workshop_photo.dart';
 part 'phone_photo.dart';
+part 'accounting_payments.dart';
 part 'tube_montage.dart';
 part 'workspace_search.dart';
 part 'workspace_assistant.dart';
@@ -781,7 +782,14 @@ abstract final class AppNotifications {
   }
 }
 
-enum UserRole { admin, operator, visitor, validation, machineManager }
+enum UserRole {
+  admin,
+  operator,
+  visitor,
+  validation,
+  machineManager,
+  accountant,
+}
 
 /// Pages are granted independently from roles. Roles remain useful shortcuts,
 /// while this list lets an administrator give a person only the screens needed.
@@ -843,6 +851,7 @@ extension UserRoleLabel on UserRole {
     UserRole.visitor => 'Visiteur',
     UserRole.validation => 'Validation',
     UserRole.machineManager => 'Responsable machine',
+    UserRole.accountant => 'Comptable',
   };
 }
 
@@ -903,6 +912,7 @@ class AppUser {
 
   static Set<AppPage> _defaultPages(Set<UserRole> values) {
     if (values.contains(UserRole.admin)) return AppPage.values.toSet();
+    if (values.contains(UserRole.accountant)) return {};
     final pages = <AppPage>{AppPage.dashboard};
     if (values.contains(UserRole.operator) ||
         values.contains(UserRole.machineManager)) {
@@ -922,6 +932,7 @@ class AppUser {
 
   static Set<AppPage> _defaultWritablePages(Set<UserRole> values) {
     if (values.contains(UserRole.admin)) return AppPage.values.toSet();
+    if (values.contains(UserRole.accountant)) return {};
     if (values.contains(UserRole.operator) ||
         values.contains(UserRole.machineManager)) {
       return {AppPage.machines};
@@ -933,11 +944,13 @@ class AppUser {
   bool get isAdmin => admin || roles.contains(UserRole.admin);
   UserRole get effectiveRole {
     if (isAdmin) return UserRole.admin;
+    if (roles.contains(UserRole.accountant)) return UserRole.accountant;
     if (roles.contains(UserRole.machineManager)) return UserRole.machineManager;
     return roles.first;
   }
 
   bool get isOperator => roles.contains(UserRole.operator);
+  bool get isAccountant => effectiveRole == UserRole.accountant;
   bool get isVisitor => roles.contains(UserRole.visitor);
   bool get isMachineManager => effectiveRole == UserRole.machineManager;
   bool get canManageProductionOrders =>
@@ -953,11 +966,13 @@ class AppUser {
   /// reactivates the account. A leave end date is informational only.
   bool get canLogIn => status == UserStatus.active;
   bool canAccess(AppPage page) {
+    if (isAccountant) return false;
     if (page == AppPage.team) return isAdmin;
     return isAdmin || allowedPages.contains(page);
   }
 
-  bool canWritePage(AppPage page) => isAdmin || writablePages.contains(page);
+  bool canWritePage(AppPage page) =>
+      !isAccountant && (isAdmin || writablePages.contains(page));
 
   AppUser copyWith({
     String? password,
@@ -2303,10 +2318,10 @@ class AppDatabase {
   Future<Database> _open() async {
     final database = await openDatabase(
       _databasePath ?? join(await getDatabasesPath(), _databaseName),
-      version: 46,
+      version: 47,
       onCreate: (database, version) async {
         await database.execute(
-          "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL, full_name TEXT NOT NULL, admin INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'operator', roles TEXT NOT NULL DEFAULT '[\"operator\"]', allowed_pages TEXT NOT NULL DEFAULT '[]', writable_pages TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', leave_until INTEGER, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, is_private_owner INTEGER NOT NULL DEFAULT 0)",
+          "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL, full_name TEXT NOT NULL, admin INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'accountant', roles TEXT NOT NULL DEFAULT '[\"accountant\"]', allowed_pages TEXT NOT NULL DEFAULT '[]', writable_pages TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', leave_until INTEGER, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, is_private_owner INTEGER NOT NULL DEFAULT 0)",
         );
         await database.execute(
           'CREATE TABLE user_sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, logged_in_at INTEGER NOT NULL, logged_out_at INTEGER)',
@@ -2716,6 +2731,19 @@ class AppDatabase {
             );
           }
           await _setWorkshopSyncSetting(database, 'cloud_sync_revision', null);
+        }
+        if (oldVersion < 47) {
+          await database.update(
+            'users',
+            {
+              'role': UserRole.accountant.name,
+              'roles': jsonEncode([UserRole.accountant.name]),
+              'allowed_pages': '[]',
+              'writable_pages': '[]',
+            },
+            where: 'role = ? AND admin = 0',
+            whereArgs: [UserRole.operator.name],
+          );
         }
       },
     );
@@ -5106,6 +5134,8 @@ class _ForageAppState extends State<ForageApp> {
                   onApprovedDeviceLogin: acceptApprovedDeviceLogin,
                   signInWithEmail: false,
                 )
+        : current!.isAccountant
+        ? _AccountingPaymentsPage(database: database, onLogout: logout)
         : ForageHome(
             user: current!,
             users: users,
@@ -6628,9 +6658,9 @@ class _ForageHomeState extends State<ForageHome> {
       MaterialPageRoute(builder: (_) => const _PhonePhotoScanner()),
     );
     if (id == null || !mounted) return;
-    final String? name;
+    final ({String purpose, int limit})? request;
     try {
-      name = await cloud.sendPhonePhoto(id);
+      request = await cloud.inspectPhonePhoto(id);
     } catch (_) {
       if (mounted) {
         message(context, 'Vérification du QR impossible. Réessayez.');
@@ -6639,21 +6669,26 @@ class _ForageHomeState extends State<ForageHome> {
     }
     if (!mounted) return;
     final purpose = _PhonePhotoPurpose.values
-        .where((value) => value.name == name)
+        .where((value) => value.name == request?.purpose)
         .firstOrNull;
-    if (purpose == null) {
+    if (purpose == null || request == null) {
       return message(
         context,
         'QR expiré, déjà utilisé ou associé à un autre compte.',
       );
     }
+    final limit = request.limit;
     final sent = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) =>
-            _PhonePhotoSender(cloud: cloud, id: id, purpose: purpose),
+        builder: (_) => _PhonePhotoSender(
+          cloud: cloud,
+          id: id,
+          purpose: purpose,
+          limit: limit,
+        ),
       ),
     );
-    if (sent == true && mounted) message(context, 'Photo envoyée au PC.');
+    if (sent == true && mounted) message(context, 'Envoi au PC terminé.');
   }
 
   Future<void> addStock({String? initialProductId}) async {
@@ -6678,14 +6713,6 @@ class _ForageHomeState extends State<ForageHome> {
       ),
     );
     if (!mounted || item == null) return;
-    final payment = await Navigator.push<PaymentEntryResult>(
-      context,
-      MaterialPageRoute(builder: (_) => PaymentForm(competitors: competitors)),
-    );
-    if (payment == null) return;
-    for (final competitor in payment.newCompetitors) {
-      await widget.database.insertCompetitor(competitor);
-    }
     final draft = await widget.database.addStock(
       StockAddition(
         productId: item.productId,
@@ -6701,24 +6728,15 @@ class _ForageHomeState extends State<ForageHome> {
         operationDate: item.operationDate,
         draft: item.draft,
         transportCharge: item.transportCharge,
-        payments: payment.allocations,
       ),
     );
-    await widget.database.insertTransactionPayments(
-      stockAdditionId: draft.id,
-      allocations: payment.allocations,
-    );
-    final refreshedPayments = await widget.database.loadTransactionPayments();
     if (mounted) {
-      setState(() {
-        competitors = [...competitors, ...payment.newCompetitors];
-        stockAdditions = [draft, ...stockAdditions];
-        transactionPayments = refreshedPayments;
-      });
+      setState(() => stockAdditions = [draft, ...stockAdditions]);
       message(
         context,
         'Achat enregistré comme brouillon : validation requise.',
       );
+      if (widget.database.cloudSync != null) unawaited(_synchronizeWorkshop());
     }
   }
 
@@ -6790,14 +6808,6 @@ class _ForageHomeState extends State<ForageHome> {
       ),
     );
     if (!mounted || sale == null) return;
-    final payment = await Navigator.push<PaymentEntryResult>(
-      context,
-      MaterialPageRoute(builder: (_) => PaymentForm(competitors: competitors)),
-    );
-    if (payment == null) return;
-    for (final competitor in payment.newCompetitors) {
-      await widget.database.insertCompetitor(competitor);
-    }
     final item = Sale(
       id: sale.id,
       productId: sale.productId,
@@ -6812,21 +6822,13 @@ class _ForageHomeState extends State<ForageHome> {
       transportCharge: sale.transportCharge,
     );
     await widget.database.insertSale(item);
-    await widget.database.insertTransactionPayments(
-      saleId: item.id,
-      allocations: payment.allocations,
-    );
-    final refreshedPayments = await widget.database.loadTransactionPayments();
     if (mounted) {
-      setState(() {
-        competitors = [...competitors, ...payment.newCompetitors];
-        sales = [item, ...sales];
-        transactionPayments = refreshedPayments;
-      });
+      setState(() => sales = [item, ...sales]);
       message(
         context,
         'Vente enregistrée comme brouillon : validation requise.',
       );
+      if (widget.database.cloudSync != null) unawaited(_synchronizeWorkshop());
     }
   }
 
@@ -7117,22 +7119,11 @@ class _ForageHomeState extends State<ForageHome> {
   }
 
   void openTransactionPayments() {
+    if (!widget.user.isAdmin) return;
     Navigator.push<void>(
       context,
       MaterialPageRoute(
-        builder: (_) => TransactionPaymentsPage(
-          payments: transactionPayments,
-          sales: sales,
-          purchases: stockAdditions,
-          products: products,
-          clients: clients,
-          suppliers: suppliers,
-          competitors: competitors,
-          depotName: (id) => depot(id)?.name ?? 'Stock général',
-          onOpenAttachments: widget.user.isAdmin
-              ? _openTransactionPhotos
-              : null,
-        ),
+        builder: (_) => _AccountingPaymentsPage(database: widget.database),
       ),
     );
   }
@@ -10223,12 +10214,6 @@ class AppHeader extends StatelessWidget {
                 const SizedBox(width: 4),
               ],
               _DashboardHeaderButton(
-                label: 'Paramètres',
-                onTap: () => _showSettings(context),
-                child: const Icon(PhosphorIconsRegular.gearSix, size: 20),
-              ),
-              const SizedBox(width: 7),
-              _DashboardHeaderButton(
                 label: 'Profil',
                 onTap: () => _showSettings(context),
                 child: Text(
@@ -10968,12 +10953,6 @@ class _WindowsTopBar extends StatelessWidget {
               child: const Icon(_WorkspaceIcons.analytics, size: 21),
             ),
           ],
-          const SizedBox(width: 7),
-          _DashboardHeaderButton(
-            label: 'Paramètres',
-            onTap: onOpenProfile,
-            child: const Icon(PhosphorIconsRegular.gearSix, size: 20),
-          ),
           const SizedBox(width: 7),
           _DashboardHeaderButton(
             label: 'Profil',
@@ -22673,12 +22652,12 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
       widget.user.copyWith(
         password: pendingPassword ?? widget.user.password,
         roles: roles,
-        allowedPages: pages,
-        writablePages: writablePages,
+        allowedPages: roles.contains(UserRole.accountant) ? {} : pages,
+        writablePages: roles.contains(UserRole.accountant) ? {} : writablePages,
         status: status,
         leaveUntil: leaveUntil,
         clearLeaveUntil: status != UserStatus.onLeave,
-        canExport: canExport,
+        canExport: canExport && !roles.contains(UserRole.accountant),
         loginStartTime: loginStartTime,
         loginEndTime: loginEndTime,
         clearLoginSchedule: loginStartTime == null || loginEndTime == null,
@@ -22775,26 +22754,37 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
           'Rôles (cumulables)',
           style: TextStyle(fontWeight: FontWeight.w900, fontSize: 17),
         ),
-        ...UserRole.values.map(
-          (role) => CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(role.label),
-            value: roles.contains(role),
-            onChanged: !widget.canManage
-                ? null
-                : (value) => setState(() {
-                    if (value ?? false) {
-                      roles.add(role);
-                      if (role == UserRole.machineManager) {
-                        pages.add(AppPage.machines);
-                        writablePages.add(AppPage.machines);
-                      }
-                    } else {
-                      roles.remove(role);
-                    }
-                  }),
-          ),
-        ),
+        ...UserRole.values
+            .where((role) => role != UserRole.operator)
+            .map(
+              (role) => CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(role.label),
+                value: roles.contains(role),
+                onChanged: !widget.canManage
+                    ? null
+                    : (value) => setState(() {
+                        if (value ?? false) {
+                          if (role == UserRole.accountant) {
+                            roles.clear();
+                            pages.clear();
+                            writablePages.clear();
+                            canExport = false;
+                          } else {
+                            roles.remove(UserRole.accountant);
+                          }
+                          roles.remove(UserRole.operator);
+                          roles.add(role);
+                          if (role == UserRole.machineManager) {
+                            pages.add(AppPage.machines);
+                            writablePages.add(AppPage.machines);
+                          }
+                        } else {
+                          roles.remove(role);
+                        }
+                      }),
+              ),
+            ),
         const SizedBox(height: 8),
         const Text(
           'Pages et droit d’ajout',
@@ -22805,7 +22795,10 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
           style: TextStyle(color: _atelierMuted(context), fontSize: 12),
         ),
         const SizedBox(height: 6),
-        ...AppPage.values.map(accessCheck),
+        if (roles.contains(UserRole.accountant))
+          const Text('Accès réservé à la page Paiements.')
+        else
+          ...AppPage.values.map(accessCheck),
         if (widget.canManage) ...[
           const SizedBox(height: 18),
           const Text(
@@ -22817,7 +22810,9 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
             value: canExport,
             title: const Text('Autoriser l’export Excel'),
             subtitle: const Text('L’administrateur a toujours ce droit.'),
-            onChanged: (value) => setState(() => canExport = value),
+            onChanged: roles.contains(UserRole.accountant)
+                ? null
+                : (value) => setState(() => canExport = value),
           ),
           const SizedBox(height: 12),
           const Text(
@@ -22961,7 +22956,7 @@ class _UserFormState extends State<UserForm> {
   final email = TextEditingController();
   final user = TextEditingController();
   final password = TextEditingController();
-  UserRole role = UserRole.operator;
+  UserRole role = UserRole.accountant;
   var usesPattern = false;
   var saving = false;
 
@@ -23097,7 +23092,8 @@ class _UserFormState extends State<UserForm> {
                   : Axis.horizontal,
               segments: [
                 for (final option in UserRole.values.where(
-                  (option) => option != UserRole.admin,
+                  (option) =>
+                      option != UserRole.admin && option != UserRole.operator,
                 ))
                   ButtonSegment(value: option, label: Text(option.label)),
               ],

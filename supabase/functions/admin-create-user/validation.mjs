@@ -13,14 +13,19 @@ export function validateUser(body) {
   if (!/^[a-z0-9._-]{3,32}$/.test(username) || email.length > 254 ||
       !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email) ||
       !fullName || fullName.length > 120 || /[<>\u0000-\u001f\u007f]/.test(fullName) ||
-      !['operator', 'visitor', 'validation', 'machineManager'].includes(role) ||
+      !['operator', 'accountant', 'visitor', 'validation', 'machineManager'].includes(role) ||
       typeof password !== 'string' || password.length < 12 || password.length > 128 ||
       new TextEncoder().encode(password).length > 72 ||
       !/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[0-9]/.test(password) ||
       !validPages(allowedPages) || !validPages(writablePages) ||
       writablePages.some(page => !allowedPages.includes(page)) ||
-      allowedPages.includes('team') || (role === 'visitor' && writablePages.length > 0)) {
+      allowedPages.includes('team') ||
+      (role === 'visitor' && writablePages.length > 0) ||
+      (role === 'accountant' && allowedPages.length > 0)) {
     throw new Error('Invalid user details, password or access rights');
+  }
+  if (role === 'operator') {
+    return { username, email, fullName, password, role: 'accountant', allowedPages: [], writablePages: [] };
   }
   return { username, email, fullName, password, role, allowedPages, writablePages };
 }
