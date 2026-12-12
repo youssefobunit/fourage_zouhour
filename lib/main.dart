@@ -9000,7 +9000,7 @@ class _ForageHomeState extends State<ForageHome> {
         ),
       target(
         'Paramètres',
-        'settings | الإعدادات | الاعدادات',
+        'settings | الإعدادات | الاعدادات | بارامتر | باراميتر | بارامترات | الباراميتر',
         Icons.settings_outlined,
         () {
           _openWorkspaceSettings(

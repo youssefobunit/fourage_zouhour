@@ -103,6 +103,13 @@ void main() {
       await tester.pumpAndSettle();
       await ask('Stock de BENT-001 dans Zone 1');
       expect(find.textContaining('Stock disponible : 7 kg'), findsOneWidget);
+      await tester.tap(find.byTooltip('Réduire l’assistant'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Assistant FORAGE'), findsNothing);
+      expect(find.text('Reprendre le chat'), findsOneWidget);
+      await tester.tap(find.text('Reprendre le chat'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Stock disponible : 7 kg'), findsOneWidget);
       await ask('فتح ليا BENT-001');
       expect(find.byType(ProductDetailsPage), findsOneWidget);
       expect(find.byTooltip('Envoyer'), findsOneWidget);
@@ -118,6 +125,9 @@ void main() {
       expect(find.byType(DepotsPage), findsOneWidget);
       expect(find.byType(ProductDetailsPage), findsNothing);
       expect(find.byTooltip('Envoyer'), findsOneWidget);
+      await ask('إفتح صفحة بارامتر');
+      expect(find.byType(SettingsPage), findsOneWidget);
+      expect(find.text('Page ouverte : Paramètres.'), findsOneWidget);
     },
   );
 
