@@ -165,35 +165,6 @@ enum _DashboardPeriod {
     month => DateTime(day.year, day.month, day.day - 29),
     year => DateTime(day.year),
   };
-
-  List<DateTime> endDates(DateTime day) {
-    final first = start(day);
-    final tomorrow = DateTime(day.year, day.month, day.day + 1);
-    if (this == today) return [first, tomorrow];
-    if (this == year) {
-      return [
-        first,
-        for (var month = 2; month <= day.month; month++)
-          DateTime(day.year, month),
-        tomorrow,
-      ];
-    }
-    final step = this == week ? 1 : 3;
-    return [
-      first,
-      for (
-        var dayOffset = step;
-        DateTime(
-          first.year,
-          first.month,
-          first.day + dayOffset,
-        ).isBefore(tomorrow);
-        dayOffset += step
-      )
-        DateTime(first.year, first.month, first.day + dayOffset),
-      tomorrow,
-    ];
-  }
 }
 
 enum _StockHealth {
@@ -242,7 +213,7 @@ class _DashboardStats {
        depots = {for (final depot in inventory.depots) depot.id: depot.name} {
     final day = DateUtils.dateOnly(now);
     final firstDay = period.start(day);
-    final endDates = period.endDates(day);
+    final end = DateTime(day.year, day.month, day.day + 1);
     final balances = <String, int>{};
     bool selectedUnit(String id) => products[id]?.hoseManagedByMeter == meters;
     for (final product in products.values) {
@@ -294,8 +265,8 @@ class _DashboardStats {
       }
       final date = movement.date.toLocal();
       if (delta != 0) selectedDeltas.add((date, delta));
-      if (!date.isBefore(firstDay) && date.isBefore(endDates.last)) {
-        if (recent.length == 8) recent.removeAt(0);
+      if (!date.isBefore(firstDay) && date.isBefore(end)) {
+        if (recent.length == 4) recent.removeAt(0);
         recent.add(movement);
         if (delta > 0) {
           entries += delta;
@@ -313,17 +284,24 @@ class _DashboardStats {
     // Initial stock has no recorded date, so it is the opening balance.
     var balance =
         total - selectedDeltas.fold<int>(0, (sum, entry) => sum + entry.$2);
-    var index = 0;
-    for (final end in endDates) {
-      while (index < selectedDeltas.length &&
-          selectedDeltas[index].$1.isBefore(end)) {
-        balance += selectedDeltas[index++].$2;
+    for (final (date, delta) in selectedDeltas) {
+      if (date.isBefore(firstDay)) {
+        balance += delta;
+      } else {
+        break;
       }
-      history.add((
-        date: end.subtract(const Duration(milliseconds: 1)),
-        quantity: balance,
-      ));
     }
+    history.add((date: firstDay, quantity: balance));
+    for (final (date, delta) in selectedDeltas) {
+      if (date.isBefore(firstDay)) continue;
+      if (!date.isBefore(end)) break;
+      balance += delta;
+      history.add((date: date, quantity: balance));
+    }
+    history.add((
+      date: end.subtract(const Duration(milliseconds: 1)),
+      quantity: balance,
+    ));
   }
 
   final Map<String, Product> products;
