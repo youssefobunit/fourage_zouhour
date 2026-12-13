@@ -222,6 +222,7 @@ class _WorkspaceAssistantPanel extends StatefulWidget {
     required this.items,
     required this.ask,
     required this.readStock,
+    required this.readRecentProducts,
     required this.canOpenProducts,
     required this.canOpenDepots,
     required this.onOpen,
@@ -232,6 +233,8 @@ class _WorkspaceAssistantPanel extends StatefulWidget {
   final List<WorkspaceSearchItem> Function() items;
   final _AskAssistant? ask;
   final String Function(String product, String? depot) readStock;
+  final ({String text, List<WorkspaceSearchItem> matches}) Function(bool arabic)
+  readRecentProducts;
   final bool canOpenProducts;
   final bool canOpenDepots;
   final Future<bool> Function(WorkspaceSearchItem) onOpen;
@@ -252,6 +255,15 @@ class _WorkspaceAssistantPanelState extends State<_WorkspaceAssistantPanel> {
   );
   static final _stockCommand = RegExp(
     r'^(?:stock (?:de|du|des)|كم باقي من|شحال باقي من)\s+(.+?)(?:\s+(?:dans|في|ف)\s+(.+))?$',
+  );
+  static final _recentProductsArabic = RegExp(
+    r'^(?:(?:هل (?:هناك|يوجد|توجد)|واش كاين(?:ين)?|شنو هما|شنو|وريني) )?'
+    r'(?:(?:[اأإ]ي|شي|شيء من) )?(?:ال)?(?:منتجات|منتوجات|منتج|منتوج) '
+    r'(?:ال)?جديد(?:ة|ين)?$',
+  );
+  static final _recentProductsFrench = RegExp(
+    r"^(?:(?:y a-t-il|il y a|quels sont|montre(?:-moi)?|affiche) )?"
+    r'(?:(?:des|les) )?(?:derniers produits|nouveaux produits|produits recents)$',
   );
   static final _article = RegExp(r"^(?:le |la |les |l[’'])");
   static final _pagePrefix = RegExp(r'^(?:page|صفحة)\s+');
@@ -339,6 +351,12 @@ class _WorkspaceAssistantPanelState extends State<_WorkspaceAssistantPanel> {
     });
     final index = _messages.length - 1;
     final normalized = _assistantKey(question);
+    final recentArabic = _recentProductsArabic.hasMatch(normalized);
+    if (recentArabic || _recentProductsFrench.hasMatch(normalized)) {
+      final results = widget.readRecentProducts(recentArabic);
+      _reply(index, results.text, results.matches);
+      return;
+    }
     if (_stockCommand.firstMatch(normalized) case final stock?) {
       _reply(index, widget.readStock(stock.group(1)!, stock.group(2)));
       return;
@@ -743,7 +761,19 @@ class _WorkspaceAssistantPanelState extends State<_WorkspaceAssistantPanel> {
             clipBehavior: Clip.antiAlias,
             child: item.matches.isNotEmpty
                 ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (item.text.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+                          child: Text(
+                            item.text,
+                            textDirection:
+                                RegExp(r'[\u0600-\u06ff]').hasMatch(item.text)
+                                ? TextDirection.rtl
+                                : TextDirection.ltr,
+                          ),
+                        ),
                       for (final match in item.matches)
                         ListTile(
                           leading: Icon(match.icon, color: scheme.primary),

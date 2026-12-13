@@ -8800,6 +8800,7 @@ class _ForageHomeState extends State<ForageHome> {
         items: _assistantItems,
         ask: client?.ask,
         readStock: _readAssistantStock,
+        readRecentProducts: _readAssistantRecentProducts,
         canOpenProducts: user.canAccess(AppPage.products),
         canOpenDepots: user.canAccess(AppPage.stock),
         onOpen: _openAssistantDestination,
@@ -9078,33 +9079,87 @@ class _ForageHomeState extends State<ForageHome> {
     return '${item.displayReference}$locationName\nStock disponible : ${productQuantityLabel(item, available)}';
   }
 
+  ({String text, List<WorkspaceSearchItem> matches}) _readAssistantRecentProducts(
+    bool arabic,
+  ) {
+    if (!widget.user.canAccess(AppPage.products)) {
+      return (
+        text: arabic
+            ? 'ما عندكش صلاحية باش تشوف المنتجات.'
+            : 'Vous n’avez pas accès au catalogue des produits.',
+        matches: [],
+      );
+    }
+    if (loading || loadError != null) {
+      return (
+        text: arabic
+            ? 'حالياً ما قدرتش نتحقق من الكاتالوغ.'
+            : 'Le catalogue est actuellement indisponible.',
+        matches: [],
+      );
+    }
+
+    final now = DateTime.now();
+    final oldest = now.subtract(const Duration(days: 7)).microsecondsSinceEpoch;
+    final newest = now.microsecondsSinceEpoch;
+    final recent = <({int timestamp, Product product})>[];
+    for (final product in products) {
+      if (product.parentProductId != null) continue;
+      // ProductForm assigns epoch microseconds on creation. Imports may use
+      // other IDs, which cannot establish when a product was added.
+      final timestamp = int.tryParse(product.id);
+      if (timestamp != null && timestamp >= oldest && timestamp <= newest) {
+        recent.add((timestamp: timestamp, product: product));
+      }
+    }
+    recent.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    if (recent.isEmpty) {
+      return (
+        text: arabic
+            ? 'ما لقيتش منتجات بتاريخ إضافة فآخر 7 أيام فالكاتالوغ ديال هاد الجهاز.'
+            : 'Aucun produit daté des 7 derniers jours dans le catalogue de cet appareil.',
+        matches: [],
+      );
+    }
+    return (
+      text: arabic
+          ? 'آخر المنتجات المضافة فـ7 أيام فالكاتالوغ ديال هاد الجهاز.'
+          : 'Derniers produits ajoutés ces 7 jours dans le catalogue de cet appareil.',
+      matches: [
+        for (final entry in recent.take(5))
+          _productSearchItem(context, entry.product),
+      ],
+    );
+  }
+
+  WorkspaceSearchItem _productSearchItem(BuildContext context, Product item) => (
+    title: item.displayReference,
+    detail: item.typeLabel,
+    keywords: '${item.name} | ${item.reference}',
+    icon: _WorkspaceIcons.products,
+    open: () => Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ProductDetailsPage(
+          product: item,
+          stockPieces: stock(item.id),
+          allProducts: products,
+          stock: stock,
+          categories: categories,
+          depots: depots,
+          depotStock: depotStock,
+          canEdit: widget.user.canWritePage(AppPage.products),
+          onAddStock: addStockFor,
+        ),
+      ),
+    ),
+  );
+
   List<WorkspaceSearchItem> _workspaceSearchItems(
     BuildContext context,
     List<Operation> visibleOperations,
   ) => [
     if (widget.user.canAccess(AppPage.products))
-      for (final item in products)
-        (
-          title: item.displayReference,
-          detail: item.typeLabel,
-          keywords: '${item.name} | ${item.reference}',
-          icon: _WorkspaceIcons.products,
-          open: () => Navigator.of(context).push<void>(
-            MaterialPageRoute(
-              builder: (_) => ProductDetailsPage(
-                product: item,
-                stockPieces: stock(item.id),
-                allProducts: products,
-                stock: stock,
-                categories: categories,
-                depots: depots,
-                depotStock: depotStock,
-                canEdit: widget.user.canWritePage(AppPage.products),
-                onAddStock: addStockFor,
-              ),
-            ),
-          ),
-        ),
+      for (final item in products) _productSearchItem(context, item),
     if (widget.user.canAccess(AppPage.machines))
       for (final item in machines)
         (

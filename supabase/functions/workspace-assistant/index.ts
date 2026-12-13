@@ -112,7 +112,7 @@ export default {
       if (error) return reply(503, "assistant_not_configured");
       if (data !== true) return reply(429, "request_limit");
 
-      const upstream = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
+      const request: RequestInit = {
         method: "POST",
         signal: AbortSignal.timeout(28_000),
         headers: {
@@ -132,9 +132,23 @@ export default {
           max_tokens: 550,
           stream: true,
         }),
-      });
+      };
+      const endpoint = "https://integrate.api.nvidia.com/v1/chat/completions";
+      let upstream = await fetch(endpoint, request);
+      if (!upstream.ok) {
+        console.warn(`NVIDIA assistant returned HTTP ${upstream.status}`);
+      }
+      if (upstream.status >= 500) {
+        await upstream.body?.cancel();
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        upstream = await fetch(endpoint, request);
+        if (!upstream.ok) {
+          console.warn(`NVIDIA assistant retry returned HTTP ${upstream.status}`);
+        }
+      }
       if (!upstream.ok || !upstream.body ||
           !upstream.headers.get("content-type")?.includes("text/event-stream")) {
+        if (upstream.ok) console.warn("NVIDIA assistant returned no event stream");
         await upstream.body?.cancel();
         return upstream.status === 429
           ? reply(429, "provider_busy")
@@ -143,7 +157,8 @@ export default {
       return new Response(upstream.body, {
         headers: { ...headers, "Content-Type": "text/event-stream" },
       });
-    } catch (_) {
+    } catch (error) {
+      console.warn(`Assistant request failed (${error instanceof Error ? error.name : "unknown"})`);
       return reply(502, "provider_unavailable");
     }
   },
