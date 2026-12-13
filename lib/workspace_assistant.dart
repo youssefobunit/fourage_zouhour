@@ -34,6 +34,7 @@ class WorkspaceAssistantHost extends StatefulWidget {
 }
 
 class _WorkspaceAssistantHostState extends State<WorkspaceAssistantHost> {
+  final _chatOpen = ValueNotifier(false);
   Widget? _panel;
   bool _minimized = false;
 
@@ -43,7 +44,22 @@ class _WorkspaceAssistantHostState extends State<WorkspaceAssistantHost> {
     if (!widget.enabled) {
       _panel = null;
       _minimized = false;
+      _chatOpen.value = false;
     }
+  }
+
+  void _close() {
+    setState(() {
+      _panel = null;
+      _minimized = false;
+    });
+    _chatOpen.value = false;
+  }
+
+  @override
+  void dispose() {
+    _chatOpen.dispose();
+    super.dispose();
   }
 
   void open(Widget Function(VoidCallback, VoidCallback) buildPanel) {
@@ -54,14 +70,13 @@ class _WorkspaceAssistantHostState extends State<WorkspaceAssistantHost> {
         key: UniqueKey(),
         initialEntries: [
           OverlayEntry(
-            builder: (_) => buildPanel(
-              () => setState(() => _panel = null),
-              () => setState(() => _minimized = true),
-            ),
+            builder: (_) =>
+                buildPanel(_close, () => setState(() => _minimized = true)),
           ),
         ],
       );
     });
+    _chatOpen.value = true;
   }
 
   @override
@@ -127,6 +142,19 @@ class _WorkspaceAssistantLauncher extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final host = context
+        .findAncestorStateOfType<_WorkspaceAssistantHostState>();
+    final launcher = _buildButton(context);
+    if (host == null) return launcher;
+    return ValueListenableBuilder<bool>(
+      valueListenable: host._chatOpen,
+      child: launcher,
+      builder: (_, chatOpen, child) =>
+          chatOpen ? const SizedBox.shrink() : child!,
+    );
+  }
+
+  Widget _buildButton(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Tooltip(
       message: 'Assistant FORAGE',
@@ -194,6 +222,7 @@ class _WorkspaceAssistantPanel extends StatefulWidget {
     required this.items,
     required this.ask,
     required this.readStock,
+    required this.readRecentProducts,
     required this.canOpenProducts,
     required this.canOpenDepots,
     required this.onOpen,
@@ -204,6 +233,8 @@ class _WorkspaceAssistantPanel extends StatefulWidget {
   final List<WorkspaceSearchItem> Function() items;
   final _AskAssistant? ask;
   final String Function(String product, String? depot) readStock;
+  final ({String text, List<WorkspaceSearchItem> matches}) Function(bool arabic)
+  readRecentProducts;
   final bool canOpenProducts;
   final bool canOpenDepots;
   final Future<bool> Function(WorkspaceSearchItem) onOpen;
@@ -217,7 +248,7 @@ class _WorkspaceAssistantPanel extends StatefulWidget {
 
 class _WorkspaceAssistantPanelState extends State<_WorkspaceAssistantPanel> {
   static final _openPrefix = RegExp(
-    r'^(?:ouvre(?:-moi)?|va (?:a|au|aux)|open|go to|افتح|فتح ليا|وريني|ديني|خذني إلى)\s+(.+)$',
+    r'^(?:ouvre(?:-moi)?|va (?:a|au|aux)|open|go to|[اأإ]فتح|فتح ليا|وريني|ديني|خذني إلى)\s+(.+)$',
   );
   static final _searchPrefix = RegExp(
     r'^(?:cherche|recherche|trouve|find|search for|قلب على|ابحث عن|بحث على)\s+(.+)$',
@@ -225,7 +256,20 @@ class _WorkspaceAssistantPanelState extends State<_WorkspaceAssistantPanel> {
   static final _stockCommand = RegExp(
     r'^(?:stock (?:de|du|des)|كم باقي من|شحال باقي من)\s+(.+?)(?:\s+(?:dans|في|ف)\s+(.+))?$',
   );
+  static final _recentProductsArabic = RegExp(
+    r'^(?:(?:هل (?:هناك|يوجد|توجد)|واش كاين(?:ين)?|شنو هما|شنو|وريني) )?'
+    r'(?:(?:[اأإ]ي|شي|شيء من) )?(?:ال)?(?:منتجات|منتوجات|منتج|منتوج) '
+    r'(?:ال)?جديد(?:ة|ين)?$',
+  );
+  static final _recentProductsFrench = RegExp(
+    r"^(?:(?:y a-t-il|il y a|quels sont|montre(?:-moi)?|affiche) )?"
+    r'(?:(?:des|les) )?(?:derniers produits|nouveaux produits|produits recents)$',
+  );
   static final _article = RegExp(r"^(?:le |la |les |l[’'])");
+  static final _pagePrefix = RegExp(r'^(?:page|صفحة)\s+');
+  static final _toolTextStart = RegExp(
+    r'^`*(?:json\s+)?\s*(?:find_workspace|get_stock)\s*[{(\[<]',
+  );
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
   final _scroll = ScrollController();
@@ -249,6 +293,13 @@ class _WorkspaceAssistantPanelState extends State<_WorkspaceAssistantPanel> {
         _scroll.jumpTo(_scroll.position.maxScrollExtent);
       }
     });
+  }
+
+  bool _mayBeToolText(String text) {
+    final start = text.trimLeft().replaceFirst(RegExp(r'^`+\s*'), '');
+    return _toolTextStart.hasMatch(text.trimLeft()) ||
+        'find_workspace'.startsWith(start.trimRight()) ||
+        'get_stock'.startsWith(start.trimRight());
   }
 
   void _reply(
@@ -300,6 +351,12 @@ class _WorkspaceAssistantPanelState extends State<_WorkspaceAssistantPanel> {
     });
     final index = _messages.length - 1;
     final normalized = _assistantKey(question);
+    final recentArabic = _recentProductsArabic.hasMatch(normalized);
+    if (recentArabic || _recentProductsFrench.hasMatch(normalized)) {
+      final results = widget.readRecentProducts(recentArabic);
+      _reply(index, results.text, results.matches);
+      return;
+    }
     if (_stockCommand.firstMatch(normalized) case final stock?) {
       _reply(index, widget.readStock(stock.group(1)!, stock.group(2)));
       return;
@@ -307,7 +364,9 @@ class _WorkspaceAssistantPanelState extends State<_WorkspaceAssistantPanel> {
     final open = _openPrefix.firstMatch(normalized);
     final search = _searchPrefix.firstMatch(normalized);
     final phrase = open?.group(1) ?? search?.group(1);
-    final localQuery = phrase?.replaceFirst(_article, '') ?? question;
+    final localQuery =
+        phrase?.replaceFirst(_article, '').replaceFirst(_pagePrefix, '') ??
+        question;
     final local = _assistantMatches(
       widget.items(),
       localQuery,
@@ -340,17 +399,23 @@ class _WorkspaceAssistantPanelState extends State<_WorkspaceAssistantPanel> {
         switch (event) {
           case WorkspaceAssistantText(:final text):
             answer.write(text);
-            _reply(index, answer.toString());
+            final current = answer.toString();
+            if (!_mayBeToolText(current)) _reply(index, current);
           case WorkspaceAssistantTool():
             _runTool(index, event);
             return;
         }
       }
       if (!mounted) return;
-      if (answer.toString().trim().isEmpty) {
+      final text = answer.toString().trim();
+      if (text.isEmpty) {
         _reply(index, 'Le modèle a renvoyé une réponse vide.');
+      } else if (_mayBeToolText(text)) {
+        _reply(
+          index,
+          'Reformulez votre demande avec le nom de la page ou du produit.',
+        );
       } else {
-        final text = answer.toString().trim();
         _modelHistory.addAll([
           {'role': 'user', 'content': question},
           {
@@ -696,7 +761,19 @@ class _WorkspaceAssistantPanelState extends State<_WorkspaceAssistantPanel> {
             clipBehavior: Clip.antiAlias,
             child: item.matches.isNotEmpty
                 ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (item.text.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+                          child: Text(
+                            item.text,
+                            textDirection:
+                                RegExp(r'[\u0600-\u06ff]').hasMatch(item.text)
+                                ? TextDirection.rtl
+                                : TextDirection.ltr,
+                          ),
+                        ),
                       for (final match in item.matches)
                         ListTile(
                           leading: Icon(match.icon, color: scheme.primary),

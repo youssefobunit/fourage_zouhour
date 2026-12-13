@@ -34,7 +34,16 @@ void main() {
       await tester.ensureVisible(newOrder);
       await tester.tap(newOrder);
       await tester.pumpAndSettle();
+      final orderForm = find.text('Nouvel ordre de production');
       final settings = find.text('Paramètres de production');
+      expect(orderForm, findsOneWidget);
+      expect(settings, findsNothing);
+      expect(find.text('Envoyer l’ordre'), findsNothing);
+
+      await tester.tap(
+        find.widgetWithText(OutlinedButton, 'Configurer les catégories'),
+      );
+      await tester.pumpAndSettle();
       expect(settings, findsOneWidget);
       expect(find.text('Roulage'), findsOneWidget);
 
@@ -64,10 +73,8 @@ void main() {
 
       Navigator.of(tester.element(settings)).pop();
       await tester.pumpAndSettle();
-      await tester.ensureVisible(newOrder);
-      await tester.tap(newOrder);
-      await tester.pumpAndSettle();
-      expect(find.text('Nouvel ordre de production'), findsOneWidget);
+      expect(orderForm, findsOneWidget);
+      expect(find.text('Configurer les catégories'), findsNothing);
 
       await tester.tap(
         find.widgetWithText(SearchChoiceField, 'Matière première *'),

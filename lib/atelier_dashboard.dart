@@ -269,7 +269,7 @@ class _DashboardPageState extends State<DashboardPage> {
                     firstFlex: 7,
                     first: _DashboardPanel(
                       title: 'Évolution du stock',
-                      subtitle: 'Stock reconstitué à partir des mouvements enregistrés',
+                      subtitle: 'Solde après chaque entrée ou sortie',
                       child: _DashboardHistory(
                         key: ValueKey((period, showMeters)),
                         history: stats.history,
@@ -936,6 +936,8 @@ class _DashboardHistoryState extends State<_DashboardHistory> {
                       painter: _DashboardLine(
                         values: [for (final point in points) point.quantity],
                         accent: accent,
+                        rise: _StockHealth.good.color(scheme),
+                        fall: _StockHealth.empty.color(scheme),
                         axisStyle: Theme.of(context).textTheme.labelSmall!
                             .copyWith(
                               fontSize: 9,
@@ -1003,29 +1005,42 @@ class _DashboardLine extends CustomPainter {
   const _DashboardLine({
     required this.values,
     required this.accent,
+    required this.rise,
+    required this.fall,
     required this.axisStyle,
     required this.grid,
     required this.selected,
   });
   final List<int> values;
   final Color accent;
+  final Color rise;
+  final Color fall;
   final Color grid;
   final TextStyle axisStyle;
-  static const axisWidth = 40.0;
+  static const axisWidth = 58.0;
   final int selected;
 
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Rect.fromLTRB(axisWidth, 6, size.width - 5, size.height - 6);
     if (rect.isEmpty) return;
-    final lower = min(0, values.reduce(min));
-    final span = max(1, values.reduce(max) - lower);
-    final unit = pow(10, max(0, (log(span / 3) / ln10).floor())).toInt();
-    final step = (span / (3 * unit)).ceil() * unit;
-    final upper = lower + 3 * step;
+    final low = values.reduce(min);
+    final high = values.reduce(max);
+    final interval = max(1, ((high - low) / 3).ceil());
+    final magnitude = pow(10, (log(interval) / ln10).floor()).toInt();
+    final step =
+        [1, 2, 5, 10].firstWhere((factor) => factor * magnitude >= interval) *
+        magnitude;
+    var lower = (low / step).floor() * step;
+    var upper = (high / step).ceil() * step;
+    if (upper == lower) {
+      upper += step;
+      if (lower != 0) lower -= step;
+    }
+    final ticks = (upper - lower) ~/ step;
     final gridPaint = Paint()..color = grid;
-    for (var i = 0; i <= 3; i++) {
-      final y = rect.top + rect.height * i / 3;
+    for (var i = 0; i <= ticks; i++) {
+      final y = rect.top + rect.height * i / ticks;
       canvas.drawLine(Offset(rect.left, y), Offset(rect.right, y), gridPaint);
       final axisLabel = TextPainter(
         text: TextSpan(
@@ -1049,7 +1064,12 @@ class _DashboardLine extends CustomPainter {
           rect.bottom - rect.height * (value - lower) / (upper - lower),
         ),
     ];
-    final line = Path()..addPolygon(points, false);
+    final line = Path()..moveTo(points.first.dx, points.first.dy);
+    for (var i = 1; i < points.length; i++) {
+      line
+        ..lineTo(points[i].dx, points[i - 1].dy)
+        ..lineTo(points[i].dx, points[i].dy);
+    }
     final area = Path.from(line)
       ..lineTo(rect.right, rect.bottom)
       ..lineTo(rect.left, rect.bottom)
@@ -1074,6 +1094,14 @@ class _DashboardLine extends CustomPainter {
         ..strokeWidth = 2.2
         ..strokeJoin = StrokeJoin.round,
     );
+    final direction = Paint()..strokeWidth = 2.2;
+    for (var i = 1; i < points.length; i++) {
+      final from = points[i - 1];
+      final to = points[i];
+      if (to.dy == from.dy) continue;
+      direction.color = values[i] > values[i - 1] ? rise : fall;
+      canvas.drawLine(Offset(to.dx, from.dy), to, direction);
+    }
     final highlight = points[selected];
     canvas.drawLine(
       Offset(highlight.dx, rect.top),
@@ -1081,6 +1109,7 @@ class _DashboardLine extends CustomPainter {
       Paint()..color = accent.withValues(alpha: .35),
     );
     for (final (index, point) in points.indexed) {
+      if (points.length > 24 && index != selected) continue;
       canvas.drawCircle(
         point,
         selected == index ? 4.2 : 2.5,
@@ -1092,6 +1121,8 @@ class _DashboardLine extends CustomPainter {
   @override
   bool shouldRepaint(_DashboardLine old) =>
       old.accent != accent ||
+      old.rise != rise ||
+      old.fall != fall ||
       old.grid != grid ||
       old.axisStyle != axisStyle ||
       old.selected != selected ||

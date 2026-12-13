@@ -129,6 +129,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     var openedReviews = false;
     var openedDepots = false;
+    final day = DateUtils.dateOnly(DateTime.now());
     const extraDepots = [
       Depot(id: 'zone-1', name: 'Zone 1'),
       Depot(id: 'zone-2', name: 'Zone 2'),
@@ -188,16 +189,20 @@ void main() {
                   ...extraDepots,
                 ],
                 additions: [
-                  for (final (amount, draft) in [(8, false), (50, true)])
+                  for (final (amount, draft, reference, hour) in [
+                    (8, false, 'ACH-01', 1),
+                    (2, false, 'ACH-02', 2),
+                    (50, true, 'DRAFT', 3),
+                  ])
                     StockAddition(
                       productId: 'steel',
                       depotId: 'main',
                       pieces: amount,
-                      receiptNumber: draft ? 'DRAFT' : 'ACH-01',
+                      receiptNumber: reference,
                       quantity: amount.toDouble(),
                       unit: InventoryUnit.piece,
                       images: const [],
-                      addedAt: DateTime.now(),
+                      addedAt: day.add(Duration(hours: hour)),
                       draft: draft,
                     ),
                 ],
@@ -214,6 +219,18 @@ void main() {
                     createdAt: DateTime.now().subtract(const Duration(days: 2)),
                     draft: false,
                   ),
+                  Sale(
+                    id: 'VEN-02',
+                    productId: 'steel',
+                    depotId: 'main',
+                    clientId: 'client',
+                    pieces: 2,
+                    quantity: 2,
+                    unit: InventoryUnit.piece,
+                    images: const [],
+                    createdAt: day.add(const Duration(hours: 3)),
+                    draft: false,
+                  ),
                 ],
                 transfers: [
                   StockTransfer(
@@ -222,7 +239,7 @@ void main() {
                     sourceDepotId: 'main',
                     destinationDepotId: 'north',
                     pieces: 5,
-                    createdAt: DateTime.now(),
+                    createdAt: day.add(const Duration(hours: 4)),
                     draft: false,
                   ),
                 ],
@@ -263,7 +280,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('atelier-overview')), findsOneWidget);
     final overview = find.byKey(const ValueKey('atelier-overview'));
-    for (final total in ['24', '8', '4']) {
+    for (final total in ['24', '10', '6']) {
       expect(find.descendant(of: overview, matching: find.text(total)), findsOneWidget);
     }
     expect(find.text('Dépôt principal'), findsWidgets);
@@ -271,9 +288,39 @@ void main() {
     expect(find.text('19'), findsOneWidget);
     expect(find.text('5'), findsOneWidget);
     expect(find.text('DRAFT'), findsNothing);
-    expect(find.text('-4 pièces'), findsOneWidget);
-    await tester.tap(find.text('Aujourd’hui'));
+    for (final reference in ['ACH-01', 'ACH-02', 'VEN-02', 'TRA-01']) {
+      expect(find.text(reference), findsOneWidget);
+    }
+    expect(find.text('VEN-01'), findsNothing);
+    final chart = find.byWidgetPredicate(
+      (widget) =>
+          widget is Semantics &&
+          widget.properties.label == 'Évolution du stock · 6 relevés',
+    );
+    await tester.ensureVisible(chart);
+    final bounds = tester.getRect(chart);
+    await tester.tapAt(
+      Offset(bounds.left + bounds.width * .64, bounds.center.dy),
+    );
+    await tester.pump();
+    expect(find.textContaining('26 pièces (+2)'), findsOneWidget);
+    await tester.tapAt(
+      Offset(bounds.left + bounds.width * .82, bounds.center.dy),
+    );
+    await tester.pump();
+    expect(find.textContaining('24 pièces (-2)'), findsOneWidget);
+    final today = find.text('Aujourd’hui');
+    await tester.ensureVisible(today);
+    await tester.tap(today);
     await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Semantics &&
+            widget.properties.label == 'Évolution du stock · 5 relevés',
+      ),
+      findsOneWidget,
+    );
     expect(find.text('-4 pièces'), findsNothing);
     expect(find.descendant(of: overview, matching: find.text('24')), findsOneWidget);
     final pending = find.text('Contrôles en attente (2)');

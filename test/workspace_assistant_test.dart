@@ -103,6 +103,13 @@ void main() {
       await tester.pumpAndSettle();
       await ask('Stock de BENT-001 dans Zone 1');
       expect(find.textContaining('Stock disponible : 7 kg'), findsOneWidget);
+      await tester.tap(find.byTooltip('Réduire l’assistant'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Assistant FORAGE'), findsNothing);
+      expect(find.text('Reprendre le chat'), findsOneWidget);
+      await tester.tap(find.text('Reprendre le chat'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Stock disponible : 7 kg'), findsOneWidget);
       await ask('فتح ليا BENT-001');
       expect(find.byType(ProductDetailsPage), findsOneWidget);
       expect(find.byTooltip('Envoyer'), findsOneWidget);
@@ -118,8 +125,59 @@ void main() {
       expect(find.byType(DepotsPage), findsOneWidget);
       expect(find.byType(ProductDetailsPage), findsNothing);
       expect(find.byTooltip('Envoyer'), findsOneWidget);
+      await ask('إفتح صفحة بارامتر');
+      expect(find.byType(SettingsPage), findsOneWidget);
+      expect(find.text('Page ouverte : Paramètres.'), findsOneWidget);
     },
   );
+
+  testWidgets('lists recent catalog products without the model', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final now = DateTime.now();
+    await _pumpAssistantWorkspace(
+      tester,
+      atelierTheme(),
+      datedProducts: [
+        for (final (name, age) in [
+          ('Tube TRS récent', const Duration(days: 2)),
+          ('Tôle récente', const Duration(hours: 1)),
+          ('Ancienne tôle', const Duration(days: 8)),
+        ])
+          Product(
+            id: now.subtract(age).microsecondsSinceEpoch.toString(),
+            name: name,
+            width: 0,
+            lengthMeters: 0,
+            lengthUnit: LengthUnit.meter,
+            thickness: 0,
+            kind: ProductKind.standard,
+            initialStock: 0,
+            initialDepotId: 'zone-1',
+            material: MaterialType.steel,
+          ),
+      ],
+    );
+
+    await tester.tap(find.byTooltip('Assistant FORAGE'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'هل هناك أي منتجات جديدة؟');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Envoyer'));
+    await tester.pumpAndSettle();
+
+    final latest = find.text('Tôle récente');
+    final previous = find.text('Tube TRS récent');
+    expect(find.textContaining('آخر المنتجات المضافة'), findsOneWidget);
+    expect(latest, findsOneWidget);
+    expect(previous, findsOneWidget);
+    expect(tester.getTopLeft(latest).dy, lessThan(tester.getTopLeft(previous).dy));
+    expect(find.text('Ancienne tôle'), findsNothing);
+    expect(find.text('BENT-001'), findsNothing);
+    await tester.tap(latest);
+    await tester.pumpAndSettle();
+    expect(find.byType(ProductDetailsPage), findsOneWidget);
+  });
 
   testWidgets('docks the dark desktop panel beside the workspace', (
     tester,
@@ -177,8 +235,9 @@ void main() {
 
 Future<void> _pumpAssistantWorkspace(
   WidgetTester tester,
-  ThemeData theme,
-) async {
+  ThemeData theme, {
+  List<Product> datedProducts = const [],
+}) async {
   final user = AppUser(
     id: 'stock-user',
     username: 'stock.user',
@@ -195,7 +254,7 @@ Future<void> _pumpAssistantWorkspace(
       home: ForageHome(
         user: user,
         users: [user],
-        database: _LocalWorkshop(),
+        database: _LocalWorkshop(datedProducts),
         onUserAdded: (user) async => user,
         onUserUpdated: (_) async {},
         onLogout: () {},
@@ -206,13 +265,17 @@ Future<void> _pumpAssistantWorkspace(
 }
 
 class _LocalWorkshop extends AppDatabase {
+  _LocalWorkshop(this.datedProducts);
+
+  final List<Product> datedProducts;
+
   @override
   Future<double> meterRate() async => 7;
 
   @override
-  Future<WorkshopData> loadWorkshop() async => const WorkshopData(
+  Future<WorkshopData> loadWorkshop() async => WorkshopData(
     products: [
-      Product(
+      const Product(
         id: 'bentonite',
         name: 'Bentonite API',
         reference: 'BENT-001',
@@ -227,8 +290,9 @@ class _LocalWorkshop extends AppDatabase {
         initialDepotId: 'zone-1',
         material: MaterialType.steel,
       ),
+      ...datedProducts,
     ],
-    depots: [Depot(id: 'zone-1', name: 'Zone 1')],
+    depots: const [Depot(id: 'zone-1', name: 'Zone 1')],
     categories: [],
     catalogFamilies: [],
     machines: [],

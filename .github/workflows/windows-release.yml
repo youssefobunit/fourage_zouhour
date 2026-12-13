@@ -2,7 +2,7 @@ name: Windows Setup release
 
 on:
   push:
-    branches: [ios-testflight]
+    branches: [ios-testflight, windows-release]
   workflow_dispatch:
 
 concurrency:
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    if: github.repository == 'youssefobunit/fourage_zouhour' && github.ref == 'refs/heads/ios-testflight'
+    if: github.repository == 'youssefobunit/fourage_zouhour' && (github.ref == 'refs/heads/ios-testflight' || github.ref == 'refs/heads/windows-release')
     runs-on: windows-2025
     timeout-minutes: 30
     outputs:

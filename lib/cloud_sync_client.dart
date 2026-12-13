@@ -61,6 +61,130 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
   @override
   String? get accountId => _client.auth.currentUser?.id;
 
+  Future<Map<String, dynamic>> readAccountingPayments({
+    required bool paid,
+    required int offset,
+  }) async => Map<String, dynamic>.from(
+    await _client.rpc(
+      'get_forage_accounting_payments',
+      params: {'p_paid': paid, 'p_offset': offset},
+    ) as Map,
+  );
+
+  Future<void> saveAccountingPayment({
+    required String kind,
+    required String id,
+    required int createdAt,
+    required List<Map<String, Object?>> allocations,
+  }) async {
+    await _client.rpc(
+      'save_forage_accounting_payment',
+      params: {
+        'p_kind': kind,
+        'p_id': id,
+        'p_created_at': createdAt,
+        'p_allocations': allocations,
+      },
+    );
+  }
+
+  Future<String> startPhonePhoto(String purpose, {required int limit}) async =>
+      await _client
+              .rpc(
+                limit == 1
+                    ? 'start_forage_phone_photo'
+                    : 'start_forage_phone_photo_batch',
+                params: {'p_purpose': purpose, if (limit > 1) 'p_limit': limit},
+              )
+              .timeout(const Duration(seconds: 12))
+          as String;
+
+  Future<String?> sendPhonePhoto(String id, [Uint8List? photo]) async =>
+      await _client
+              .rpc(
+                'send_forage_phone_photo',
+                params: {
+                  'p_id': id,
+                  'p_photo': photo == null ? null : base64Encode(photo),
+                },
+              )
+              .timeout(const Duration(seconds: 12))
+          as String?;
+
+  Future<({String purpose, int limit})?> inspectPhonePhoto(String id) async {
+    try {
+      final result =
+          await _client
+                  .rpc(
+                    'send_forage_phone_photo_batch',
+                    params: {'p_id': id, 'p_photos': null},
+                  )
+                  .timeout(const Duration(seconds: 12))
+              as Map?;
+      return result == null
+          ? null
+          : (
+              purpose: result['purpose'] as String,
+              limit: result['limit'] as int,
+            );
+    } on PostgrestException catch (error) {
+      if (error.code != 'PGRST202') rethrow;
+      final purpose = await sendPhonePhoto(id);
+      return purpose == null ? null : (purpose: purpose, limit: 1);
+    }
+  }
+
+  Future<bool> sendPhonePhotos(
+    String id,
+    List<Uint8List> photos, {
+    required int limit,
+  }) async {
+    if (limit == 1) return await sendPhonePhoto(id, photos.single) != null;
+    return await _client
+            .rpc(
+              'send_forage_phone_photo_batch',
+              params: {
+                'p_id': id,
+                'p_photos': photos.map(base64Encode).toList(),
+              },
+            )
+            .timeout(const Duration(seconds: 30)) !=
+        null;
+  }
+
+  Future<({bool unavailable, List<Uint8List> photos})> readPhonePhoto(
+    String id, {
+    required int limit,
+  }) async {
+    final result =
+        await _client
+                .rpc(
+                  limit == 1
+                      ? 'read_forage_phone_photo'
+                      : 'read_forage_phone_photo_batch',
+                  params: {'p_id': id, if (limit == 1) 'p_close': false},
+                )
+                .timeout(const Duration(seconds: 15))
+            as Map;
+    final encoded =
+        result['photos'] as List? ??
+        [if (result['photo'] case final String photo) photo];
+    return (
+      unavailable: result['status'] == 'unavailable',
+      photos: encoded.whereType<String>().map(base64Decode).toList(),
+    );
+  }
+
+  Future<void> closePhonePhoto(String id) async {
+    try {
+      await _client
+          .rpc('read_forage_phone_photo', params: {'p_id': id, 'p_close': true})
+          .timeout(const Duration(seconds: 8));
+    } catch (_) {
+      // The server also expires requests when the receiver disconnects.
+    }
+  }
+
   Future<Map<String, dynamic>> readProduction(
     String account,
     String? revision,

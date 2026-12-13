@@ -117,7 +117,7 @@ void main() {
   );
 
   testWidgets(
-    'a purchase opens the webcam and the depot offers both photo sources',
+    'a Windows purchase requires a Forage session for QR and the depot offers both sources',
     (tester) async {
       final platform = camera.CameraPlatform.instance;
       final fake = _NoWindowsCamera();
@@ -138,13 +138,13 @@ void main() {
           ),
         ),
       );
-      final addPhoto = find.text('Prendre une photo (0/10)');
+      final addPhoto = find.text('Photographier par QR (0/10)');
       await tester.ensureVisible(addPhoto);
       await tester.tap(addPhoto);
       await tester.pumpAndSettle();
-      expect(fake.opens, 1);
+      expect(fake.opens, 0);
       expect(
-        find.text('Aucune caméra détectée sur cet ordinateur.'),
+        find.text('Connectez-vous à Forage pour utiliser le QR photo.'),
         findsOneWidget,
       );
       expect(find.text('Choisir dans la galerie'), findsNothing);

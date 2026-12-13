@@ -802,7 +802,7 @@ void main() {
           dashboard(desktop: true, onRenameProfile: (_) async {}),
           'forage-windows-settings$suffix.png',
           prepare: () async {
-            await tester.tap(find.byTooltip('Paramètres'));
+            await tester.tap(find.byTooltip('Profil'));
           },
         );
       }

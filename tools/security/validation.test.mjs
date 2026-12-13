@@ -4,7 +4,16 @@ import { validateUser, readBoundedJson } from '../../supabase/functions/admin-cr
 
 const valid = () => ({ username:'worker.one', email:'worker@example.com', fullName:'Ouvrier Un',
   password:'Long_password_2026', role:'operator', allowedPages:['dashboard','machines'], writablePages:['machines'] });
-test('accepts a correctly scoped account', () => assert.equal(validateUser(valid()).role,'operator'));
+test('converts an older operator request to a payment-only account', () => {
+  const accountant = validateUser(valid());
+  assert.equal(accountant.role, 'accountant');
+  assert.deepEqual(accountant.allowedPages, []);
+  assert.deepEqual(accountant.writablePages, []);
+});
+test('accepts a comptable without workshop pages', () => {
+  assert.equal(validateUser({...valid(), role:'accountant', allowedPages:[], writablePages:[]}).role, 'accountant');
+  assert.throws(() => validateUser({...valid(), role:'accountant'}));
+});
 test('accepts a machine manager with machine access', () => {
   const manager = validateUser({...valid(), role: 'machineManager'});
   assert.equal(manager.role, 'machineManager');

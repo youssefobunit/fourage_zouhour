@@ -603,6 +603,7 @@ class _NewProductionOrderForm extends StatefulWidget {
     required this.outputCategories,
     required this.depots,
     required this.available,
+    required this.configureCategories,
     required this.save,
   });
 
@@ -612,6 +613,7 @@ class _NewProductionOrderForm extends StatefulWidget {
   final List<ProductCategory> outputCategories;
   final List<Depot> depots;
   final int Function(String, String) available;
+  final VoidCallback configureCategories;
   final Future<bool> Function(String, Map<String, Object?>) save;
 
   @override
@@ -628,6 +630,36 @@ class _NewProductionOrderFormState extends State<_NewProductionOrderForm> {
   String _inputCategory = '';
   String _outputCategory = '';
   bool _saving = false;
+
+  @override
+  void didUpdateWidget(_NewProductionOrderForm oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.inputCategories.any(
+      (category) => category.id == _inputCategory,
+    )) {
+      _inputCategory = '';
+    }
+    if (!widget.outputCategories.any(
+      (category) => category.id == _outputCategory,
+    )) {
+      _outputCategory = '';
+    }
+    if (_input != null &&
+        !_productsIn(
+          widget.inputCategories,
+          _inputCategory,
+        ).any((product) => product.id == _input)) {
+      _input = null;
+      _source = null;
+    }
+    if (_output != null &&
+        !_productsIn(
+          widget.outputCategories,
+          _outputCategory,
+        ).any((product) => product.id == _output)) {
+      _output = null;
+    }
+  }
 
   @override
   void dispose() {
@@ -686,6 +718,7 @@ class _NewProductionOrderFormState extends State<_NewProductionOrderForm> {
   ) {
     if (categories.length == 1) return Text(categories.single.name);
     return LiquidSelectFormField<String>(
+      key: ValueKey((label, selected)),
       initialValue: selected,
       decoration: InputDecoration(labelText: label),
       items: [
@@ -701,7 +734,29 @@ class _NewProductionOrderFormState extends State<_NewProductionOrderForm> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => FormShell(
+    title: 'Nouvel ordre de production',
+    icon: _WorkspaceIcons.machines,
+    subtitle: widget.machine.name,
+    child: widget.inputCategories.isEmpty || widget.outputCategories.isEmpty
+        ? Column(
+            spacing: 12,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Choisissez les catégories de matières premières et de produits finis pour ${widget.machine.process.label} avant d’envoyer cet ordre.',
+              ),
+              OutlinedButton.icon(
+                onPressed: widget.configureCategories,
+                icon: const Icon(PhosphorIconsRegular.gearSix),
+                label: const Text('Configurer les catégories'),
+              ),
+            ],
+          )
+        : _orderFields(),
+  );
+
+  Widget _orderFields() {
     final sources = widget.depots
         .where((depot) => (depot.type ?? DepotType.stock) == DepotType.stock)
         .toList();
@@ -714,103 +769,98 @@ class _NewProductionOrderFormState extends State<_NewProductionOrderForm> {
         .toList();
     final outputs = _productsIn(widget.outputCategories, _outputCategory);
     final input = inputs.where((product) => product.id == _input).firstOrNull;
-    return FormShell(
-      title: 'Nouvel ordre de production',
-      icon: _WorkspaceIcons.machines,
-      subtitle: widget.machine.name,
-      child: Column(
-        spacing: 12,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _categoryFilter(
-            'Catégorie de matière première',
-            widget.inputCategories,
-            _inputCategory,
-            (value) {
-              if (value == _inputCategory) return;
-              setState(() {
-                _inputCategory = value;
-                _input = null;
-                _source = null;
-              });
-            },
-          ),
-          SearchChoiceField(
-            label: 'Matière première *',
-            options: _choices(
-              inputs,
-              (product) => product.id,
-              (product) => product.displayReference,
-            ),
-            selected: {?_input},
-            allowClear: false,
-            onChanged: (ids) => setState(() {
-              _input = ids.firstOrNull;
+    return Column(
+      spacing: 12,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _categoryFilter(
+          'Catégorie de matière première',
+          widget.inputCategories,
+          _inputCategory,
+          (value) {
+            if (value == _inputCategory) return;
+            setState(() {
+              _inputCategory = value;
+              _input = null;
               _source = null;
-            }),
+            });
+          },
+        ),
+        SearchChoiceField(
+          label: 'Matière première *',
+          options: _choices(
+            inputs,
+            (product) => product.id,
+            (product) => product.displayReference,
           ),
-          if (inputs.isEmpty)
-            const Text('Aucune matière première en stock dans ces catégories.'),
-          if (input != null)
-            LiquidSelectFormField<String>(
-              key: ValueKey(input.id),
-              initialValue: _source,
-              decoration: const InputDecoration(
-                labelText: 'Zone de prélèvement *',
-              ),
-              items: [
-                for (final depot in sources.where(
-                  (depot) => widget.available(input.id, depot.id) > 0,
-                ))
-                  DropdownMenuItem(
-                    value: depot.id,
-                    child: Text(
-                      '${depot.name} · ${productQuantityLabel(input, widget.available(input.id, depot.id))}',
-                    ),
+          selected: {?_input},
+          allowClear: false,
+          onChanged: (ids) => setState(() {
+            _input = ids.firstOrNull;
+            _source = null;
+          }),
+        ),
+        if (inputs.isEmpty)
+          const Text('Aucune matière première en stock dans ces catégories.'),
+        if (input != null)
+          LiquidSelectFormField<String>(
+            key: ValueKey(input.id),
+            initialValue: _source,
+            decoration: const InputDecoration(
+              labelText: 'Zone de prélèvement *',
+            ),
+            items: [
+              for (final depot in sources.where(
+                (depot) => widget.available(input.id, depot.id) > 0,
+              ))
+                DropdownMenuItem(
+                  value: depot.id,
+                  child: Text(
+                    '${depot.name} · ${productQuantityLabel(input, widget.available(input.id, depot.id))}',
                   ),
-              ],
-              onChanged: (value) => setState(() => _source = value),
-            ),
-          _ProductionNumberInput(
-            controller: _quantity,
-            label: 'Quantité à prélever *',
-            helper: input == null || _source == null
-                ? null
-                : 'Disponible : ${productQuantityLabel(input, widget.available(input.id, _source!))}',
+                ),
+            ],
+            onChanged: (value) => setState(() => _source = value),
           ),
-          _categoryFilter(
-            'Catégorie de produit fini',
-            widget.outputCategories,
-            _outputCategory,
-            (value) {
-              if (value == _outputCategory) return;
-              setState(() {
-                _outputCategory = value;
-                _output = null;
-              });
-            },
+        _ProductionNumberInput(
+          controller: _quantity,
+          label: 'Quantité à prélever *',
+          helper: input == null || _source == null
+              ? null
+              : 'Disponible : ${productQuantityLabel(input, widget.available(input.id, _source!))}',
+        ),
+        _categoryFilter(
+          'Catégorie de produit fini',
+          widget.outputCategories,
+          _outputCategory,
+          (value) {
+            if (value == _outputCategory) return;
+            setState(() {
+              _outputCategory = value;
+              _output = null;
+            });
+          },
+        ),
+        SearchChoiceField(
+          label: 'Produit fini à fabriquer *',
+          options: _choices(
+            outputs,
+            (product) => product.id,
+            (product) => product.displayReference,
           ),
-          SearchChoiceField(
-            label: 'Produit fini à fabriquer *',
-            options: _choices(
-              outputs,
-              (product) => product.id,
-              (product) => product.displayReference,
-            ),
-            selected: {?_output},
-            allowClear: false,
-            onChanged: (ids) => setState(() => _output = ids.firstOrNull),
-          ),
-          if (outputs.isEmpty)
-            const Text('Aucun produit fini dans ces catégories.'),
-          FilledButton(
-            onPressed: _saving || inputs.isEmpty || outputs.isEmpty
-                ? null
-                : _save,
-            child: const Text('Envoyer l’ordre'),
-          ),
-        ],
-      ),
+          selected: {?_output},
+          allowClear: false,
+          onChanged: (ids) => setState(() => _output = ids.firstOrNull),
+        ),
+        if (outputs.isEmpty)
+          const Text('Aucun produit fini dans ces catégories.'),
+        FilledButton(
+          onPressed: _saving || inputs.isEmpty || outputs.isEmpty
+              ? null
+              : _save,
+          child: const Text('Envoyer l’ordre'),
+        ),
+      ],
     );
   }
 }

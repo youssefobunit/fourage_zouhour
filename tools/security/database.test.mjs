@@ -14,15 +14,29 @@ await db.exec(`
   create table auth.users(id uuid primary key,email text,raw_user_meta_data jsonb default '{}',raw_app_meta_data jsonb default '{}');
   create function auth.uid() returns uuid language sql stable as
     $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+  create function auth.jwt() returns jsonb language sql stable as
+    $$ select coalesce(nullif(current_setting('request.jwt.claims', true),'')::jsonb, '{}'::jsonb) $$;
   grant usage on schema public,auth to anon,authenticated,service_role;
   grant execute on function auth.uid() to public;
   alter default privileges in schema public grant all on tables to anon,authenticated,service_role;
   alter default privileges in schema public grant execute on functions to anon,authenticated,service_role;
 `);
-const migrations = readdirSync('supabase/migrations').filter(f=>f.endsWith('.sql')).sort();
-for (const file of migrations) await db.exec(readFileSync(`supabase/migrations/${file}`,'utf8'));
+const accountingMigration = '202612120007_accounting_payments.sql';
+const migrations = readdirSync('supabase/migrations')
+  .filter(f=>f.endsWith('.sql') && f !== accountingMigration).sort();
+for (const file of migrations) {
+  if (file === '202612010001_developer_access.sql') {
+    await db.exec(`
+      insert into auth.users(id,email,raw_app_meta_data)
+      values('10000000-0000-0000-0000-000000000099','soussurbainef@gmail.com','{"forage_managed":true}');
+      update profiles set role='admin' where email='soussurbainef@gmail.com';
+    `);
+  }
+  await db.exec(readFileSync(`supabase/migrations/${file}`,'utf8'));
+}
 // Re-running the security migrations must not duplicate policies or lose data.
 for (const file of migrations.filter(f=>f >= '202611170001')) await db.exec(readFileSync(`supabase/migrations/${file}`,'utf8'));
+await db.exec("delete from auth.users where id='10000000-0000-0000-0000-000000000099'");
 const admin='10000000-0000-0000-0000-000000000001';
 const worker='10000000-0000-0000-0000-000000000002';
 const visitor='10000000-0000-0000-0000-000000000003';
@@ -92,7 +106,7 @@ await denied('unbalanced production',()=>changeWorkshop(worker,s=>Object.assign(
 await denied('private data injection',()=>changeWorkshop(worker,s=>s.operator_payments=snapshot.operator_payments));
 assert.equal((await asUser(admin,'select get_forage_workshop() data')).rows[0].data.operator_payments[0].amount,100); checks++;
 await changeWorkshop(worker,s=>Object.assign(s.operations[0],{finished_at:1700000000001,completion_draft:1,output_pieces:3})); checks++;
-await denied('stored markup',()=>asUser(admin,"update workshop_snapshots set snapshot=jsonb_set(snapshot,'{machines,0,name}','\"<script>alert(1)</script>\"')"));
+await denied('invalid stored control character',()=>asUser(admin,"update workshop_snapshots set snapshot=jsonb_set(snapshot,'{machines,0,name}',to_jsonb('Atelier' || chr(1)))"));
 await denied('security log deletion',()=>asUser(admin,'delete from forage_security_events'));
 await denied('rate limiter is server only',()=>asUser(worker,'select consume_forage_admin_request($1)',[worker]));
 for(let i=0;i<10;i++) assert.equal((await asUser('', 'select consume_forage_admin_request($1) ok',[admin],'service_role')).rows[0].ok,true);
@@ -180,5 +194,14 @@ protectedWrite.products = [];
 await denied('sync keeps server-side owner permissions',()=>asUser(admin,
   'select write_forage_sync($1,$2,$3)',
   [admin,afterSync.revision,JSON.stringify(protectedWrite)]));
+const accounting = readFileSync(`supabase/migrations/${accountingMigration}`, 'utf8');
+await db.exec(accounting);
+await db.exec(accounting);
+assert.equal((await db.query('select role from profiles where id=$1', [worker])).rows[0].role, 'accountant');
+await asUser(admin, "select set_forage_device_status(id,'active') from trusted_devices where user_id=$1", [worker]);
+await asUser(worker, "select record_forage_device_login('Phone',$1)", [nonce]);
+await denied('accountant cannot read workshop data', () => readSync(worker));
+assert.ok((await asUser(worker, 'select get_forage_accounting_payments(false,0) data')).rows[0].data.operations);
+checks += 2;
 console.log(`Passed ${checks} database security checks and migration replay.`);
 await db.close();
