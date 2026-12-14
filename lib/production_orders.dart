@@ -157,6 +157,7 @@ class _ProductionData {
   const _ProductionData.empty()
     : revision = null,
       machines = const [],
+      archivedLegacyMachineIds = const {},
       orders = const [],
       movements = const [],
       teams = const [],
@@ -187,7 +188,14 @@ class _ProductionData {
     }
     return _ProductionData(
       revision: row['revision'] as String,
-      machines: rows('machines').map(_ProductionMachine.fromRow).toList(),
+      machines: rows('machines')
+          .where((machine) => machine['archived'] != true)
+          .map(_ProductionMachine.fromRow).toList(),
+      archivedLegacyMachineIds: {
+        for (final machine in rows('machines'))
+          if (machine['archived'] == true && machine['legacy_machine_id'] is String)
+            machine['legacy_machine_id'] as String,
+      },
       orders: rows('orders').map(_ProductionOrder.fromRow).toList(),
       movements: movements,
       teams: rows('teams').map(_ProductionTeam.fromRow).toList(),
@@ -205,6 +213,7 @@ class _ProductionData {
   const _ProductionData({
     required this.revision,
     required this.machines,
+    required this.archivedLegacyMachineIds,
     required this.orders,
     required this.movements,
     required this.teams,
@@ -215,6 +224,7 @@ class _ProductionData {
 
   final String? revision;
   final List<_ProductionMachine> machines;
+  final Set<String> archivedLegacyMachineIds;
   final List<_ProductionOrder> orders;
   final List<DashboardMovement> movements;
   final List<_ProductionTeam> teams;

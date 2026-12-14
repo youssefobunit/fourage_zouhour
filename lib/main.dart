@@ -8850,7 +8850,8 @@ class _ForageHomeState extends State<ForageHome> {
   }) {
     final converted = _production.value.machines
         .map((machine) => machine.legacyId)
-        .toSet();
+        .toSet()
+      ..addAll(_production.value.archivedLegacyMachineIds);
     final displayed = widget.user.isMachineManager && !widget.user.isOperator
         ? const <FactoryMachine>[]
         : target == null
@@ -9423,6 +9424,15 @@ class _ForageHomeState extends State<ForageHome> {
           productionTeams: () => [
             for (final team in _production.value.teams) (id: team.id, name: team.name),
           ],
+          productionMachines: () => [
+            for (final machine in _production.value.machines)
+              (id: machine.id, name: machine.name, legacyId: machine.legacyId),
+          ],
+          hiddenLegacyMachineIds: () => {
+            ..._production.value.archivedLegacyMachineIds,
+            for (final machine in _production.value.machines)
+              if (machine.legacyId != null) machine.legacyId!,
+          },
           editProductionTeam: (id) async {
             final team = _production.value.teams.where((item) => item.id == id).firstOrNull;
             if (team != null) await _editProductionTeam(team);
@@ -16579,6 +16589,8 @@ class DeveloperModePage extends StatefulWidget {
     this.onManageCatalog,
     this.signInWithEmail = true,
     this.productionTeams,
+    this.productionMachines,
+    this.hiddenLegacyMachineIds,
     this.editProductionTeam,
     this.refreshProduction,
   });
@@ -16605,6 +16617,8 @@ class DeveloperModePage extends StatefulWidget {
   final Future<List<ProductCategory>> Function()? onManageCatalog;
   final bool signInWithEmail;
   final List<({String id, String name})> Function()? productionTeams;
+  final List<({String id, String name, String? legacyId})> Function()? productionMachines;
+  final Set<String> Function()? hiddenLegacyMachineIds;
   final Future<void> Function(String id)? editProductionTeam;
   final Future<void> Function()? refreshProduction;
   @override
@@ -17295,19 +17309,56 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
   }
 
   Future<void> _deleteMachine() async {
+    await widget.refreshProduction?.call();
+    if (!mounted) return;
+    final hiddenLegacyIds = widget.hiddenLegacyMachineIds?.call() ?? {};
+    final available = [
+      for (final item in widget.machines)
+        if (!hiddenLegacyIds.contains(item.id))
+          (id: item.id, name: item.name, production: false),
+      for (final item in widget.productionMachines?.call() ?? [])
+        (id: item.id, name: item.name, production: true),
+    ];
+    if (available.isEmpty) {
+      message(context, 'Aucune machine à supprimer.');
+      return;
+    }
     final item = await _select(
       title: 'Supprimer une machine',
-      values: widget.machines,
+      values: available,
       label: (item) => item.name,
     );
-    if (item == null ||
+    if (item == null || !mounted ||
         !await _confirm(
           'La machine sera supprimée. Les opérations restent dans l’historique.',
         )) {
       return;
     }
-    await widget.database.deleteMachine(item.id);
-    await _finish('Machine supprimée.');
+    if (!mounted) return;
+    if (item.production) {
+      final cloud = widget.database.cloudSync;
+      if (cloud is! SupabaseCloudSyncClient) {
+        message(context, 'Connectez-vous à l’atelier pour gérer cette machine.');
+        return;
+      }
+      try {
+        await cloud.archiveProductionMachine(item.id);
+        await widget.refreshProduction?.call();
+        if (mounted) message(context, 'Machine supprimée.');
+      } on PostgrestException catch (error) {
+        if (!mounted) return;
+        message(context, switch (error.message) {
+          'Machine has an open production order' => 'Terminez ou annulez les ordres de cette machine avant de la supprimer.',
+          'Machine has an open legacy operation' => 'Terminez et validez les opérations de cette machine avant de la supprimer.',
+          _ => 'Impossible de supprimer la machine. Vérifiez vos droits et la configuration du serveur.',
+        });
+      } catch (_) {
+        if (mounted) message(context, 'Impossible de supprimer la machine. Réessayez.');
+      }
+    } else {
+      await widget.database.deleteMachine(item.id);
+      await _finish('Machine supprimée.');
+    }
   }
 
   Future<void> _editMachine() async {

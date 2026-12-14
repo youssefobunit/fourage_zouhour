@@ -9,6 +9,44 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'atelier_glass_test.dart' show testLiquidStage;
 
 void main() {
+  testWidgets('developer deletion lists production machines and archives selection', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final cloud = _PayrollCloud();
+    await tester.pumpWidget(MaterialApp(
+      theme: atelierTheme(),
+      builder: testLiquidStage,
+      home: DeveloperModePage(
+        products: const [], categories: const [], depots: const [],
+        purchases: const [], sales: const [], machines: const [],
+        operations: const [], transfers: const [], returns: const [],
+        database: _Workshop(cloudSync: cloud), onChanged: () async {},
+        available: (_, _) => 0,
+        productionMachines: () => [
+          (id: 'production-1', name: 'ROULEUSE', legacyId: null),
+          (id: 'production-2', name: 'machin', legacyId: null),
+        ],
+        refreshProduction: () async {},
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final action = find.widgetWithText(ListTile, 'Supprimer une machine');
+    await tester.ensureVisible(action);
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sélectionner…'));
+    await tester.pumpAndSettle();
+    expect(find.text('ROULEUSE'), findsOneWidget);
+    expect(find.text('machin'), findsOneWidget);
+    await tester.tap(find.text('ROULEUSE'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continuer'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Supprimer'));
+    await tester.pumpAndSettle();
+    expect(cloud.archivedMachine, 'production-1');
+  });
+
   testWidgets('developer mode edits and removes production teams', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1000, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -335,6 +373,7 @@ class _ProductionCloud extends SupabaseCloudSyncClient {
 
 class _PayrollCloud extends _ProductionCloud {
   String? archivedTeam;
+  String? archivedMachine;
   double? recordedAmount;
   double? recordedRate;
   final payments = <Map<String, Object?>>[];
@@ -342,6 +381,11 @@ class _PayrollCloud extends _ProductionCloud {
   @override
   Future<void> archiveProductionTeam(String id) async {
     archivedTeam = id;
+  }
+
+  @override
+  Future<void> archiveProductionMachine(String id) async {
+    archivedMachine = id;
   }
 
   @override
