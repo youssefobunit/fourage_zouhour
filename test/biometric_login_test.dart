@@ -18,6 +18,8 @@ class FakeBiometricLogin implements BiometricLogin {
   @override
   Future<bool> isEnabled(String identifier) async => enabled;
   @override
+  Future<void> remember(String identifier) async {}
+  @override
   Future<void> decline(String identifier) async {}
   @override
   Future<void> enroll(String identifier, String credential) async {}
@@ -31,13 +33,14 @@ void main() {
   Future<void> showLogin(
     WidgetTester tester,
     FakeBiometricLogin biometric,
-    Future<LoginResult> Function(String, String) onLogin,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(1100, 900));
+    Future<LoginResult> Function(String, String) onLogin, {
+    Size size = const Size(1100, 900),
+  }) async {
+    await tester.binding.setSurfaceSize(size);
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       MaterialApp(
-        theme: atelierTheme(),
+        theme: atelierTheme().copyWith(platform: TargetPlatform.android),
         builder: (_, child) => ForageAppearanceScope(
           appearance: ForageAppearance.light,
           onChanged: (_) {},
@@ -63,6 +66,8 @@ void main() {
       return const LoginResult.failure(LoginFailure.deviceRejected);
     });
 
+    expect(find.text('Adresse e-mail'), findsNothing);
+    expect(find.text('Mot de passe'), findsNothing);
     await tester.tap(find.text('Connexion biométrique'));
     await tester.pumpAndSettle();
     expect(submitted, ('user@example.com', 'saved-password'));
@@ -70,7 +75,7 @@ void main() {
       find.text('Cet appareil a été refusé par l’administrateur.'),
       findsOneWidget,
     );
-    expect(find.text('Connexion'), findsOneWidget);
+    expect(find.text('Utiliser un mot de passe ou un schéma'), findsOneWidget);
   });
 
   testWidgets('cancelled biometric does not authenticate', (tester) async {
@@ -84,7 +89,11 @@ void main() {
     await tester.tap(find.text('Connexion biométrique'));
     await tester.pumpAndSettle();
     expect(calls, 0);
+    await tester.tap(find.text('Utiliser un mot de passe ou un schéma'));
+    await tester.pumpAndSettle();
     expect(find.text('Connexion'), findsOneWidget);
+    expect(find.text('Adresse e-mail'), findsOneWidget);
+    expect(find.text('Schéma'), findsOneWidget);
   });
 
   testWidgets('password remains available without biometrics', (tester) async {
@@ -97,6 +106,45 @@ void main() {
     );
     expect(find.text('Connexion biométrique'), findsNothing);
     expect(find.text('Mot de passe'), findsWidgets);
+  });
+
+  testWidgets('saved biometric login fits a phone without an email field', (
+    tester,
+  ) async {
+    await showLogin(
+      tester,
+      FakeBiometricLogin(),
+      (_, _) async => const LoginResult.failure(LoginFailure.deviceRejected),
+      size: const Size(390, 844),
+    );
+    expect(find.text('Adresse e-mail'), findsNothing);
+    expect(find.text('Connexion biométrique'), findsOneWidget);
+    await tester.tap(find.text('Connexion biométrique'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('biometric always opens the saved account after manual entry', (
+    tester,
+  ) async {
+    final biometric = FakeBiometricLogin();
+    String? submitted;
+    await showLogin(tester, biometric, (email, _) async {
+      submitted = email;
+      return const LoginResult.failure(LoginFailure.deviceRejected);
+    });
+    await tester.tap(find.text('Utiliser un mot de passe ou un schéma'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Adresse e-mail'),
+      'other@example.com',
+    );
+    await tester.tap(find.text('Retour à la biométrie'));
+    await tester.pumpAndSettle();
+    expect(find.text('Adresse e-mail'), findsNothing);
+    await tester.tap(find.text('Connexion biométrique'));
+    await tester.pumpAndSettle();
+    expect(submitted, 'user@example.com');
   });
 
   testWidgets('invalid saved credentials require the normal password', (

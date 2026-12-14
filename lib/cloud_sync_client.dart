@@ -251,6 +251,11 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     );
   }
 
+  Future<Map<String, dynamic>> readTeamPayroll() async =>
+      Map<String, dynamic>.from(
+        await _client.rpc('read_forage_team_payroll') as Map,
+      );
+
   Future<List<Uint8List>> readProductionPhotos(String id) async {
     final photos = await _client.rpc(
       'read_forage_production_photos',

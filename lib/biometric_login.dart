@@ -12,6 +12,7 @@ abstract interface class BiometricLogin {
   Future<String?> lastIdentifier();
   Future<bool> wasAsked(String identifier);
   Future<bool> isEnabled(String identifier);
+  Future<void> remember(String identifier);
   Future<void> decline(String identifier);
   Future<void> enroll(String identifier, String credential);
   Future<String?> unlock(String identifier);
@@ -83,6 +84,16 @@ class DeviceBiometricLogin implements BiometricLogin {
         key: 'forage.biometric.decision.${await _suffix(identifier)}',
       ) ==
       'enabled';
+
+  @override
+  Future<void> remember(String identifier) async {
+    if (await isEnabled(identifier)) {
+      await _preferences.write(
+        key: _lastIdentifierKey,
+        value: _normalize(identifier),
+      );
+    }
+  }
 
   @override
   Future<void> decline(String identifier) async {

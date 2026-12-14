@@ -1324,12 +1324,12 @@ class _ProductionAtDepot extends StatelessWidget {
 class _ProductionPayroll extends StatelessWidget {
   const _ProductionPayroll({
     required this.data,
-    required this.edit,
+    this.edit,
     required this.pay,
   });
 
   final ValueListenable<_ProductionData> data;
-  final Future<_ProductionTeam?> Function([_ProductionTeam?]) edit;
+  final Future<_ProductionTeam?> Function([_ProductionTeam?])? edit;
   final ValueChanged<_ProductionTeam> pay;
 
   @override
@@ -1343,8 +1343,8 @@ class _ProductionPayroll extends StatelessWidget {
           icon: _WorkspaceIcons.team,
           title: 'Paie des équipes de production',
           subtitle: 'Les paiements déduisent les mètres produits au tarif saisi lors du paiement.',
-          trailing: IconButton.filledTonal(
-            onPressed: () => edit(),
+          trailing: edit == null ? null : IconButton.filledTonal(
+            onPressed: () => edit!(),
             tooltip: 'Ajouter une équipe',
             icon: const Icon(Icons.add),
           ),
@@ -1385,8 +1385,8 @@ class _ProductionPayroll extends StatelessWidget {
                       child: Wrap(
                         spacing: 8,
                         children: [
-                          TextButton(
-                            onPressed: () => edit(team),
+                          if (edit != null) TextButton(
+                            onPressed: () => edit!(team),
                             child: const Text('Modifier l’équipe'),
                           ),
                           FilledButton(

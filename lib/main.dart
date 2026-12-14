@@ -5073,8 +5073,11 @@ class _ForageAppState extends State<ForageApp> {
 
   Future<void> _offerBiometricLogin(String identifier, String credential) async {
     try {
-      if (!await _biometricLogin.isAvailable() ||
-          await _biometricLogin.wasAsked(identifier)) {
+      if (!await _biometricLogin.isAvailable()) {
+        return;
+      }
+      if (await _biometricLogin.wasAsked(identifier)) {
+        await _biometricLogin.remember(identifier);
         return;
       }
       final context = navigatorKey.currentContext;
@@ -5582,6 +5585,7 @@ class _LoginPageState extends State<LoginPage> {
   Timer? _approvalTimer;
   bool biometricAvailable = false;
   String? rememberedIdentifier;
+  bool manualLogin = false;
 
   @override
   void initState() {
@@ -5597,6 +5601,7 @@ class _LoginPageState extends State<LoginPage> {
       final last = available ? await biometric.lastIdentifier() : null;
       if (!mounted) return;
       setState(() {
+        if (email.text.isNotEmpty) manualLogin = true;
         biometricAvailable = available;
         rememberedIdentifier = last;
         if (email.text.isEmpty && last != null) email.text = last;
@@ -5627,7 +5632,7 @@ class _LoginPageState extends State<LoginPage> {
   Future<void> loginWithBiometrics() async {
     final biometric = widget.biometricLogin;
     if (authenticating || awaitingApproval || biometric == null) return;
-    final identifier = email.text.trim().toLowerCase();
+    final identifier = rememberedIdentifier?.trim().toLowerCase() ?? '';
     setState(() { authenticating = true; error = null; });
     try {
       if (identifier.isEmpty || !await biometric.isEnabled(identifier)) {
@@ -5745,6 +5750,8 @@ class _LoginPageState extends State<LoginPage> {
     final accent = dark ? const Color(0xFFDA82F8) : AppPalette.primaryDark;
     final foreground = dark ? const Color(0xFFFFF4FF) : AppPalette.text;
     final muted = dark ? const Color(0xFFDFC3E9) : AppPalette.muted;
+    final biometricFirst = biometricAvailable &&
+        rememberedIdentifier != null && !manualLogin;
     final credentialMode = SegmentedButton<bool>(
       expandedInsets: EdgeInsets.zero,
       style: SegmentedButton.styleFrom(
@@ -5821,6 +5828,7 @@ class _LoginPageState extends State<LoginPage> {
             ],
           ),
           SizedBox(height: wide ? 28 : 17),
+          if (!biometricFirst) ...[
           TextField(
             controller: email,
             enabled: !authenticating && !awaitingApproval,
@@ -5865,6 +5873,21 @@ class _LoginPageState extends State<LoginPage> {
                 prefixIcon: Icon(PhosphorIconsRegular.lockSimple),
               ),
             ),
+          ] else ...[
+            Icon(Icons.fingerprint, size: 72, color: accent),
+            const SizedBox(height: 12),
+            Text(
+              'Utilisez la biométrie enregistrée sur cet appareil pour vous connecter.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: foreground),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              rememberedIdentifier!,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: muted, fontSize: 12),
+            ),
+          ],
           if (error != null)
             Padding(
               padding: const EdgeInsets.only(top: 10),
@@ -5907,7 +5930,7 @@ class _LoginPageState extends State<LoginPage> {
                 ),
               ),
             ),
-          Padding(
+          if (!biometricFirst) Padding(
             padding: EdgeInsets.symmetric(vertical: wide ? 14 : 5),
             child: Text(
               'Contactez un administrateur pour toute récupération d’accès.',
@@ -5915,8 +5938,8 @@ class _LoginPageState extends State<LoginPage> {
               textAlign: TextAlign.center,
             ),
           ),
-          const SizedBox(height: 16),
-          SizedBox(
+          if (!biometricFirst) const SizedBox(height: 16),
+          if (!biometricFirst) SizedBox(
             width: double.infinity,
             child: FilledButton(
               onPressed: authenticating || awaitingApproval ? null : login,
@@ -5957,13 +5980,27 @@ class _LoginPageState extends State<LoginPage> {
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: authenticating || awaitingApproval
-                    ? null
-                    : loginWithBiometrics,
-                icon: const Icon(Icons.fingerprint),
-                label: const Text('Connexion biométrique'),
-              ),
+              child: biometricFirst
+                  ? FilledButton.icon(
+                      onPressed: authenticating || awaitingApproval ? null : loginWithBiometrics,
+                      icon: const Icon(Icons.fingerprint),
+                      label: Text(authenticating ? 'Vérification…' : 'Connexion biométrique'),
+                    )
+                  : OutlinedButton.icon(
+                      onPressed: authenticating || awaitingApproval ? null : () => setState(() {
+                        manualLogin = false;
+                        error = null;
+                      }),
+                      icon: const Icon(Icons.fingerprint),
+                      label: const Text('Retour à la biométrie'),
+                    ),
+            ),
+            if (biometricFirst) TextButton(
+              onPressed: authenticating || awaitingApproval ? null : () => setState(() {
+                manualLogin = true;
+                error = null;
+              }),
+              child: const Text('Utiliser un mot de passe ou un schéma'),
             ),
           ],
         ],
@@ -23423,7 +23460,7 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
         ),
         const SizedBox(height: 6),
         if (roles.contains(UserRole.accountant))
-          const Text('Accès réservé à la page Paiements.')
+          const Text('Accès réservé aux paiements des ventes, achats et équipes.')
         else
           ...AppPage.values.map(accessCheck),
         if (!roles.contains(UserRole.accountant))

@@ -129,6 +129,32 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('accountant pays a team without team management access', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final cloud = _PayrollCloud();
+    await tester.pumpWidget(MaterialApp(
+      theme: atelierTheme(),
+      builder: testLiquidStage,
+      home: AccountingTeamPayrollPage(database: _Workshop(cloudSync: cloud)),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Ajouter une équipe'), findsNothing);
+    await tester.tap(find.text('Équipe A'));
+    await tester.pumpAndSettle();
+    expect(find.text('Modifier l’équipe'), findsNothing);
+    expect(find.textContaining('100 m produits · 100 m restants'), findsOneWidget);
+    await tester.tap(find.text('Enregistrer un paiement'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Tarif par mètre (DH) *'), '8');
+    await tester.enterText(find.widgetWithText(TextField, 'Montant payé (DH) *'), '200');
+    await tester.tap(find.text('Enregistrer le paiement'));
+    await tester.pumpAndSettle();
+    expect(cloud.recordedAmount, 200);
+    expect(cloud.recordedRate, 8);
+    expect(find.textContaining('100 m produits · 75 m restants'), findsOneWidget);
+  });
+
   testWidgets('machine setup has no individual responsible selector', (
     tester,
   ) async {
@@ -377,6 +403,9 @@ class _PayrollCloud extends _ProductionCloud {
   double? recordedAmount;
   double? recordedRate;
   final payments = <Map<String, Object?>>[];
+
+  @override
+  Future<Map<String, dynamic>> readTeamPayroll() => readProduction('admin', null);
 
   @override
   Future<void> archiveProductionTeam(String id) async {

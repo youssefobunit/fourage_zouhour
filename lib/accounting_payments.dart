@@ -242,6 +242,20 @@ class _AccountingPaymentsPageState extends State<_AccountingPaymentsPage> {
             child: Column(
               children: [
                 Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                  child: Glass(child: ListTile(
+                    leading: const Icon(Icons.groups_outlined),
+                    title: const Text('Paie des équipes'),
+                    subtitle: const Text('Payer les équipes de production'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _saving ? null : () => Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) => AccountingTeamPayrollPage(database: widget.database),
+                      ),
+                    ),
+                  )),
+                ),
+                Padding(
                   padding: const EdgeInsets.all(12),
                   child: SegmentedButton<bool>(
                     segments: const [
@@ -374,4 +388,110 @@ class _AccountingPaymentsPageState extends State<_AccountingPaymentsPage> {
             ),
     );
   }
+}
+
+/// The accountant can pay teams without access to production management.
+class AccountingTeamPayrollPage extends StatefulWidget {
+  const AccountingTeamPayrollPage({super.key, required this.database});
+
+  final AppDatabase database;
+
+  @override
+  State<AccountingTeamPayrollPage> createState() => _AccountingTeamPayrollPageState();
+}
+
+class _AccountingTeamPayrollPageState extends State<AccountingTeamPayrollPage> {
+  final _data = ValueNotifier(const _ProductionData.empty());
+  bool _loading = true;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+  }
+
+  @override
+  void dispose() {
+    _data.dispose();
+    super.dispose();
+  }
+
+  Future<bool> _refresh() async {
+    try {
+      final cloud = widget.database.cloudSync;
+      if (cloud is! SupabaseCloudSyncClient) throw StateError('Cloud required');
+      final response = await cloud.readTeamPayroll().timeout(const Duration(seconds: 18));
+      if (!mounted) return false;
+      _data.value = _ProductionData.fromRow(response);
+      setState(() { _loading = false; _failed = false; });
+      return true;
+    } catch (_) {
+      if (mounted) setState(() { _loading = false; _failed = true; });
+      return false;
+    }
+  }
+
+  Future<void> _pay(_ProductionTeam team) async {
+    final data = _data.value;
+    final produced = data.orders.where((o) =>
+        o.teamId == team.id && o.stage == _ProductionStage.completed)
+        .fold<double>(0, (total, order) => total + order.meters);
+    final paid = data.payments.where((p) => p['team_id'] == team.id)
+        .fold<double>(0, (total, p) => total + ((p['meters_paid'] as num?)?.toDouble() ?? 0));
+    final id = _productionId();
+    await Navigator.push<void>(context, MaterialPageRoute(
+      builder: (_) => _ProductionPaymentForm(
+        team: team,
+        remainingMeters: produced - paid,
+        save: (amount, rate) async {
+          try {
+            final cloud = widget.database.cloudSync;
+            if (cloud is! SupabaseCloudSyncClient) throw StateError('Cloud required');
+            await cloud.payProductionTeam(id, team.id, amount, rate)
+                .timeout(const Duration(seconds: 40));
+            final refreshed = await _refresh();
+            if (!refreshed && mounted) {
+              message(context, 'Paiement enregistré. Actualisez la liste.');
+            }
+            return true;
+          } on PostgrestException catch (error) {
+            if (mounted) {
+              message(context, error.code == '42501'
+                ? 'Vous n’avez pas accès à la paie des équipes.'
+                : error.code == 'PGRST202'
+                    ? 'La mise à jour du serveur est nécessaire.'
+                    : 'Impossible d’enregistrer le paiement.');
+            }
+            return false;
+          } catch (_) {
+            if (mounted) {
+              message(context, 'Paiement non confirmé. Vérifiez la connexion puis réessayez.');
+            }
+            return false;
+          }
+        },
+      ),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Paie des équipes'), actions: [
+      IconButton(onPressed: _refresh, tooltip: 'Actualiser', icon: const Icon(Icons.refresh)),
+    ]),
+    body: Aura(child: SafeArea(child: Center(child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 960),
+      child: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _failed
+              ? Center(child: TextButton(onPressed: _refresh,
+                  child: const Text('Paie indisponible. Vérifiez la connexion ou la mise à jour du serveur. Réessayer')))
+              : ListView(padding: const EdgeInsets.all(16), children: [
+                  _ProductionPayroll(data: _data, pay: _pay),
+                  if (_data.value.teams.isEmpty)
+                    const Empty(icon: Icons.groups_outlined, title: 'Aucune équipe', detail: 'Les équipes créées par l’administrateur apparaissent ici.'),
+                ]),
+    )))),
+  );
 }
