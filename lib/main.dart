@@ -365,7 +365,9 @@ abstract final class SupabaseAccounts {
     request.headers
       ..contentType = ContentType.json
       ..set('apikey', _supabasePublishableKey)
-      ..set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+      ..set('x-forage-device-id', appDevice.id)
+      ..set('x-forage-login-nonce', _loginNonce ?? '');
     request.add(
       utf8.encode(jsonEncode({'userId': userId, 'password': password})),
     );
@@ -393,7 +395,9 @@ abstract final class SupabaseAccounts {
       request.headers
         ..contentType = ContentType.json
         ..set('apikey', _supabasePublishableKey)
-        ..set(HttpHeaders.authorizationHeader, 'Bearer $token');
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+        ..set('x-forage-device-id', appDevice.id)
+        ..set('x-forage-login-nonce', _loginNonce ?? '');
       request.add(
         utf8.encode(
           jsonEncode({
@@ -7594,6 +7598,44 @@ class _ForageHomeState extends State<ForageHome> {
     }
   }
 
+  Future<void> editProduct(Product item) async {
+    if (!widget.user.canAccess(AppPage.products) ||
+        !widget.user.canWritePage(AppPage.products)) {
+      return forbidden('Vous n’avez pas le droit de modifier les produits.');
+    }
+    final updated = await Navigator.push<ProductCreation>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ProductForm(
+          kind: item.kind,
+          catalogType: item.catalogType,
+          depots: depots,
+          categories: categories,
+          catalogFamilies: catalogFamilies,
+          initial: item,
+          existingMontages: _tubeMontages(products, item.id),
+          allowInitialStockEdit: widget.user.isAdmin,
+          onManageCatalog: () async {
+            await _openCategories(context);
+            return categories;
+          },
+        ),
+      ),
+    );
+    if (updated == null || !mounted) return;
+    try {
+      await widget.database.updateCatalogProduct(updated);
+      if (mounted) await loadWorkshop();
+      if (mounted && widget.database.cloudSync != null) {
+        await _synchronizeWorkshop(showStatus: true);
+      }
+    } on Exception {
+      if (mounted) {
+        message(context, 'Impossible d’enregistrer la modification.');
+      }
+    }
+  }
+
   Future<void> editCategory(ProductCategory value) async {
     if (!widget.user.canWritePage(AppPage.products)) {
       return forbidden('Vous n’avez pas le droit de modifier les produits.');
@@ -8577,6 +8619,7 @@ class _ForageHomeState extends State<ForageHome> {
         canEdit: widget.user.canWritePage(AppPage.products),
         onAdd: addProduct,
         onAddStock: addStockFor,
+        onEditProduct: editProduct,
         onOpenCategories: () => _openCategories(context),
         onSynchronize: widget.database.cloudSync == null
             ? null
@@ -9079,9 +9122,8 @@ class _ForageHomeState extends State<ForageHome> {
     return '${item.displayReference}$locationName\nStock disponible : ${productQuantityLabel(item, available)}';
   }
 
-  ({String text, List<WorkspaceSearchItem> matches}) _readAssistantRecentProducts(
-    bool arabic,
-  ) {
+  ({String text, List<WorkspaceSearchItem> matches})
+  _readAssistantRecentProducts(bool arabic) {
     if (!widget.user.canAccess(AppPage.products)) {
       return (
         text: arabic
@@ -9132,27 +9174,29 @@ class _ForageHomeState extends State<ForageHome> {
     );
   }
 
-  WorkspaceSearchItem _productSearchItem(BuildContext context, Product item) => (
-    title: item.displayReference,
-    detail: item.typeLabel,
-    keywords: '${item.name} | ${item.reference}',
-    icon: _WorkspaceIcons.products,
-    open: () => Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => ProductDetailsPage(
-          product: item,
-          stockPieces: stock(item.id),
-          allProducts: products,
-          stock: stock,
-          categories: categories,
-          depots: depots,
-          depotStock: depotStock,
-          canEdit: widget.user.canWritePage(AppPage.products),
-          onAddStock: addStockFor,
+  WorkspaceSearchItem _productSearchItem(BuildContext context, Product item) =>
+      (
+        title: item.displayReference,
+        detail: item.typeLabel,
+        keywords: '${item.name} | ${item.reference}',
+        icon: _WorkspaceIcons.products,
+        open: () => Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => ProductDetailsPage(
+              product: item,
+              stockPieces: stock(item.id),
+              allProducts: products,
+              stock: stock,
+              categories: categories,
+              depots: depots,
+              depotStock: depotStock,
+              canEdit: widget.user.canWritePage(AppPage.products),
+              onAddStock: addStockFor,
+              onEditProduct: editProduct,
+            ),
+          ),
         ),
-      ),
-    ),
-  );
+      );
 
   List<WorkspaceSearchItem> _workspaceSearchItems(
     BuildContext context,
@@ -11864,6 +11908,7 @@ class ProductsPage extends StatefulWidget {
     required this.canEdit,
     required this.onAdd,
     required this.onAddStock,
+    this.onEditProduct,
     required this.onOpenCategories,
     this.onSynchronize,
   });
@@ -11876,6 +11921,7 @@ class ProductsPage extends StatefulWidget {
   final bool canEdit;
   final VoidCallback onAdd;
   final ValueChanged<Product> onAddStock;
+  final ValueChanged<Product>? onEditProduct;
   final VoidCallback onOpenCategories;
   final VoidCallback? onSynchronize;
   @override
@@ -12069,6 +12115,7 @@ class _ProductsPageState extends State<ProductsPage> {
                                           depotStock: widget.depotStock,
                                           canEdit: widget.canEdit,
                                           onAddStock: widget.onAddStock,
+                                          onEditProduct: widget.onEditProduct,
                                         ),
                                 transitionsBuilder:
                                     (
@@ -12231,6 +12278,7 @@ class ProductDetailsPage extends StatelessWidget {
     required this.depotStock,
     required this.canEdit,
     required this.onAddStock,
+    this.onEditProduct,
   });
   final Product product;
   final int stockPieces;
@@ -12241,6 +12289,7 @@ class ProductDetailsPage extends StatelessWidget {
   final int Function(String, String) depotStock;
   final bool canEdit;
   final ValueChanged<Product> onAddStock;
+  final ValueChanged<Product>? onEditProduct;
 
   @override
   Widget build(BuildContext context) {
@@ -12292,6 +12341,7 @@ class ProductDetailsPage extends StatelessWidget {
           depotStock: depotStock,
           canEdit: canEdit,
           onAddStock: onAddStock,
+          onEditProduct: onEditProduct,
         ),
       ),
     );
@@ -12555,6 +12605,22 @@ class ProductDetailsPage extends StatelessWidget {
                               ),
                             ],
                             const SizedBox(height: 18),
+                            if (canEdit &&
+                                onEditProduct != null &&
+                                product.parentProductId == null) ...[
+                              SizedBox(
+                                width: double.infinity,
+                                child: OutlinedButton.icon(
+                                  onPressed: () {
+                                    Navigator.pop(context);
+                                    onEditProduct!(product);
+                                  },
+                                  icon: const Icon(Icons.edit_outlined),
+                                  label: const Text('Modifier le produit'),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                            ],
                             if (canEdit)
                               SizedBox(
                                 width: double.infinity,
@@ -18520,6 +18586,7 @@ class ProductForm extends StatefulWidget {
     this.initialModelId,
     this.lockClassification = false,
     this.existingMontages = const [],
+    this.allowInitialStockEdit = true,
     this.photoSync,
     this.onManageCatalog,
     this.initial,
@@ -18534,6 +18601,7 @@ class ProductForm extends StatefulWidget {
   final String? initialModelId;
   final bool lockClassification;
   final List<Product> existingMontages;
+  final bool allowInitialStockEdit;
   final CloudSyncClient? photoSync;
   final Future<List<ProductCategory>> Function()? onManageCatalog;
 
@@ -18752,8 +18820,14 @@ class _ProductFormState extends State<ProductForm> {
       diameterCalculatedFromDimensions:
           widget.initial?.diameterCalculatedFromDimensions ?? false,
       parentProductId: widget.initial?.parentProductId,
-      initialStock: showsBaseStock ? int.parse(initialStock.text) : 0,
-      initialDepotId: initialDepotId ?? 'general-depot',
+      initialStock: !widget.allowInitialStockEdit && widget.initial != null
+          ? widget.initial!.initialStock
+          : showsBaseStock
+          ? int.parse(initialStock.text)
+          : 0,
+      initialDepotId: !widget.allowInitialStockEdit && widget.initial != null
+          ? widget.initial!.initialDepotId
+          : initialDepotId ?? 'general-depot',
       material: isHose
           ? widget.initial?.material ?? MaterialType.pvc
           : material,
@@ -18785,7 +18859,9 @@ class _ProductFormState extends State<ProductForm> {
             _tubeMontageProduct(
               product,
               entry.key,
-              int.parse(entry.value.quantity),
+              widget.allowInitialStockEdit
+                  ? int.parse(entry.value.quantity)
+                  : 0,
               entry.value.depotId ?? 'general-depot',
             ),
         ],
@@ -19131,6 +19207,7 @@ class _ProductFormState extends State<ProductForm> {
                   Expanded(
                     child: TextFormField(
                       controller: initialStock,
+                      enabled: widget.allowInitialStockEdit,
                       keyboardType: TextInputType.number,
                       inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                       decoration: const InputDecoration(
@@ -19172,6 +19249,7 @@ class _ProductFormState extends State<ProductForm> {
           )
         : TextFormField(
             controller: initialStock,
+            enabled: widget.allowInitialStockEdit,
             keyboardType: TextInputType.number,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
             decoration: InputDecoration(
@@ -19199,7 +19277,9 @@ class _ProductFormState extends State<ProductForm> {
         for (final depot in widget.depots)
           DropdownMenuItem(value: depot.id, child: Text(depot.name)),
       ],
-      onChanged: (value) => setState(() => initialDepotId = value),
+      onChanged: widget.allowInitialStockEdit
+          ? (value) => setState(() => initialDepotId = value)
+          : null,
       validator: (value) => value == null ? 'Choisissez un dépôt.' : null,
     ),
   );
@@ -19265,6 +19345,7 @@ class _ProductFormState extends State<ProductForm> {
               child: _FormPair(
                 first: TextFormField(
                   initialValue: draft.quantity,
+                  enabled: widget.allowInitialStockEdit,
                   keyboardType: TextInputType.number,
                   inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                   decoration: InputDecoration(
@@ -19291,7 +19372,9 @@ class _ProductFormState extends State<ProductForm> {
                         child: Text(depot.name),
                       ),
                   ],
-                  onChanged: (value) => draft.depotId = value,
+                  onChanged: widget.allowInitialStockEdit
+                      ? (value) => draft.depotId = value
+                      : null,
                   validator: (value) =>
                       (int.tryParse(draft.quantity) ?? 0) > 0 && value == null
                       ? 'Choisissez un dépôt.'
@@ -22633,38 +22716,87 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
   Future<void> setPassword() async {
     final password = TextEditingController();
     final confirmation = TextEditingController();
+    final pattern = <int>[];
+    final confirmedPattern = <int>[];
+    var usePattern = false;
+    var preparing = false;
     String? error;
     final next = await showDialog<String>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           title: const Text('Nouveau mot de passe'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'Définissez un nouveau mot de passe pour ${widget.user.fullName}.',
-              ),
-              const SizedBox(height: 12),
-              _GlassPasswordField(
-                controller: password,
-                autofocus: true,
-                decoration: const InputDecoration(
-                  labelText: 'Nouveau mot de passe',
+          content: SizedBox(
+            width: 400,
+            height: min(usePattern ? 560.0 : 210.0, MediaQuery.sizeOf(context).height * .65),
+            child: SingleChildScrollView(child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Définissez un nouveau mot de passe pour ${widget.user.fullName}.',
                 ),
-              ),
-              const SizedBox(height: 10),
-              _GlassPasswordField(
-                controller: confirmation,
-                decoration: const InputDecoration(
-                  labelText: 'Confirmer le mot de passe',
+                const SizedBox(height: 12),
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: false, label: Text('Mot de passe')),
+                    ButtonSegment(value: true, label: Text('Schéma')),
+                  ],
+                  selected: {usePattern},
+                  onSelectionChanged: preparing
+                      ? null
+                      : (value) => setDialogState(() {
+                          usePattern = value.first;
+                          error = null;
+                        }),
                 ),
-              ),
-              if (error != null) ...[
-                const SizedBox(height: 8),
-                Text(error!, style: const TextStyle(color: AppPalette.coral)),
+                const SizedBox(height: 12),
+                if (usePattern) ...[
+                  PatternPad(
+                    pattern: pattern,
+                    size: 150,
+                    instruction: 'Dessinez le nouveau schéma.',
+                    onChanged: preparing
+                        ? null
+                        : (value) => setDialogState(() {
+                            pattern
+                              ..clear()
+                              ..addAll(value);
+                          }),
+                  ),
+                  PatternPad(
+                    pattern: confirmedPattern,
+                    size: 150,
+                    instruction: 'Confirmez le schéma.',
+                    onChanged: preparing
+                        ? null
+                        : (value) => setDialogState(() {
+                            confirmedPattern
+                              ..clear()
+                              ..addAll(value);
+                          }),
+                  ),
+                ] else ...[
+                  _GlassPasswordField(
+                    controller: password,
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Nouveau mot de passe',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  _GlassPasswordField(
+                    controller: confirmation,
+                    decoration: const InputDecoration(
+                      labelText: 'Confirmer le mot de passe',
+                    ),
+                  ),
+                ],
+                if (error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(error!, style: const TextStyle(color: AppPalette.coral)),
+                ],
               ],
-            ],
+            )),
           ),
           actions: [
             TextButton(
@@ -22672,20 +22804,53 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
               child: const Text('Annuler'),
             ),
             FilledButton(
-              onPressed: () {
-                final validation = securePasswordValidator(password.text);
-                if (validation != null) {
-                  setDialogState(() => error = validation);
-                  return;
-                }
-                if (password.text != confirmation.text) {
-                  setDialogState(
-                    () => error = 'Les mots de passe ne correspondent pas.',
-                  );
-                  return;
-                }
-                Navigator.pop(dialogContext, password.text);
-              },
+              onPressed: preparing
+                  ? null
+                  : () async {
+                      if (usePattern) {
+                        if (pattern.length < 4 ||
+                            !listEquals(pattern, confirmedPattern)) {
+                          setDialogState(
+                            () => error = 'Dessinez deux schémas identiques de 4 points minimum.',
+                          );
+                          return;
+                        }
+                        final identifier = widget.user.email.isNotEmpty
+                            ? widget.user.email
+                            : widget.user.username;
+                        setDialogState(() => preparing = true);
+                        try {
+                          final secret = await passwordFromPattern(
+                            identifier,
+                            pattern,
+                          );
+                          if (dialogContext.mounted) {
+                            Navigator.pop(dialogContext, secret);
+                          }
+                        } catch (_) {
+                          if (dialogContext.mounted) {
+                            setDialogState(() {
+                              preparing = false;
+                              error = 'Impossible de préparer le schéma. Réessayez.';
+                            });
+                          }
+                        }
+                        return;
+                      }
+                      final validation = securePasswordValidator(password.text);
+                      if (validation != null) {
+                        setDialogState(() => error = validation);
+                        return;
+                      }
+                      if (password.text != confirmation.text) {
+                        setDialogState(
+                          () =>
+                              error = 'Les mots de passe ne correspondent pas.',
+                        );
+                        return;
+                      }
+                      Navigator.pop(dialogContext, password.text);
+                    },
               child: const Text('Définir'),
             ),
           ],
@@ -22854,6 +23019,27 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
           const Text('Accès réservé à la page Paiements.')
         else
           ...AppPage.values.map(accessCheck),
+        if (!roles.contains(UserRole.accountant))
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Autoriser la modification des produits'),
+            subtitle: const Text(
+              'Permet de modifier les produits depuis leur fiche.',
+            ),
+            value:
+                pages.contains(AppPage.products) &&
+                writablePages.contains(AppPage.products),
+            onChanged: !widget.canManage
+                ? null
+                : (value) => setState(() {
+                    if (value) {
+                      pages.add(AppPage.products);
+                      writablePages.add(AppPage.products);
+                    } else {
+                      writablePages.remove(AppPage.products);
+                    }
+                  }),
+          ),
         if (widget.canManage) ...[
           const SizedBox(height: 18),
           const Text(

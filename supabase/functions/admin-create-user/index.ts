@@ -4,7 +4,7 @@ import { readBoundedJson, validateUser } from "./validation.mjs";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info, x-forage-device-id, x-forage-login-nonce",
   "Content-Type": "application/json",
   "Cache-Control": "no-store",
   "X-Content-Type-Options": "nosniff",
@@ -29,10 +29,16 @@ export default {
     if (!authorization?.startsWith('Bearer ')) return json({ error: "Authentication required" }, 401);
 
     const requesterClient = createClient(url, publishableKey, {
-      global: { headers: { Authorization: authorization } },
+      global: { headers: {
+        Authorization: authorization,
+        "x-forage-device-id": req.headers.get("x-forage-device-id") ?? "",
+        "x-forage-login-nonce": req.headers.get("x-forage-login-nonce") ?? "",
+      } },
     });
     const { data: authData, error: authError } = await requesterClient.auth.getUser();
     if (authError || !authData.user) return json({ error: "Authentication required" }, 401);
+    const { data: deviceApproved, error: deviceError } = await requesterClient.rpc("is_admin");
+    if (deviceError || deviceApproved !== true) return json({ error: "Approved administrator device required" }, 403);
 
     const admin = createClient(url, serviceRoleKey);
     const { data: requester } = await admin
