@@ -9,6 +9,46 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'atelier_glass_test.dart' show testLiquidStage;
 
 void main() {
+  testWidgets('team payment chooses a rate and deducts paid metres', (tester) async {
+    final cloud = _PayrollCloud();
+    await _openMachines(tester, _Workshop(cloudSync: cloud));
+    await tester.tap(find.descendant(
+      of: find.byType(MobileGlassNavigation), matching: find.text('Équipe')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Paie'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Ajouter une équipe'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nom de l’équipe ou du bénéficiaire *'), findsOneWidget);
+    expect(find.text('Tarif par mètre (DH) *'), findsNothing);
+    Navigator.of(tester.element(find.text('Ajouter une équipe'))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Équipe A'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('100 m produits · 100 m restants'), findsOneWidget);
+    await tester.tap(find.text('Enregistrer un paiement'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Tarif par mètre (DH) *'), '8');
+    await tester.enterText(find.widgetWithText(TextField, 'Montant payé (DH) *'), '200');
+    await tester.pump();
+    expect(find.textContaining('Mètres payés : 25 m · 75 m restants'), findsOneWidget);
+    await tester.tap(find.text('Enregistrer le paiement'));
+    await tester.pumpAndSettle();
+    expect(cloud.recordedAmount, 200);
+    expect(cloud.recordedRate, 8);
+    expect(find.textContaining('100 m produits · 75 m restants'), findsOneWidget);
+    await tester.tap(find.text('Enregistrer un paiement'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Tarif par mètre (DH) *'), '10');
+    await tester.enterText(find.widgetWithText(TextField, 'Montant payé (DH) *'), '100');
+    await tester.pump();
+    expect(find.textContaining('Mètres payés : 10 m · 65 m restants'), findsOneWidget);
+    await tester.tap(find.text('Enregistrer le paiement'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('100 m produits · 65 m restants'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('machine setup has no individual responsible selector', (
     tester,
   ) async {
@@ -247,6 +287,41 @@ class _ProductionCloud extends SupabaseCloudSyncClient {
       'process': process,
       'input_category_ids': inputCategoryIds.toList(),
       'output_category_ids': outputCategoryIds.toList(),
+    });
+  }
+}
+
+class _PayrollCloud extends _ProductionCloud {
+  double? recordedAmount;
+  double? recordedRate;
+  final payments = <Map<String, Object?>>[];
+
+  @override
+  Future<Map<String, dynamic>> readProduction(String account, String? revision) async {
+    final data = await super.readProduction(account, revision);
+    data['revision'] = 'payroll-${payments.length}';
+    data['teams'] = [{'id': 'team', 'name': 'Équipe A', 'meter_rate': 7}];
+    data['orders'] = [{
+      'id': '01234567890123456789012345678901',
+      'team_id': 'team', 'state': 'completed', 'produced_meters': 100,
+      'machine_name': 'Rouleuse', 'process': 'roulage', 'team_name': 'Équipe A',
+      'input_name': 'Tôle brute', 'input_unit': 'piece', 'input_quantity': 2,
+      'source_id': 'stock', 'source_name': 'Magasin',
+      'production_depot_id': 'production', 'production_depot_name': 'Atelier',
+      'output_name': 'Tube rond', 'output_unit': 'piece', 'output_length': 2,
+      'created_at': '2026-12-14T10:00:00Z',
+    }];
+    data['payments'] = payments;
+    return data;
+  }
+
+  @override
+  Future<void> payProductionTeam(String id, String team, double amount, double rate) async {
+    recordedAmount = amount;
+    recordedRate = rate;
+    payments.add({
+      'team_id': team, 'amount': amount, 'meter_rate': rate,
+      'meters_paid': amount / rate, 'paid_at': '2026-12-14T10:00:00Z',
     });
   }
 }

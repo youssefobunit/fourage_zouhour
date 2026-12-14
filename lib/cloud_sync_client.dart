@@ -236,10 +236,10 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     );
   }
 
-  Future<void> payProductionTeam(String id, String team, double amount) async {
+  Future<void> payProductionTeam(String id, String team, double amount, double rate) async {
     await _client.rpc(
-      'record_forage_team_payment',
-      params: {'p_id': id, 'p_team': team, 'p_amount': amount},
+      'record_forage_team_payment_at_rate',
+      params: {'p_id': id, 'p_team': team, 'p_amount': amount, 'p_rate': rate},
     );
   }
 

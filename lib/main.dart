@@ -7357,6 +7357,7 @@ class _ForageHomeState extends State<ForageHome> {
             'Le stock disponible est insuffisant. Vérifiez le dépôt de départ.',
           ('PGRST202', _) =>
             'La production par ordre nécessite la mise à jour du serveur.',
+          ('0A000', _) => 'Mettez à jour l’application pour enregistrer ce paiement.',
           ('23505', _) => 'Cette équipe ou cette configuration existe déjà.',
           (_, 'Machine already has an order in production') =>
             'Terminez l’ordre en cours sur cette machine.',
@@ -7569,14 +7570,21 @@ class _ForageHomeState extends State<ForageHome> {
 
   Future<void> _payProductionTeam(_ProductionTeam team) async {
     final id = _productionId();
+    final data = _production.value;
+    final produced = data.orders.where((order) =>
+        order.teamId == team.id && order.stage == _ProductionStage.completed)
+        .fold<double>(0, (total, order) => total + order.meters);
+    final paid = data.payments.where((payment) => payment['team_id'] == team.id)
+        .fold<double>(0, (total, payment) => total + ((payment['meters_paid'] as num?)?.toDouble() ?? 0));
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
         builder: (_) => _ProductionPaymentForm(
           team: team,
-          save: (amount) => _changeProduction(
+          remainingMeters: produced - paid,
+          save: (amount, rate) => _changeProduction(
             id,
-            (cloud) => cloud.payProductionTeam(id, team.id, amount),
+            (cloud) => cloud.payProductionTeam(id, team.id, amount, rate),
           ),
         ),
       ),

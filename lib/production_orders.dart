@@ -35,6 +35,17 @@ InventoryUnit _productionUnit(String value) =>
 String _productionQuantity(int value, String unit) =>
     formatQuantity(value.toDouble(), _productionUnit(unit));
 
+String _productionMeters(num value) => value.toStringAsFixed(6)
+    .replaceFirst(RegExp(r'0+$'), '')
+    .replaceFirst(RegExp(r'\.$'), '');
+
+String _productionMeterBalance(double remaining) {
+  if (remaining.abs() < .0000005) remaining = 0;
+  return remaining < 0
+      ? 'Avance équivalente à ${_productionMeters(-remaining)} m'
+      : '${_productionMeters(remaining)} m restants';
+}
+
 class _ProductionTeam {
   const _ProductionTeam(this.id, this.name, this.rate);
 
@@ -531,21 +542,17 @@ class _ProductionTeamFormState extends State<_ProductionTeamForm> {
   final _form = GlobalKey<FormState>();
   late final _id = widget.initial?.id ?? _productionId();
   late final _name = TextEditingController(text: widget.initial?.name);
-  late final _rate = TextEditingController(
-    text: formatNumber(widget.initial?.rate ?? 7),
-  );
   bool _saving = false;
 
   @override
   void dispose() {
     _name.dispose();
-    _rate.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
     if (_saving || !_form.currentState!.validate()) return;
-    final team = _ProductionTeam(_id, _name.text.trim(), number(_rate.text));
+    final team = _ProductionTeam(_id, _name.text.trim(), widget.initial?.rate ?? 7);
     setState(() => _saving = true);
     final saved = await widget.save(team);
     if (!mounted) return;
@@ -558,7 +565,7 @@ class _ProductionTeamFormState extends State<_ProductionTeamForm> {
 
   @override
   Widget build(BuildContext context) => FormShell(
-    title: widget.initial == null ? 'Ajouter une équipe' : 'Tarif de l’équipe',
+    title: widget.initial == null ? 'Ajouter une équipe' : 'Modifier l’équipe',
     icon: _WorkspaceIcons.team,
     child: Form(
       key: _form,
@@ -573,17 +580,6 @@ class _ProductionTeamFormState extends State<_ProductionTeamForm> {
             decoration: const InputDecoration(
               labelText: 'Nom de l’équipe ou du bénéficiaire *',
             ),
-          ),
-          TextFormField(
-            controller: _rate,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(
-              labelText: 'Tarif par mètre (DH) *',
-            ),
-            validator: (value) =>
-                number(value ?? '') >= .01 && number(value ?? '') <= 100000
-                ? null
-                : 'Indiquez un tarif valide.',
           ),
           FilledButton(
             onPressed: _saving ? null : _save,
@@ -1336,7 +1332,7 @@ class _ProductionPayroll extends StatelessWidget {
         SectionHero(
           icon: _WorkspaceIcons.team,
           title: 'Paie des équipes de production',
-          subtitle: 'Les mètres produits sont rémunérés au tarif de l’équipe fixé à l’envoi de l’ordre.',
+          subtitle: 'Les paiements déduisent les mètres produits au tarif saisi lors du paiement.',
           trailing: IconButton.filledTonal(
             onPressed: () => edit(),
             tooltip: 'Ajouter une équipe',
@@ -1355,24 +1351,23 @@ class _ProductionPayroll extends StatelessWidget {
                 0,
                 (total, order) => total + order.meters,
               );
-              final earned = completed.fold<double>(
-                0,
-                (total, order) =>
-                    total + (order.meters * order.rate * 100).round() / 100,
-              );
               final entries = data.payments.where(
                 (payment) => payment['team_id'] == team.id,
               );
-              final paid = entries.fold<double>(
+              final hasLegacyPayments = entries.any((payment) => payment['meters_paid'] == null);
+              final paidMeters = entries.fold<double>(
                 0,
                 (total, payment) =>
-                    total + (payment['amount'] as num).toDouble(),
+                    total + ((payment['meters_paid'] as num?)?.toDouble() ?? 0),
               );
+              final remaining = meters - paidMeters;
               return Glass(
                 child: ExpansionTile(
                   title: Text(team.name),
                   subtitle: Text(
-                    '${formatNumber(team.rate)} DH/m · ${formatNumber(meters)} m · Solde ${formatNumber(earned - paid)} DH',
+                    hasLegacyPayments
+                        ? 'Anciens paiements à vérifier avant le calcul des mètres.'
+                        : '${_productionMeters(meters)} m produits · ${_productionMeterBalance(remaining)}',
                   ),
                   children: [
                     Padding(
@@ -1382,10 +1377,10 @@ class _ProductionPayroll extends StatelessWidget {
                         children: [
                           TextButton(
                             onPressed: () => edit(team),
-                            child: const Text('Modifier le tarif'),
+                            child: const Text('Modifier l’équipe'),
                           ),
                           FilledButton(
-                            onPressed: () => pay(team),
+                            onPressed: hasLegacyPayments ? null : () => pay(team),
                             child: const Text('Enregistrer un paiement'),
                           ),
                         ],
@@ -1397,7 +1392,9 @@ class _ProductionPayroll extends StatelessWidget {
                           '${formatNumber((payment['amount'] as num).toDouble())} DH',
                         ),
                         subtitle: Text(
-                          dateText(_productionDate(payment['paid_at'])),
+                          payment['meters_paid'] == null
+                              ? '${dateText(_productionDate(payment['paid_at']))} · Ancien paiement à vérifier'
+                              : '${dateText(_productionDate(payment['paid_at']))} · ${formatNumber(payment['meter_rate'] as num)} DH/m · ${_productionMeters(payment['meters_paid'] as num)} m',
                         ),
                       ),
                   ],
@@ -1411,10 +1408,11 @@ class _ProductionPayroll extends StatelessWidget {
 }
 
 class _ProductionPaymentForm extends StatefulWidget {
-  const _ProductionPaymentForm({required this.team, required this.save});
+  const _ProductionPaymentForm({required this.team, required this.remainingMeters, required this.save});
 
   final _ProductionTeam team;
-  final Future<bool> Function(double) save;
+  final double remainingMeters;
+  final Future<bool> Function(double amount, double rate) save;
 
   @override
   State<_ProductionPaymentForm> createState() => _ProductionPaymentFormState();
@@ -1422,6 +1420,7 @@ class _ProductionPaymentForm extends StatefulWidget {
 
 class _ProductionPaymentFormState extends State<_ProductionPaymentForm> {
   double _amount = 0;
+  double _rate = 0;
   bool _saving = false;
 
   Future<void> _save() async {
@@ -1429,8 +1428,15 @@ class _ProductionPaymentFormState extends State<_ProductionPaymentForm> {
     if (!_amount.isFinite || _amount < .01 || _amount > 100000000) {
       return message(context, 'Indiquez un montant valide.');
     }
+    if (!_rate.isFinite || _rate < .01 || _rate > 100000) {
+      return message(context, 'Indiquez un tarif par mètre valide.');
+    }
+    if ((_amount * 100 - (_amount * 100).round()).abs() > .000001 ||
+        (_rate * 100 - (_rate * 100).round()).abs() > .000001) {
+      return message(context, 'Utilisez au maximum deux décimales pour les montants.');
+    }
     setState(() => _saving = true);
-    final saved = await widget.save(_amount);
+    final saved = await widget.save(_amount, _rate);
     if (!mounted) return;
     if (saved) {
       Navigator.pop(context);
@@ -1447,13 +1453,22 @@ class _ProductionPaymentFormState extends State<_ProductionPaymentForm> {
       spacing: 12,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Text(_productionMeterBalance(widget.remainingMeters)),
         TextField(
           autofocus: true,
           enabled: !_saving,
-          onChanged: (value) => _amount = number(value),
+          onChanged: (value) => setState(() => _rate = number(value)),
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(labelText: 'Tarif par mètre (DH) *'),
+        ),
+        TextField(
+          enabled: !_saving,
+          onChanged: (value) => setState(() => _amount = number(value)),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           decoration: const InputDecoration(labelText: 'Montant payé (DH) *'),
         ),
+        if (_amount > 0 && _rate > 0 && _amount.isFinite && _rate.isFinite)
+          Text('Mètres payés : ${_productionMeters(_amount / _rate)} m · ${_productionMeterBalance(widget.remainingMeters - _amount / _rate)}'),
         FilledButton(
           onPressed: _saving ? null : _save,
           child: const Text('Enregistrer le paiement'),
