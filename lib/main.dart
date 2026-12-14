@@ -9420,6 +9420,14 @@ class _ForageHomeState extends State<ForageHome> {
           onAddUser: widget.onUserAdded,
           scrapVariant: _scrapVariant,
           signInWithEmail: widget.signInWithEmail,
+          productionTeams: () => [
+            for (final team in _production.value.teams) (id: team.id, name: team.name),
+          ],
+          editProductionTeam: (id) async {
+            final team = _production.value.teams.where((item) => item.id == id).firstOrNull;
+            if (team != null) await _editProductionTeam(team);
+          },
+          refreshProduction: () => _refreshProduction(afterWrite: true),
           onManageCatalog: () async {
             await _openCategories(context);
             return categories;
@@ -16570,6 +16578,9 @@ class DeveloperModePage extends StatefulWidget {
     this.scrapVariant,
     this.onManageCatalog,
     this.signInWithEmail = true,
+    this.productionTeams,
+    this.editProductionTeam,
+    this.refreshProduction,
   });
   final List<Product> products;
   final List<ProductCategory> categories;
@@ -16593,11 +16604,56 @@ class DeveloperModePage extends StatefulWidget {
   final Product Function(Product)? scrapVariant;
   final Future<List<ProductCategory>> Function()? onManageCatalog;
   final bool signInWithEmail;
+  final List<({String id, String name})> Function()? productionTeams;
+  final Future<void> Function(String id)? editProductionTeam;
+  final Future<void> Function()? refreshProduction;
   @override
   State<DeveloperModePage> createState() => _DeveloperModePageState();
 }
 
 class _DeveloperModePageState extends State<DeveloperModePage> {
+  Future<({String id, String name})?> _selectProductionTeam(String title) async {
+    if (widget.productionTeams == null || widget.database.cloudSync is! SupabaseCloudSyncClient) {
+      message(context, 'Connectez-vous à l’atelier pour gérer les équipes.');
+      return null;
+    }
+    await widget.refreshProduction?.call();
+    if (!mounted) return null;
+    final teams = widget.productionTeams!();
+    if (teams.isEmpty) {
+      message(context, 'Aucune équipe de production.');
+      return null;
+    }
+    return _select(title: title, values: teams, label: (team) => team.name);
+  }
+
+  Future<void> _editTeam() async {
+    final team = await _selectProductionTeam('Modifier une équipe');
+    if (team == null || !mounted) return;
+    await widget.editProductionTeam?.call(team.id);
+  }
+
+  Future<void> _deleteTeam() async {
+    final team = await _selectProductionTeam('Supprimer une équipe');
+    if (team == null || !mounted) return;
+    if (!await _confirm('Supprimer ${team.name} de la liste des équipes ? Son historique sera conservé.')) return;
+    final cloud = widget.database.cloudSync;
+    if (cloud is! SupabaseCloudSyncClient || !mounted) return;
+    try {
+      await cloud.archiveProductionTeam(team.id);
+      await widget.refreshProduction?.call();
+      if (mounted) message(context, 'Équipe supprimée.');
+    } on PostgrestException catch (error) {
+      if (!mounted) return;
+      message(context, switch (error.message) {
+        'Team is assigned to a machine' => 'Réaffectez d’abord les machines liées à cette équipe.',
+        _ => 'Impossible de supprimer cette équipe. Vérifiez vos droits et la configuration du serveur.',
+      });
+    } catch (_) {
+      if (mounted) message(context, 'Impossible de supprimer cette équipe. Réessayez.');
+    }
+  }
+
   Future<T?> _select<T>({
     required String title,
     required List<T> values,
@@ -17679,13 +17735,28 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
               ),
               const SizedBox(height: 6),
               const Text(
-                'Zone réservée au propriétaire. Modifiez ou supprimez tout élément ; les suppressions sont définitives.',
+                'Gérez les éléments de l’atelier. Vérifiez les détails avant chaque suppression.',
                 style: TextStyle(color: AppPalette.coral),
               ),
               const SizedBox(height: 22),
               Glass(
                 child: Column(
                   children: [
+                    ListTile(
+                      leading: Icon(
+                        PhosphorIconsRegular.pencilSimple,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                      title: const Text('Modifier une équipe de production'),
+                      onTap: _editTeam,
+                    ),
+                    const Divider(),
+                    ListTile(
+                      leading: const Icon(Icons.group_remove_outlined, color: Color(0xFFB91C1C)),
+                      title: const Text('Supprimer une équipe de production'),
+                      onTap: _deleteTeam,
+                    ),
+                    const Divider(),
                     ListTile(
                       leading: const Icon(
                         Icons.tune_rounded,
