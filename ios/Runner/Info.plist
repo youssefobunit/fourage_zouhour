@@ -32,6 +32,8 @@
 	<string>FORAGE ZOUHOUR a besoin d’accéder à vos photos pour ajouter des images de machines et de produits.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>FORAGE ZOUHOUR utilise la caméra pour prendre des photos et scanner le QR affiché sur votre ordinateur.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>FORAGE ZOUHOUR utilise Face ID pour vous connecter à votre compte sur cet appareil.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

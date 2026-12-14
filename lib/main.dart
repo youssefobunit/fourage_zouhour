@@ -34,6 +34,7 @@ import 'package:file_saver/file_saver.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'app_updates.dart';
+import 'biometric_login.dart';
 import 'cloud_sync_client.dart';
 import 'device_identity.dart';
 import 'session_storage.dart';
@@ -4797,6 +4798,8 @@ class _ForageAppState extends State<ForageApp> {
   var appearance = ForageAppearance.light;
   Timer? _presenceTimer;
   bool _presenceBusy = false;
+  final BiometricLogin _biometricLogin = DeviceBiometricLogin();
+  ({String identifier, String credential})? _pendingBiometricCredential;
 
   @override
   void initState() {
@@ -5031,9 +5034,15 @@ class _ForageAppState extends State<ForageApp> {
   }
 
   Future<LoginResult> login(String username, String password) async {
+    _pendingBiometricCredential = _usesCloud
+        ? (identifier: username.trim().toLowerCase(), credential: password)
+        : null;
     final result = _usesCloud
         ? await SupabaseAccounts.signIn(username, password)
         : await database.authenticate(username, password);
+    if (!result.succeeded && result.failure != LoginFailure.devicePending) {
+      _pendingBiometricCredential = null;
+    }
     await _completeLogin(result);
     return result;
   }
@@ -5047,12 +5056,54 @@ class _ForageAppState extends State<ForageApp> {
   Future<void> _completeLogin(LoginResult result) async {
     final user = result.user;
     if (user == null || !mounted) return;
+    final candidate = _pendingBiometricCredential;
+    _pendingBiometricCredential = null;
+    if (_usesCloud && candidate != null &&
+        candidate.identifier == user.email.trim().toLowerCase()) {
+      await _offerBiometricLogin(candidate.identifier, candidate.credential);
+      if (!mounted) return;
+    }
     setState(() {
       current = user;
       if (_usesCloud) users = [user];
     });
     if (_usesCloud) unawaited(_heartbeat());
     await _refreshCloudUsers();
+  }
+
+  Future<void> _offerBiometricLogin(String identifier, String credential) async {
+    try {
+      if (!await _biometricLogin.isAvailable() ||
+          await _biometricLogin.wasAsked(identifier)) {
+        return;
+      }
+      final context = navigatorKey.currentContext;
+      if (context == null || !context.mounted) return;
+      final enable = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => AlertDialog(
+          title: const Text('Connexion biométrique'),
+          content: const Text('Voulez-vous utiliser la biométrie de cet appareil pour vous connecter à ce compte ? Toute personne dont la biométrie est enregistrée sur cet appareil pourra ouvrir ce compte. Vous pourrez toujours utiliser votre mot de passe ou votre schéma.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Non, merci')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Activer')),
+          ],
+        ),
+      );
+      if (enable == true) {
+        await _biometricLogin.enroll(identifier, credential);
+      } else if (enable == false) {
+        await _biometricLogin.decline(identifier);
+      }
+    } catch (_) {
+      final context = navigatorKey.currentContext;
+      if (context != null && context.mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+          content: Text('Activation biométrique impossible. Vous pouvez utiliser votre mot de passe.'),
+        ));
+      }
+    }
   }
 
   Future<void> _heartbeat() async {
@@ -5076,10 +5127,12 @@ class _ForageAppState extends State<ForageApp> {
   @override
   void dispose() {
     _presenceTimer?.cancel();
+    _pendingBiometricCredential = null;
     super.dispose();
   }
 
   Future<void> logout() async {
+    _pendingBiometricCredential = null;
     if (_usesCloud) {
       try {
         await SupabaseAccounts.signOut();
@@ -5183,6 +5236,8 @@ class _ForageAppState extends State<ForageApp> {
               ? LoginPage(
                   onLogin: login,
                   onApprovedDeviceLogin: acceptApprovedDeviceLogin,
+                  biometricLogin: _biometricLogin,
+                  onPendingLoginEnded: () => _pendingBiometricCredential = null,
                 )
               : users.isEmpty
               ? InitialAdminSetup(onCreate: createFirstAdmin)
@@ -5359,10 +5414,14 @@ class LoginPage extends StatefulWidget {
     required this.onLogin,
     required this.onApprovedDeviceLogin,
     this.signInWithEmail = true,
+    this.biometricLogin,
+    this.onPendingLoginEnded,
   });
   final Future<LoginResult> Function(String username, String password) onLogin;
   final Future<void> Function(LoginResult result) onApprovedDeviceLogin;
   final bool signInWithEmail;
+  final BiometricLogin? biometricLogin;
+  final VoidCallback? onPendingLoginEnded;
   @override
   State<LoginPage> createState() => _LoginPageState();
 }
@@ -5521,6 +5580,83 @@ class _LoginPageState extends State<LoginPage> {
   var authenticating = false;
   var awaitingApproval = false;
   Timer? _approvalTimer;
+  bool biometricAvailable = false;
+  String? rememberedIdentifier;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadBiometricLogin());
+  }
+
+  Future<void> _loadBiometricLogin() async {
+    final biometric = widget.biometricLogin;
+    if (biometric == null) return;
+    try {
+      final available = await biometric.isAvailable();
+      final last = available ? await biometric.lastIdentifier() : null;
+      if (!mounted) return;
+      setState(() {
+        biometricAvailable = available;
+        rememberedIdentifier = last;
+        if (email.text.isEmpty && last != null) email.text = last;
+      });
+    } catch (_) {
+      // Password and pattern remain available if the device store fails.
+    }
+  }
+
+  void _handleLoginFailure(LoginResult result) {
+    if (!mounted || result.succeeded) return;
+    if (result.failure == LoginFailure.devicePending) {
+      setState(() => awaitingApproval = true);
+      _waitForAdministratorApproval();
+    }
+    setState(() => error = switch (result.failure!) {
+      LoginFailure.invalidCredentials => 'E-mail ou mot de passe incorrect.',
+      LoginFailure.temporarilyLocked => 'Compte temporairement verrouillé. Réessayez dans 15 minutes.',
+      LoginFailure.inactiveAccount => 'Ce compte est en congé ou désactivé.',
+      LoginFailure.devicePending => 'Demande envoyée à l’administrateur. Attendez son autorisation sur cet appareil.',
+      LoginFailure.deviceRejected => 'Cet appareil a été refusé par l’administrateur.',
+      LoginFailure.outsideSchedule => 'La plage horaire autorisée pour ce compte est terminée.',
+      LoginFailure.serverSetupRequired => 'Le serveur doit être initialisé : appliquez la migration Supabase de contrôle des appareils.',
+      LoginFailure.serviceUnavailable => 'Connexion impossible au serveur. Vérifiez Internet et la configuration Supabase.',
+    });
+  }
+
+  Future<void> loginWithBiometrics() async {
+    final biometric = widget.biometricLogin;
+    if (authenticating || awaitingApproval || biometric == null) return;
+    final identifier = email.text.trim().toLowerCase();
+    setState(() { authenticating = true; error = null; });
+    try {
+      if (identifier.isEmpty || !await biometric.isEnabled(identifier)) {
+        if (mounted) setState(() => error = 'La biométrie n’est pas activée pour ce compte sur cet appareil.');
+        return;
+      }
+      final secret = await biometric.unlock(identifier);
+      if (secret == null) {
+        if (mounted) setState(() => error = 'Connexion biométrique annulée.');
+        return;
+      }
+      final result = await widget.onLogin(identifier, secret);
+      if (!mounted) return;
+      if (result.failure == LoginFailure.invalidCredentials) {
+        try { await biometric.forget(identifier); } catch (_) {}
+        if (!mounted) return;
+        setState(() {
+          rememberedIdentifier = null;
+          error = 'Connexion refusée. Utilisez votre mot de passe ou schéma pour réactiver la biométrie.';
+        });
+        return;
+      }
+      _handleLoginFailure(result);
+    } catch (_) {
+      if (mounted) setState(() => error = 'Biométrie indisponible ou annulée. Utilisez votre mot de passe ou schéma.');
+    } finally {
+      if (mounted) setState(() => authenticating = false);
+    }
+  }
 
   Future<void> login() async {
     if (authenticating) return;
@@ -5538,28 +5674,7 @@ class _LoginPageState extends State<LoginPage> {
           ? await passwordFromPattern(email.text, pattern)
           : password.text;
       final result = await widget.onLogin(email.text, secret);
-      if (!mounted || result.succeeded) return;
-      if (result.failure == LoginFailure.devicePending) {
-        setState(() => awaitingApproval = true);
-        _waitForAdministratorApproval();
-      }
-      setState(
-        () => error = switch (result.failure!) {
-          LoginFailure.invalidCredentials =>
-            'E-mail ou mot de passe incorrect.',
-          LoginFailure.temporarilyLocked =>
-            'Compte temporairement verrouillé. Réessayez dans 15 minutes.',
-          LoginFailure.inactiveAccount =>
-            'Ce compte est en congé ou désactivé.',
-          LoginFailure.devicePending => 'Demande envoyée à l’administrateur. Attendez son autorisation sur cet appareil.',
-          LoginFailure.deviceRejected =>
-            'Cet appareil a été refusé par l’administrateur.',
-          LoginFailure.outsideSchedule =>
-            'La plage horaire autorisée pour ce compte est terminée.',
-          LoginFailure.serverSetupRequired => 'Le serveur doit être initialisé : appliquez la migration Supabase de contrôle des appareils.',
-          LoginFailure.serviceUnavailable => 'Connexion impossible au serveur. Vérifiez Internet et la configuration Supabase.',
-        },
-      );
+      _handleLoginFailure(result);
     } catch (_) {
       if (mounted) {
         setState(
@@ -5580,6 +5695,7 @@ class _LoginPageState extends State<LoginPage> {
         if (!mounted || !result.succeeded) {
           if (mounted && result.failure == LoginFailure.deviceRejected) {
             _approvalTimer?.cancel();
+            widget.onPendingLoginEnded?.call();
             setState(() {
               awaitingApproval = false;
               error = 'Cet appareil a été refusé par l’administrateur.';
@@ -5587,6 +5703,7 @@ class _LoginPageState extends State<LoginPage> {
           }
           if (mounted && result.failure == LoginFailure.outsideSchedule) {
             _approvalTimer?.cancel();
+            widget.onPendingLoginEnded?.call();
             setState(() {
               awaitingApproval = false;
               error = 'La plage horaire autorisée pour ce compte est terminée.';
@@ -5605,6 +5722,7 @@ class _LoginPageState extends State<LoginPage> {
   @override
   void dispose() {
     _approvalTimer?.cancel();
+    if (awaitingApproval) widget.onPendingLoginEnded?.call();
     email.dispose();
     password.dispose();
     super.dispose();
@@ -5835,6 +5953,19 @@ class _LoginPageState extends State<LoginPage> {
                     ),
             ),
           ),
+          if (biometricAvailable && rememberedIdentifier != null) ...[
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: authenticating || awaitingApproval
+                    ? null
+                    : loginWithBiometrics,
+                icon: const Icon(Icons.fingerprint),
+                label: const Text('Connexion biométrique'),
+              ),
+            ),
+          ],
         ],
       ),
     );

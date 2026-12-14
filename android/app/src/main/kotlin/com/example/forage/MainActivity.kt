@@ -12,12 +12,12 @@ import android.provider.Settings
 import android.view.WindowManager
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     private val updatePermissionRequest = 5411
     private var pendingPermission: MethodChannel.Result? = null
     private val updateApk: File get() = File(cacheDir, "forage-updates/Forage-Zouhour.apk")
