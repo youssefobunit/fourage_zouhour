@@ -294,7 +294,10 @@ abstract final class SupabaseAccounts {
     }
     final access = await _requestDeviceAccess();
     final status = access is Map ? access['status']?.toString() : null;
-    if (status == 'approved') return LoginResult.success(user);
+    if (status == 'approved') {
+      await _recordDeviceLogin();
+      return LoginResult.success(user);
+    }
     if (status == 'outside_schedule') {
       await _client.auth.signOut();
       return const LoginResult.failure(LoginFailure.outsideSchedule);
@@ -327,6 +330,17 @@ abstract final class SupabaseAccounts {
     'record_forage_device_login',
     params: {'p_label': appDevice.label, 'p_nonce': _loginNonce ?? ''},
   );
+
+  static Future<bool> heartbeatDevice() async =>
+      await _client.rpc('heartbeat_forage_device') == true;
+
+  static Future<List<DevicePresence>> devicePresence() async {
+    final rows = await _client.rpc('list_forage_device_presence') as List;
+    return [
+      for (final row in rows.cast<Map<String, dynamic>>())
+        (deviceId: row['device_id'] as String, userId: row['user_id'] as String, online: row['online'] == true),
+    ];
+  }
 
   static Future<void> updateUser(AppUser user) async {
     if (user.password.isNotEmpty) {
@@ -550,6 +564,8 @@ class DeviceAccessRequest {
   final String deviceLabel;
   final DateTime requestedAt;
 }
+
+typedef DevicePresence = ({String deviceId, String userId, bool online});
 
 class TrustedDevice {
   const TrustedDevice({
@@ -4768,6 +4784,7 @@ class ForageApp extends StatefulWidget {
 
 class _ForageAppState extends State<ForageApp> {
   late final AppDatabase database;
+  final navigatorKey = GlobalKey<NavigatorState>();
   bool get _usesCloud => widget.database == null;
   var users = <AppUser>[];
   var _cloudUsersRequest = 0;
@@ -4778,6 +4795,8 @@ class _ForageAppState extends State<ForageApp> {
   double? updateProgress;
   String? updateError;
   var appearance = ForageAppearance.light;
+  Timer? _presenceTimer;
+  bool _presenceBusy = false;
 
   @override
   void initState() {
@@ -4788,6 +4807,11 @@ class _ForageAppState extends State<ForageApp> {
           cloudSync: SupabaseCloudSyncClient(Supabase.instance.client),
         );
     loadUsers();
+    if (_usesCloud) {
+      _presenceTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+        unawaited(_heartbeat());
+      });
+    }
     _checkForUpdate();
     _loadAppearance();
   }
@@ -5027,7 +5051,32 @@ class _ForageAppState extends State<ForageApp> {
       current = user;
       if (_usesCloud) users = [user];
     });
+    if (_usesCloud) unawaited(_heartbeat());
     await _refreshCloudUsers();
+  }
+
+  Future<void> _heartbeat() async {
+    final account = current;
+    final nonce = SupabaseAccounts._loginNonce;
+    if (account == null || _presenceBusy) return;
+    _presenceBusy = true;
+    try {
+      final allowed = await SupabaseAccounts.heartbeatDevice().timeout(const Duration(seconds: 10));
+      if (!allowed && mounted && current?.id == account.id &&
+          nonce == SupabaseAccounts._loginNonce) {
+        await logout();
+      }
+    } catch (_) {
+      // Temporary failures leave the current session intact.
+    } finally {
+      _presenceBusy = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _presenceTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> logout() async {
@@ -5047,11 +5096,15 @@ class _ForageAppState extends State<ForageApp> {
       final user = current;
       if (user != null) await database.recordLogout(user.id);
     }
-    if (mounted) setState(() => current = null);
+    if (mounted) {
+      navigatorKey.currentState?.popUntil((route) => route.isFirst);
+      setState(() => current = null);
+    }
   }
 
   @override
   Widget build(BuildContext context) => MaterialApp(
+    navigatorKey: navigatorKey,
     debugShowCheckedModeBanner: false,
     title: 'FORAGE ZOUHOUR',
     theme: atelierTheme().copyWith(scaffoldBackgroundColor: Colors.transparent),
@@ -8654,6 +8707,9 @@ class _ForageHomeState extends State<ForageHome> {
         onAdd: widget.onUserAdded,
         onUpdate: widget.onUserUpdated,
         onLoadSessions: widget.database.loadUserSessions,
+        loadPresence: widget.user.isAdmin && widget.database.cloudSync != null
+            ? SupabaseAccounts.devicePresence
+            : null,
         onOpenPayroll: () => _openPayroll(context),
         onOpenDeviceRequests: openDeviceRequests,
         loadLocalSecurityEvents: widget.user.isAdmin
@@ -17866,11 +17922,17 @@ class DeviceRequestsPage extends StatefulWidget {
     required this.userName,
     this.loadRequests = SupabaseAccounts.pendingDeviceRequests,
     this.loadDevices = SupabaseAccounts.trustedDevices,
+    this.loadPresence = SupabaseAccounts.devicePresence,
+    this.setStatus = SupabaseAccounts.setDeviceStatus,
+    this.userId,
   });
 
   final String Function(String userId) userName;
   final Future<List<DeviceAccessRequest>> Function() loadRequests;
   final Future<List<TrustedDevice>> Function() loadDevices;
+  final Future<List<DevicePresence>> Function() loadPresence;
+  final Future<void> Function(String deviceId, String status) setStatus;
+  final String? userId;
 
   @override
   State<DeviceRequestsPage> createState() => _DeviceRequestsPageState();
@@ -17879,22 +17941,29 @@ class DeviceRequestsPage extends StatefulWidget {
 class _DeviceRequestsPageState extends State<DeviceRequestsPage> {
   late Future<List<DeviceAccessRequest>> requests;
   late Future<List<TrustedDevice>> devices;
+  late Future<List<DevicePresence>> presence;
 
   @override
   void initState() {
     super.initState();
     requests = widget.loadRequests();
     devices = widget.loadDevices();
+    presence = widget.loadPresence();
   }
 
   void reload() => setState(() {
     requests = widget.loadRequests();
     devices = widget.loadDevices();
+    presence = widget.loadPresence();
   });
 
   Future<void> changeStatus(TrustedDevice device, String status) async {
-    await SupabaseAccounts.setDeviceStatus(device.id, status);
-    reload();
+    try {
+      await widget.setStatus(device.id, status);
+      if (mounted) reload();
+    } catch (_) {
+      if (mounted) message(context, 'Impossible de modifier cet appareil.');
+    }
   }
 
   Future<void> decide(
@@ -17955,7 +18024,8 @@ class _DeviceRequestsPageState extends State<DeviceRequestsPage> {
           ),
         );
       }
-      final values = snapshot.data ?? const <DeviceAccessRequest>[];
+      final values = (snapshot.data ?? const <DeviceAccessRequest>[])
+          .where((request) => widget.userId == null || request.userId == widget.userId).toList();
       return ListView.separated(
         padding: const EdgeInsets.all(16),
         itemCount: values.length + 1,
@@ -17965,12 +18035,13 @@ class _DeviceRequestsPageState extends State<DeviceRequestsPage> {
             return FutureBuilder<List<TrustedDevice>>(
               future: devices,
               builder: (context, deviceSnapshot) {
-                final items = deviceSnapshot.data ?? const <TrustedDevice>[];
+                final items = (deviceSnapshot.data ?? const <TrustedDevice>[])
+                    .where((device) => widget.userId == null || device.userId == widget.userId).toList();
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Appareils autorisés',
+                      'Appareils',
                       style: TextStyle(
                         fontWeight: FontWeight.w900,
                         fontSize: 18,
@@ -17986,17 +18057,21 @@ class _DeviceRequestsPageState extends State<DeviceRequestsPage> {
                           frosted: true,
                           padding: const EdgeInsets.all(4),
                           child: ListTile(
-                            leading: Icon(
-                              device.primary
-                                  ? Icons.star_rounded
-                                  : Icons.phone_android_rounded,
+                            leading: FutureBuilder<List<DevicePresence>>(
+                              future: presence,
+                              builder: (context, snapshot) {
+                                final matches = snapshot.data?.where((item) => item.deviceId == device.id);
+                                final online = matches?.firstOrNull?.online;
+                                return Icon(Icons.circle, size: 14,
+                                  color: online == null ? Theme.of(context).colorScheme.outline : online ? const Color(0xff24ae60) : Colors.grey);
+                              },
                             ),
                             title: Text(device.label),
                             subtitle: Text(
                               '${device.email}\n'
                               '${device.primary ? 'Principal' : 'Secondaire'} · ${device.status}\n'
                               'Entrée : ${device.lastLoginAt == null ? '—' : dateText(device.lastLoginAt!)} · '
-                              'Sortie : ${device.lastLogoutAt == null ? 'En cours' : dateText(device.lastLogoutAt!)}',
+                              'Sortie : ${device.lastLogoutAt == null ? '—' : dateText(device.lastLogoutAt!)}',
                             ),
                             isThreeLine: true,
                             trailing: PopupMenuButton<String>(
@@ -18084,6 +18159,7 @@ class UsersPage extends StatefulWidget {
     required this.onOpenDeviceRequests,
     this.signInWithEmail = true,
     this.loadLocalSecurityEvents,
+    this.loadPresence,
   });
   final List<AppUser> users;
   final bool admin;
@@ -18094,11 +18170,43 @@ class UsersPage extends StatefulWidget {
   final VoidCallback onOpenDeviceRequests;
   final bool signInWithEmail;
   final Future<List<Map<String, dynamic>>> Function()? loadLocalSecurityEvents;
+  final Future<List<DevicePresence>> Function()? loadPresence;
   @override
   State<UsersPage> createState() => _UsersPageState();
 }
 
 class _UsersPageState extends State<UsersPage> {
+  List<DevicePresence>? presence;
+  Timer? presenceTimer;
+  bool presenceLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.loadPresence != null) {
+      unawaited(refreshPresence());
+      presenceTimer = Timer.periodic(const Duration(seconds: 30), (_) => unawaited(refreshPresence()));
+    }
+  }
+
+  Future<void> refreshPresence() async {
+    if (presenceLoading || widget.loadPresence == null) return;
+    presenceLoading = true;
+    try {
+      final value = await widget.loadPresence!().timeout(const Duration(seconds: 10));
+      if (mounted) setState(() => presence = value);
+    } catch (_) {
+      if (mounted) setState(() => presence = null);
+    } finally {
+      presenceLoading = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    presenceTimer?.cancel();
+    super.dispose();
+  }
   Future<void> add() async {
     final user = await Navigator.push<AppUser>(
       context,
@@ -18124,6 +18232,7 @@ class _UsersPageState extends State<UsersPage> {
           user: user,
           canManage: widget.admin,
           loadSessions: widget.onLoadSessions,
+          canManageDevices: widget.admin && widget.loadPresence != null,
         ),
       ),
     );
@@ -18139,9 +18248,10 @@ class _UsersPageState extends State<UsersPage> {
 
   @override
   Widget build(BuildContext context) {
-    final visibleUsers = widget.users
-        .where((user) => !user.isPrivateOwner)
-        .toList();
+    final visibleUsers = widget.admin
+        ? widget.users
+        : widget.users.where((user) => !user.isPrivateOwner).toList();
+    final connectedDevices = presence?.where((item) => item.online).length;
     final scheme = Theme.of(context).colorScheme;
     return Page(
       child: Column(
@@ -18195,24 +18305,43 @@ class _UsersPageState extends State<UsersPage> {
             ],
           ),
           const SizedBox(height: 16),
+          if (widget.loadPresence != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(connectedDevices == null
+                  ? 'État de connexion indisponible'
+                  : '$connectedDevices appareil(s) connecté(s)'),
+            ),
           Glass(
             child: Column(
               children: visibleUsers
                   .map(
                     (u) => ListTile(
                       onTap: () => open(u),
-                      leading: CircleAvatar(
+                      leading: Stack(clipBehavior: Clip.none, children: [CircleAvatar(
                         backgroundColor: scheme.primary.withValues(alpha: .16),
                         foregroundColor: scheme.brightness == Brightness.dark
                             ? scheme.onPrimaryContainer
                             : AppPalette.primaryDark,
                         child: Text(u.fullName.substring(0, 1).toUpperCase()),
-                      ),
+                      ), if (presence != null)
+                        Positioned(right: -1, bottom: -1, child: Container(
+                          width: 12, height: 12,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: presence!.any((item) => item.userId == u.id && item.online)
+                                ? const Color(0xff24ae60) : Colors.grey,
+                            border: Border.all(color: scheme.surface, width: 2),
+                          ),
+                        )),
+                      ]),
                       title: Text(
                         u.fullName,
                         style: const TextStyle(fontWeight: FontWeight.w800),
                       ),
-                      subtitle: Text('@${u.username} · ${u.status.label}'),
+                      subtitle: Text(presence == null
+                          ? '@${u.username} · ${u.status.label}'
+                          : '@${u.username} · ${presence!.where((item) => item.userId == u.id && item.online).length} appareil(s) connecté(s)'),
                       trailing: const Icon(Icons.chevron_right_rounded),
                     ),
                   )
@@ -22642,10 +22771,12 @@ class UserDetailsPage extends StatefulWidget {
     required this.user,
     required this.canManage,
     required this.loadSessions,
+    this.canManageDevices = false,
   });
   final AppUser user;
   final bool canManage;
   final Future<List<UserSession>> Function(String) loadSessions;
+  final bool canManageDevices;
   @override
   State<UserDetailsPage> createState() => _UserDetailsPageState();
 }
@@ -22947,6 +23078,21 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
           ),
         ),
         if (widget.canManage) ...[
+          if (widget.canManageDevices) ...[
+            const SizedBox(height: 12),
+            Glass(child: ListTile(
+              leading: const Icon(Icons.phonelink_lock_outlined),
+              title: const Text('Appareils du compte'),
+              subtitle: const Text('Voir et bloquer les appareils de cet utilisateur.'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.push<void>(context, MaterialPageRoute(
+                builder: (_) => DeviceRequestsPage(
+                  userId: widget.user.id,
+                  userName: (_) => widget.user.fullName,
+                ),
+              )),
+            )),
+          ],
           const SizedBox(height: 12),
           Glass(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
