@@ -223,7 +223,11 @@ void main() {
     await tester.tap(find.byTooltip('Profil'));
     await tester.pumpAndSettle();
     expect(find.byType(SettingsPage), findsOneWidget);
-    final mode = find.byType(Switch);
+    expect(find.text('Connexion biométrique'), findsOneWidget);
+    final mode = find.descendant(
+      of: find.widgetWithText(ListTile, 'Mode d’affichage'),
+      matching: find.byType(Switch),
+    );
     expect(mode, findsOneWidget);
     await tester.tap(mode);
     await tester.pumpAndSettle();

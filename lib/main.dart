@@ -1,4 +1,4 @@
-// this relase is v1.1.2
+// this relase is v1.1.82
 // hello world
 import 'dart:async';
 import 'dart:convert';
@@ -57,8 +57,10 @@ part 'workshop_sync.dart';
 part 'workshop_notifications.dart';
 part 'workshop_photo.dart';
 part 'phone_photo.dart';
+part 'purchase_receipt.dart';
 part 'accounting_payments.dart';
 part 'tube_montage.dart';
+part 'tube_production.dart';
 part 'workspace_search.dart';
 part 'workspace_assistant.dart';
 part 'atelier_settings.dart';
@@ -111,6 +113,7 @@ Uint8List compactImageForStorage(Uint8List bytes) {
     final scale = decoded.width > decoded.height
         ? maxSide / decoded.width
         : maxSide / decoded.height;
+
     final resized = scale < 1
         ? image.copyResize(
             decoded,
@@ -190,6 +193,47 @@ abstract final class SupabaseAccounts {
         .eq('id', authUser.id)
         .maybeSingle();
     return row == null ? null : _fromProfile(row);
+  }
+
+  static Future<bool> verifyBiometricCredential(
+    AppUser account,
+    String credential,
+  ) async {
+    final email = account.email.trim().toLowerCase();
+    bool isCurrentAccount() {
+      final current = _client.auth.currentUser;
+      return current != null &&
+          current.id == account.id &&
+          current.email?.trim().toLowerCase() == email;
+    }
+
+    if (email.isEmpty || !isCurrentAccount()) return false;
+    // Check the entered password or pattern without replacing the workshop
+    // session or opening another device approval request.
+    final verifier = SupabaseClient(
+      _supabaseUrl,
+      _supabasePublishableKey,
+      authOptions: const AuthClientOptions(autoRefreshToken: false),
+      headers: {'x-forage-device-id': appDevice.id},
+    );
+    try {
+      final response = await verifier.auth.signInWithPassword(
+        email: email,
+        password: credential,
+      );
+      return response.user?.id == account.id && isCurrentAccount();
+    } on AuthException catch (error) {
+      if (error.code == 'invalid_credentials') return false;
+      rethrow;
+    } finally {
+      try {
+        if (verifier.auth.currentSession != null) {
+          await verifier.auth.signOut(scope: SignOutScope.local);
+        }
+      } finally {
+        await verifier.dispose();
+      }
+    }
   }
 
   static Future<LoginResult> signIn(String email, String password) async {
@@ -339,7 +383,11 @@ abstract final class SupabaseAccounts {
     final rows = await _client.rpc('list_forage_device_presence') as List;
     return [
       for (final row in rows.cast<Map<String, dynamic>>())
-        (deviceId: row['device_id'] as String, userId: row['user_id'] as String, online: row['online'] == true),
+        (
+          deviceId: row['device_id'] as String,
+          userId: row['user_id'] as String,
+          online: row['online'] == true,
+        ),
     ];
   }
 
@@ -1565,6 +1613,7 @@ class PaymentEntryResult {
     required this.allocations,
     required this.newCompetitors,
   });
+  bool get paid => allocations.isNotEmpty;
   final List<PaymentAllocation> allocations;
   final List<Competitor> newCompetitors;
 }
@@ -2303,7 +2352,10 @@ class AppDatabase {
   static const _backupVersion = 9;
   static const _maximumFailedLogins = 5;
   static const _lockoutDuration = Duration(minutes: 15);
-  static const _backupTables = [
+  // Explicit unpaid confirmations stay local. Cloud accounting uses a
+  // separate ledger and must never be replaced by a workshop sync.
+  static const _backupTables = [..._syncTables, 'unpaid_operations'];
+  static const _syncTables = [
     'products',
     'categories',
     'catalog_families',
@@ -2321,9 +2373,6 @@ class AppDatabase {
     'operator_payments',
     'depots',
   ];
-  // Authentication and device-only preferences are never copied to the
-  // shared workspace. Only operational workshop records are synchronized.
-  static const _syncTables = _backupTables;
   static const _binaryBackupColumns = {
     'products': {'image'},
     'categories': {'image'},
@@ -2339,7 +2388,7 @@ class AppDatabase {
   Future<Database> _open() async {
     final database = await openDatabase(
       _databasePath ?? join(await getDatabasesPath(), _databaseName),
-      version: 47,
+      version: 48,
       onCreate: (database, version) async {
         await database.execute(
           "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL, full_name TEXT NOT NULL, admin INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'accountant', roles TEXT NOT NULL DEFAULT '[\"accountant\"]', allowed_pages TEXT NOT NULL DEFAULT '[]', writable_pages TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', leave_until INTEGER, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, is_private_owner INTEGER NOT NULL DEFAULT 0)",
@@ -2373,6 +2422,7 @@ class AppDatabase {
         await _addProductionRoles(database);
         await _addCatalogProductMetadata(database);
         await _createPaymentTables(database);
+        await _createUnpaidTable(database);
         await _createStockTransfersTable(database);
         await _createSaleReturnsTable(database);
         await _createStockConsumptions(database);
@@ -2766,6 +2816,7 @@ class AppDatabase {
             whereArgs: [UserRole.operator.name],
           );
         }
+        if (oldVersion < 48) await _createUnpaidTable(database);
       },
     );
     await database.insert('depots', const {
@@ -2899,6 +2950,14 @@ class AppDatabase {
       'CREATE TABLE sales (id TEXT PRIMARY KEY, product_id TEXT NOT NULL, depot_id TEXT NOT NULL, client_id TEXT NOT NULL, pieces INTEGER NOT NULL, quantity REAL NOT NULL, unit TEXT NOT NULL, images TEXT NOT NULL DEFAULT \'[]\', transport_charge TEXT NOT NULL DEFAULT \'none\', created_at INTEGER NOT NULL, operation_date TEXT, draft INTEGER NOT NULL DEFAULT 1)',
     );
   }
+
+  // Unpaid confirmations are local only when there is no Supabase account.
+  Future<void> _createUnpaidTable(
+    DatabaseExecutor database,
+  ) => database.execute(
+    'CREATE TABLE IF NOT EXISTS unpaid_operations (kind TEXT NOT NULL, operation_id TEXT NOT NULL, '
+    'created_at INTEGER NOT NULL, PRIMARY KEY(kind, operation_id, created_at))',
+  );
 
   Future<void> _createPaymentTables(DatabaseExecutor database) async {
     await database.execute(
@@ -3205,6 +3264,7 @@ class AppDatabase {
             'sales',
             'competitors',
             'transaction_payments',
+            'unpaid_operations',
             'stock_transfers',
             'sale_returns',
             _consumptionTable,
@@ -3935,8 +3995,39 @@ class AppDatabase {
       );
   Future<void> insertOperatorPayment(OperatorPayment payment) async =>
       (await _database).insert('operator_payments', _paymentToRow(payment));
-  Future<StockAddition> addStock(StockAddition addition) async {
-    final id = await (await _database).insert('stock_additions', {
+  Future<StockAddition> addStock(StockAddition addition) async =>
+      _insertStock(await _database, addition);
+
+  Future<List<StockAddition>> addPurchaseDrafts(
+    List<StockAddition> lines,
+  ) async {
+    if (lines.isEmpty || lines.length > _purchaseLineLimit) {
+      throw ArgumentError('Nombre de produits incorrect.');
+    }
+    final first = lines.first;
+    if (lines.any(
+      (line) =>
+          !line.draft ||
+          line.returnOfPurchaseId != null ||
+          line.receiptNumber != first.receiptNumber ||
+          line.supplierId != first.supplierId ||
+          line.supplierId == null ||
+          line.depotId != first.depotId ||
+          line.operationDate != first.operationDate ||
+          line.transportCharge != first.transportCharge,
+    )) {
+      throw ArgumentError('Les lignes doivent appartenir au même bon.');
+    }
+    return (await _database).transaction(
+      (txn) async => [for (final line in lines) await _insertStock(txn, line)],
+    );
+  }
+
+  Future<StockAddition> _insertStock(
+    DatabaseExecutor executor,
+    StockAddition addition,
+  ) async {
+    final id = await executor.insert('stock_additions', {
       'product_id': addition.productId,
       'depot_id': addition.depotId,
       'pieces': addition.pieces,
@@ -5058,7 +5149,8 @@ class _ForageAppState extends State<ForageApp> {
     if (user == null || !mounted) return;
     final candidate = _pendingBiometricCredential;
     _pendingBiometricCredential = null;
-    if (_usesCloud && candidate != null &&
+    if (_usesCloud &&
+        candidate != null &&
         candidate.identifier == user.email.trim().toLowerCase()) {
       await _offerBiometricLogin(candidate.identifier, candidate.credential);
       if (!mounted) return;
@@ -5071,7 +5163,10 @@ class _ForageAppState extends State<ForageApp> {
     await _refreshCloudUsers();
   }
 
-  Future<void> _offerBiometricLogin(String identifier, String credential) async {
+  Future<void> _offerBiometricLogin(
+    String identifier,
+    String credential,
+  ) async {
     try {
       if (!await _biometricLogin.isAvailable()) {
         return;
@@ -5087,10 +5182,18 @@ class _ForageAppState extends State<ForageApp> {
         barrierDismissible: false,
         builder: (context) => AlertDialog(
           title: const Text('Connexion biométrique'),
-          content: const Text('Voulez-vous utiliser la biométrie de cet appareil pour vous connecter à ce compte ? Toute personne dont la biométrie est enregistrée sur cet appareil pourra ouvrir ce compte. Vous pourrez toujours utiliser votre mot de passe ou votre schéma.'),
+          content: const Text(
+            'Voulez-vous utiliser la biométrie de cet appareil pour vous connecter à ce compte ? Toute personne dont la biométrie est enregistrée sur cet appareil pourra ouvrir ce compte. Vous pourrez toujours utiliser votre mot de passe ou votre schéma.',
+          ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Non, merci')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Activer')),
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Non, merci'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Activer'),
+            ),
           ],
         ),
       );
@@ -5102,9 +5205,13 @@ class _ForageAppState extends State<ForageApp> {
     } catch (_) {
       final context = navigatorKey.currentContext;
       if (context != null && context.mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
-          content: Text('Activation biométrique impossible. Vous pouvez utiliser votre mot de passe.'),
-        ));
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Activation biométrique impossible. Vous pouvez utiliser votre mot de passe.',
+            ),
+          ),
+        );
       }
     }
   }
@@ -5115,8 +5222,12 @@ class _ForageAppState extends State<ForageApp> {
     if (account == null || _presenceBusy) return;
     _presenceBusy = true;
     try {
-      final allowed = await SupabaseAccounts.heartbeatDevice().timeout(const Duration(seconds: 10));
-      if (!allowed && mounted && current?.id == account.id &&
+      final allowed = await SupabaseAccounts.heartbeatDevice().timeout(
+        const Duration(seconds: 10),
+      );
+      if (!allowed &&
+          mounted &&
+          current?.id == account.id &&
           nonce == SupabaseAccounts._loginNonce) {
         await logout();
       }
@@ -5250,7 +5361,7 @@ class _ForageAppState extends State<ForageApp> {
                   signInWithEmail: false,
                 )
         : current!.isAccountant
-        ? _AccountingPaymentsPage(database: database, onLogout: logout)
+        ? AccountingPaymentsPage(database: database, onLogout: logout)
         : ForageHome(
             user: current!,
             users: users,
@@ -5598,7 +5709,10 @@ class _LoginPageState extends State<LoginPage> {
     if (biometric == null) return;
     try {
       final available = await biometric.isAvailable();
-      final last = available ? await biometric.lastIdentifier() : null;
+      final saved = available ? await biometric.lastIdentifier() : null;
+      final last = saved != null && await biometric.isEnabled(saved)
+          ? saved
+          : null;
       if (!mounted) return;
       setState(() {
         if (email.text.isNotEmpty) manualLogin = true;
@@ -5617,26 +5731,38 @@ class _LoginPageState extends State<LoginPage> {
       setState(() => awaitingApproval = true);
       _waitForAdministratorApproval();
     }
-    setState(() => error = switch (result.failure!) {
-      LoginFailure.invalidCredentials => 'E-mail ou mot de passe incorrect.',
-      LoginFailure.temporarilyLocked => 'Compte temporairement verrouillé. Réessayez dans 15 minutes.',
-      LoginFailure.inactiveAccount => 'Ce compte est en congé ou désactivé.',
-      LoginFailure.devicePending => 'Demande envoyée à l’administrateur. Attendez son autorisation sur cet appareil.',
-      LoginFailure.deviceRejected => 'Cet appareil a été refusé par l’administrateur.',
-      LoginFailure.outsideSchedule => 'La plage horaire autorisée pour ce compte est terminée.',
-      LoginFailure.serverSetupRequired => 'Le serveur doit être initialisé : appliquez la migration Supabase de contrôle des appareils.',
-      LoginFailure.serviceUnavailable => 'Connexion impossible au serveur. Vérifiez Internet et la configuration Supabase.',
-    });
+    setState(
+      () => error = switch (result.failure!) {
+        LoginFailure.invalidCredentials => 'E-mail ou mot de passe incorrect.',
+        LoginFailure.temporarilyLocked =>
+          'Compte temporairement verrouillé. Réessayez dans 15 minutes.',
+        LoginFailure.inactiveAccount => 'Ce compte est en congé ou désactivé.',
+        LoginFailure.devicePending => 'Demande envoyée à l’administrateur. Attendez son autorisation sur cet appareil.',
+        LoginFailure.deviceRejected =>
+          'Cet appareil a été refusé par l’administrateur.',
+        LoginFailure.outsideSchedule =>
+          'La plage horaire autorisée pour ce compte est terminée.',
+        LoginFailure.serverSetupRequired => 'Le serveur doit être initialisé : appliquez la migration Supabase de contrôle des appareils.',
+        LoginFailure.serviceUnavailable => 'Connexion impossible au serveur. Vérifiez Internet et la configuration Supabase.',
+      },
+    );
   }
 
   Future<void> loginWithBiometrics() async {
     final biometric = widget.biometricLogin;
     if (authenticating || awaitingApproval || biometric == null) return;
     final identifier = rememberedIdentifier?.trim().toLowerCase() ?? '';
-    setState(() { authenticating = true; error = null; });
+    setState(() {
+      authenticating = true;
+      error = null;
+    });
     try {
       if (identifier.isEmpty || !await biometric.isEnabled(identifier)) {
-        if (mounted) setState(() => error = 'La biométrie n’est pas activée pour ce compte sur cet appareil.');
+        if (mounted) {
+          setState(
+            () => error = 'La biométrie n’est pas activée pour ce compte sur cet appareil.',
+          );
+        }
         return;
       }
       final secret = await biometric.unlock(identifier);
@@ -5647,7 +5773,9 @@ class _LoginPageState extends State<LoginPage> {
       final result = await widget.onLogin(identifier, secret);
       if (!mounted) return;
       if (result.failure == LoginFailure.invalidCredentials) {
-        try { await biometric.forget(identifier); } catch (_) {}
+        try {
+          await biometric.forget(identifier);
+        } catch (_) {}
         if (!mounted) return;
         setState(() {
           rememberedIdentifier = null;
@@ -5657,7 +5785,11 @@ class _LoginPageState extends State<LoginPage> {
       }
       _handleLoginFailure(result);
     } catch (_) {
-      if (mounted) setState(() => error = 'Biométrie indisponible ou annulée. Utilisez votre mot de passe ou schéma.');
+      if (mounted) {
+        setState(
+          () => error = 'Biométrie indisponible ou annulée. Utilisez votre mot de passe ou schéma.',
+        );
+      }
     } finally {
       if (mounted) setState(() => authenticating = false);
     }
@@ -5750,8 +5882,8 @@ class _LoginPageState extends State<LoginPage> {
     final accent = dark ? const Color(0xFFDA82F8) : AppPalette.primaryDark;
     final foreground = dark ? const Color(0xFFFFF4FF) : AppPalette.text;
     final muted = dark ? const Color(0xFFDFC3E9) : AppPalette.muted;
-    final biometricFirst = biometricAvailable &&
-        rememberedIdentifier != null && !manualLogin;
+    final biometricFirst =
+        biometricAvailable && rememberedIdentifier != null && !manualLogin;
     final credentialMode = SegmentedButton<bool>(
       expandedInsets: EdgeInsets.zero,
       style: SegmentedButton.styleFrom(
@@ -5829,50 +5961,50 @@ class _LoginPageState extends State<LoginPage> {
           ),
           SizedBox(height: wide ? 28 : 17),
           if (!biometricFirst) ...[
-          TextField(
-            controller: email,
-            enabled: !authenticating && !awaitingApproval,
-            textInputAction: TextInputAction.next,
-            keyboardType: widget.signInWithEmail
-                ? TextInputType.emailAddress
-                : TextInputType.text,
-            autofillHints: const [AutofillHints.username],
-            decoration: InputDecoration(
-              labelText: widget.signInWithEmail
-                  ? 'Adresse e-mail'
-                  : 'Nom d’utilisateur',
-              prefixIcon: Icon(
-                widget.signInWithEmail
-                    ? PhosphorIconsRegular.envelopeSimple
-                    : PhosphorIconsRegular.identificationCard,
-              ),
-            ),
-          ),
-          SizedBox(height: wide ? 15 : 11),
-          credentialMode,
-          SizedBox(height: wide ? 15 : 11),
-          if (usesPattern)
-            PatternPad(
-              pattern: pattern,
-              onChanged: authenticating || awaitingApproval
-                  ? null
-                  : (value) => setState(() {
-                      pattern
-                        ..clear()
-                        ..addAll(value);
-                    }),
-            )
-          else
-            _GlassPasswordField(
-              controller: password,
+            TextField(
+              controller: email,
               enabled: !authenticating && !awaitingApproval,
-              autofillHints: const [AutofillHints.password],
-              onSubmitted: authenticating ? null : (_) => login(),
-              decoration: const InputDecoration(
-                labelText: 'Mot de passe',
-                prefixIcon: Icon(PhosphorIconsRegular.lockSimple),
+              textInputAction: TextInputAction.next,
+              keyboardType: widget.signInWithEmail
+                  ? TextInputType.emailAddress
+                  : TextInputType.text,
+              autofillHints: const [AutofillHints.username],
+              decoration: InputDecoration(
+                labelText: widget.signInWithEmail
+                    ? 'Adresse e-mail'
+                    : 'Nom d’utilisateur',
+                prefixIcon: Icon(
+                  widget.signInWithEmail
+                      ? PhosphorIconsRegular.envelopeSimple
+                      : PhosphorIconsRegular.identificationCard,
+                ),
               ),
             ),
+            SizedBox(height: wide ? 15 : 11),
+            credentialMode,
+            SizedBox(height: wide ? 15 : 11),
+            if (usesPattern)
+              PatternPad(
+                pattern: pattern,
+                onChanged: authenticating || awaitingApproval
+                    ? null
+                    : (value) => setState(() {
+                        pattern
+                          ..clear()
+                          ..addAll(value);
+                      }),
+              )
+            else
+              _GlassPasswordField(
+                controller: password,
+                enabled: !authenticating && !awaitingApproval,
+                autofillHints: const [AutofillHints.password],
+                onSubmitted: authenticating ? null : (_) => login(),
+                decoration: const InputDecoration(
+                  labelText: 'Mot de passe',
+                  prefixIcon: Icon(PhosphorIconsRegular.lockSimple),
+                ),
+              ),
           ] else ...[
             Icon(Icons.fingerprint, size: 72, color: accent),
             const SizedBox(height: 12),
@@ -5930,78 +6062,94 @@ class _LoginPageState extends State<LoginPage> {
                 ),
               ),
             ),
-          if (!biometricFirst) Padding(
-            padding: EdgeInsets.symmetric(vertical: wide ? 14 : 5),
-            child: Text(
-              'Contactez un administrateur pour toute récupération d’accès.',
-              style: TextStyle(fontSize: wide ? 13 : 11, color: muted),
-              textAlign: TextAlign.center,
+          if (!biometricFirst)
+            Padding(
+              padding: EdgeInsets.symmetric(vertical: wide ? 14 : 5),
+              child: Text(
+                'Contactez un administrateur pour toute récupération d’accès.',
+                style: TextStyle(fontSize: wide ? 13 : 11, color: muted),
+                textAlign: TextAlign.center,
+              ),
             ),
-          ),
           if (!biometricFirst) const SizedBox(height: 16),
-          if (!biometricFirst) SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              onPressed: authenticating || awaitingApproval ? null : login,
-              style: FilledButton.styleFrom(
-                backgroundColor: Colors.transparent,
-                foregroundColor: Colors.white,
-                minimumSize: Size.fromHeight(wide ? 60 : 52),
-                padding: const EdgeInsets.symmetric(horizontal: 19),
-                textStyle: baseTheme.textTheme.labelLarge?.copyWith(
-                  fontSize: wide ? 19 : 16,
-                  fontWeight: FontWeight.w800,
-                ),
-                shape: const StadiumBorder(),
-              ).copyWith(backgroundBuilder: _loginButtonSurface),
-              child: authenticating
-                  ? SizedBox(
-                      height: 22,
-                      width: 22,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.5,
-                        color: mobile ? Colors.white : accent,
-                      ),
-                    )
-                  : awaitingApproval
-                  ? const Text('En attente d’autorisation')
-                  : const Row(
-                      children: [
-                        SizedBox(width: 23),
-                        Expanded(
-                          child: Text('Connexion', textAlign: TextAlign.center),
+          if (!biometricFirst)
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: authenticating || awaitingApproval ? null : login,
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.transparent,
+                  foregroundColor: Colors.white,
+                  minimumSize: Size.fromHeight(wide ? 60 : 52),
+                  padding: const EdgeInsets.symmetric(horizontal: 19),
+                  textStyle: baseTheme.textTheme.labelLarge?.copyWith(
+                    fontSize: wide ? 19 : 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                  shape: const StadiumBorder(),
+                ).copyWith(backgroundBuilder: _loginButtonSurface),
+                child: authenticating
+                    ? SizedBox(
+                        height: 22,
+                        width: 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.5,
+                          color: mobile ? Colors.white : accent,
                         ),
-                        Icon(Icons.arrow_forward_rounded, size: 23),
-                      ],
-                    ),
+                      )
+                    : awaitingApproval
+                    ? const Text('En attente d’autorisation')
+                    : const Row(
+                        children: [
+                          SizedBox(width: 23),
+                          Expanded(
+                            child: Text(
+                              'Connexion',
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                          Icon(Icons.arrow_forward_rounded, size: 23),
+                        ],
+                      ),
+              ),
             ),
-          ),
           if (biometricAvailable && rememberedIdentifier != null) ...[
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
               child: biometricFirst
                   ? FilledButton.icon(
-                      onPressed: authenticating || awaitingApproval ? null : loginWithBiometrics,
+                      onPressed: authenticating || awaitingApproval
+                          ? null
+                          : loginWithBiometrics,
                       icon: const Icon(Icons.fingerprint),
-                      label: Text(authenticating ? 'Vérification…' : 'Connexion biométrique'),
+                      label: Text(
+                        authenticating
+                            ? 'Vérification…'
+                            : 'Connexion biométrique',
+                      ),
                     )
                   : OutlinedButton.icon(
-                      onPressed: authenticating || awaitingApproval ? null : () => setState(() {
-                        manualLogin = false;
-                        error = null;
-                      }),
+                      onPressed: authenticating || awaitingApproval
+                          ? null
+                          : () => setState(() {
+                              manualLogin = false;
+                              error = null;
+                            }),
                       icon: const Icon(Icons.fingerprint),
                       label: const Text('Retour à la biométrie'),
                     ),
             ),
-            if (biometricFirst) TextButton(
-              onPressed: authenticating || awaitingApproval ? null : () => setState(() {
-                manualLogin = true;
-                error = null;
-              }),
-              child: const Text('Utiliser un mot de passe ou un schéma'),
-            ),
+            if (biometricFirst)
+              TextButton(
+                onPressed: authenticating || awaitingApproval
+                    ? null
+                    : () => setState(() {
+                        manualLogin = true;
+                        error = null;
+                      }),
+                child: const Text('Utiliser un mot de passe ou un schéma'),
+              ),
           ],
         ],
       ),
@@ -6883,7 +7031,7 @@ class _ForageHomeState extends State<ForageHome> {
       MaterialPageRoute(builder: (_) => const _PhonePhotoScanner()),
     );
     if (id == null || !mounted) return;
-    final ({String purpose, int limit})? request;
+    final ({String purpose, int limit, bool receiptScan})? request;
     try {
       request = await cloud.inspectPhonePhoto(id);
     } catch (_) {
@@ -6910,6 +7058,7 @@ class _ForageHomeState extends State<ForageHome> {
           id: id,
           purpose: purpose,
           limit: limit,
+          forReceipt: request?.receiptScan ?? false,
         ),
       ),
     );
@@ -6920,7 +7069,7 @@ class _ForageHomeState extends State<ForageHome> {
     if (!widget.user.canWritePage(AppPage.stock)) {
       return forbidden('Seul l’administrateur peut ajouter du stock.');
     }
-    final item = await Navigator.push<StockAddition>(
+    final saved = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => StockForm(
@@ -6934,35 +7083,20 @@ class _ForageHomeState extends State<ForageHome> {
           canPreviewAttachments: widget.user.isAdmin,
           photoSync: widget.database.cloudSync,
           initialProductId: initialProductId,
+          receiptScanner: PurchaseReceiptScanner(widget.database.cloudSync),
+          onSavePurchases: (lines) async {
+            final drafts = await widget.database.addPurchaseDrafts(lines);
+            if (!mounted) return;
+            setState(() => stockAdditions = [...drafts, ...stockAdditions]);
+          },
+          onNewReceiptSupplier: (company, ice) =>
+              addSupplier(company: company, ice: ice),
         ),
       ),
     );
-    if (!mounted || item == null) return;
-    final draft = await widget.database.addStock(
-      StockAddition(
-        productId: item.productId,
-        depotId: item.depotId,
-        pieces: item.pieces,
-        receiptNumber: item.receiptNumber,
-        supplierId: item.supplierId,
-        returnOfPurchaseId: item.returnOfPurchaseId,
-        quantity: item.quantity,
-        unit: item.unit,
-        images: item.images,
-        addedAt: DateTime.now(),
-        operationDate: item.operationDate,
-        draft: item.draft,
-        transportCharge: item.transportCharge,
-      ),
-    );
-    if (mounted) {
-      setState(() => stockAdditions = [draft, ...stockAdditions]);
-      message(
-        context,
-        'Achat enregistré comme brouillon : validation requise.',
-      );
-      if (widget.database.cloudSync != null) unawaited(_synchronizeWorkshop());
-    }
+    if (!mounted || saved != true) return;
+    message(context, 'Bon enregistré en brouillon. Validation requise.');
+    if (widget.database.cloudSync != null) unawaited(_synchronizeWorkshop());
   }
 
   Future<void> addStockFor(Product product) async {
@@ -6974,11 +7108,13 @@ class _ForageHomeState extends State<ForageHome> {
     await addStock(initialProductId: product.id);
   }
 
-  Future<Supplier?> addSupplier() async {
+  Future<Supplier?> addSupplier({String company = '', String ice = ''}) async {
     if (!widget.user.canWritePage(AppPage.stock)) return null;
     final item = await Navigator.push<Supplier>(
       context,
-      MaterialPageRoute(builder: (_) => const SupplierForm()),
+      MaterialPageRoute(
+        builder: (_) => SupplierForm(company: company, ice: ice),
+      ),
     );
     if (item == null || !mounted) return null;
     try {
@@ -7348,7 +7484,7 @@ class _ForageHomeState extends State<ForageHome> {
     Navigator.push<void>(
       context,
       MaterialPageRoute(
-        builder: (_) => _AccountingPaymentsPage(database: widget.database),
+        builder: (_) => AccountingPaymentsPage(database: widget.database),
       ),
     );
   }
@@ -7380,6 +7516,7 @@ class _ForageHomeState extends State<ForageHome> {
         catalogFamilies: catalogFamilies,
         depots: depots,
         stockAdditions: stockAdditions,
+        consumptions: stockConsumptions,
         sales: sales,
         operations: operations,
         transfers: stockTransfers,
@@ -7519,27 +7656,38 @@ class _ForageHomeState extends State<ForageHome> {
       return true;
     } on PostgrestException catch (error) {
       if (mounted) {
+        if (error.message == 'Tube link changed' || error.code == '23514') {
+          unawaited(_refreshProduction(afterWrite: true));
+        }
         message(context, switch ((error.code, error.message)) {
           ('42501', _) => 'Vous n’avez pas accès à cette action de production.',
           ('23514', _) =>
             'Le stock disponible est insuffisant. Vérifiez le dépôt de départ.',
           ('PGRST202', _) =>
-            'La production par ordre nécessite la mise à jour du serveur.',
-          ('0A000', _) => 'Mettez à jour l’application pour enregistrer ce paiement.',
+            'La production nécessite la mise à jour du serveur.',
+          ('0A000', _) =>
+            'Mettez à jour l’application pour enregistrer ce paiement.',
+          ('23505', 'Production identifier already used') => 'Cette saisie a déjà été enregistrée. Vérifiez l’historique de production.',
           ('23505', _) => 'Cette équipe ou cette configuration existe déjà.',
           (_, 'Machine already has an order in production') =>
-            'Terminez l’ordre en cours sur cette machine.',
+            'Clôturez la production en cours sur cette machine.',
           (_, 'Finish open operations before converting the machine') =>
             'Terminez et validez les opérations ouvertes avant la conversion.',
           (_, 'Invalid machine configuration') =>
             'Vérifiez le nom, le type, la photo et l’équipe de la machine.',
           (_, 'Production categories not configured') => 'Configurez les catégories de ce type de machine dans Paramètres de production.',
           (_, 'Production category no longer exists') => 'Une catégorie sélectionnée n’est plus dans le catalogue. Synchronisez le catalogue puis vérifiez les paramètres.',
-          (_, 'Production products outside configured categories') => 'Les catégories autorisées ont changé. Vérifiez les paramètres puis rouvrez l’ordre.',
+          (_, 'Production products outside configured categories') => 'Les catégories autorisées ont changé. Vérifiez les paramètres puis rouvrez le formulaire.',
+          (_, 'Invalid tube link') =>
+            'Vérifiez le tube, ses montages, la tôle et le dépôt de stock.',
+          (_, 'Tube link changed') =>
+            'La liaison a changé. Rouvrez le formulaire de production.',
+          (_, 'Invalid tube production') =>
+            'Vérifiez le montage, la quantité de tubes et les déchets.',
           (_, 'Unbalanced production quantities') => 'Les quantités de matière, de retour et de déchets ne correspondent pas.',
           (_, 'Material already collected') =>
             'Le prélèvement est déjà confirmé.',
-          _ => 'Impossible d’enregistrer cette action. Vérifiez les données de l’ordre.',
+          _ => 'Impossible d’enregistrer cette action. Vérifiez les données de production.',
         });
       }
       return false;
@@ -7618,41 +7766,66 @@ class _ForageHomeState extends State<ForageHome> {
     );
   }
 
-  Future<void> _addProductionOrder(_ProductionMachine machine) async {
+  Future<void> _linkTube(_ProductionMachine machine) async {
     if (!widget.user.isAdmin) return;
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
         builder: (_) => ValueListenableBuilder<_ProductionData>(
           valueListenable: _production,
-          builder: (_, data, _) {
-            final rules = data.categoryRules[machine.process];
-            return _NewProductionOrderForm(
-              machine: machine,
-              products: products,
-              inputCategories: categories
-                  .where(
-                    (category) => rules?.inputs.contains(category.id) ?? false,
-                  )
-                  .toList(),
-              outputCategories: categories
-                  .where(
-                    (category) => rules?.outputs.contains(category.id) ?? false,
-                  )
-                  .toList(),
-              depots: depots,
-              available: depotStock,
-              configureCategories: () =>
-                  _openProductionSettings(process: machine.process),
-              save: (id, values) => _changeProduction(
-                id,
-                (cloud) => cloud.changeProductionOrder(id, 'create', values),
+          builder: (_, data, _) => _TubeLinkForm(
+            process: machine.process,
+            products: products,
+            categories: categories,
+            depots: depots,
+            rules: data.categoryRules[machine.process],
+            links: data.tubeLinks,
+            configure: () => _openProductionSettings(process: machine.process),
+            save: (tube, sheet, source, counts) => _changeProduction(
+              'link-${machine.process.name}-$tube',
+              (cloud) => cloud.saveTubeLink(
+                process: machine.process.name,
+                tubeId: tube,
+                sheetId: sheet,
+                sourceId: source,
+                sheetCounts: counts,
               ),
-            );
-          },
+            ),
+          ),
         ),
       ),
     );
+  }
+
+  Future<void> _recordTubeProduction(_ProductionMachine machine) async {
+    if (!widget.user.canManageProductionOrders) return;
+    final id = _productionId();
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _TubeProductionForm(
+          machine: machine,
+          products: products,
+          depots: depots,
+          links: _production.value.tubeLinks,
+          available: depotStock,
+          save: (link, montage, tubes, scrap) => _changeProduction(
+            id,
+            (cloud) => cloud.recordTubeProduction(
+              id: id,
+              machineId: machine.id,
+              linkRevision: link.revision,
+              montageId: montage,
+              tubes: tubes,
+              scrap: scrap,
+            ),
+          ),
+        ),
+      ),
+    );
+    if (saved == true && mounted) {
+      message(context, 'Production enregistrée.');
+    }
   }
 
   Future<void> _productionOrderAction(
@@ -7682,44 +7855,30 @@ class _ForageHomeState extends State<ForageHome> {
       }
       return;
     }
-    if (action == 'pickup' || action == 'cancel') {
-      final pickup = action == 'pickup';
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(
-            pickup ? 'Confirmer le prélèvement' : 'Annuler cet ordre',
+    if (action != 'cancel' || !widget.user.isAdmin) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Annuler cette production ?'),
+        content: Text('${order.machineName} · ${order.outputName}'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Revenir'),
           ),
-          content: Text(
-            pickup
-                ? '${_productionQuantity(order.inputQuantity, order.inputUnit)} de ${order.inputName} seront retirés de ${order.sourceName} pour ${order.productionDepotName}.'
-                : 'Les responsables ne pourront plus prélever la matière pour cet ordre.',
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Confirmer'),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Revenir'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Confirmer'),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true || !mounted) return;
-    }
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     final saved = await _changeProduction(
       order.id,
-      (cloud) => cloud.changeProductionOrder(order.id, action, const {}),
+      (cloud) => cloud.changeProductionOrder(order.id, 'cancel', const {}),
     );
-    if (saved && mounted) {
-      message(context, switch (action) {
-        'accept' => 'Ordre accepté. Confirmez le prélèvement après avoir pris la matière.',
-        'pickup' => 'Matière prélevée et affectée au dépôt de production.',
-        _ => 'Ordre annulé.',
-      });
-    }
+    if (saved && mounted) message(context, 'Production annulée.');
   }
 
   void _openProductionTicket(_ProductionOrder order) {
@@ -7739,11 +7898,20 @@ class _ForageHomeState extends State<ForageHome> {
   Future<void> _payProductionTeam(_ProductionTeam team) async {
     final id = _productionId();
     final data = _production.value;
-    final produced = data.orders.where((order) =>
-        order.teamId == team.id && order.stage == _ProductionStage.completed)
+    final produced = data.orders
+        .where(
+          (order) =>
+              order.teamId == team.id &&
+              order.stage == _ProductionStage.completed,
+        )
         .fold<double>(0, (total, order) => total + order.meters);
-    final paid = data.payments.where((payment) => payment['team_id'] == team.id)
-        .fold<double>(0, (total, payment) => total + ((payment['meters_paid'] as num?)?.toDouble() ?? 0));
+    final paid = data.payments
+        .where((payment) => payment['team_id'] == team.id)
+        .fold<double>(
+          0,
+          (total, payment) =>
+              total + ((payment['meters_paid'] as num?)?.toDouble() ?? 0),
+        );
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
@@ -9016,10 +9184,9 @@ class _ForageHomeState extends State<ForageHome> {
     FactoryMachine? target,
     bool showReviews = true,
   }) {
-    final converted = _production.value.machines
-        .map((machine) => machine.legacyId)
-        .toSet()
-      ..addAll(_production.value.archivedLegacyMachineIds);
+    final converted =
+        _production.value.machines.map((machine) => machine.legacyId).toSet()
+          ..addAll(_production.value.archivedLegacyMachineIds);
     final displayed = widget.user.isMachineManager && !widget.user.isOperator
         ? const <FactoryMachine>[]
         : target == null
@@ -9053,7 +9220,8 @@ class _ForageHomeState extends State<ForageHome> {
         user: widget.user,
         depotName: (id) => depot(id)?.name ?? 'Dépôt introuvable',
         edit: (machine) => _configureProductionMachine(machine: machine),
-        newOrder: _addProductionOrder,
+        linkTube: _linkTube,
+        record: _recordTubeProduction,
         act: _productionOrderAction,
         ticket: _openProductionTicket,
       ),
@@ -9590,7 +9758,8 @@ class _ForageHomeState extends State<ForageHome> {
           scrapVariant: _scrapVariant,
           signInWithEmail: widget.signInWithEmail,
           productionTeams: () => [
-            for (final team in _production.value.teams) (id: team.id, name: team.name),
+            for (final team in _production.value.teams)
+              (id: team.id, name: team.name),
           ],
           productionMachines: () => [
             for (final machine in _production.value.machines)
@@ -9602,7 +9771,9 @@ class _ForageHomeState extends State<ForageHome> {
               if (machine.legacyId != null) machine.legacyId!,
           },
           editProductionTeam: (id) async {
-            final team = _production.value.teams.where((item) => item.id == id).firstOrNull;
+            final team = _production.value.teams
+                .where((item) => item.id == id)
+                .firstOrNull;
             if (team != null) await _editProductionTeam(team);
           },
           refreshProduction: () => _refreshProduction(afterWrite: true),
@@ -9700,6 +9871,7 @@ enum ExportDataset {
   products,
   purchases,
   sales,
+  consumptions,
   operations,
   transfers,
   returns,
@@ -9713,6 +9885,7 @@ extension ExportDatasetLabel on ExportDataset {
     ExportDataset.products => 'Produits',
     ExportDataset.purchases => 'Achats',
     ExportDataset.sales => 'Ventes',
+    ExportDataset.consumptions => 'Consommations internes',
     ExportDataset.operations => 'Opérations',
     ExportDataset.transfers => 'Transferts',
     ExportDataset.returns => 'Retours clients',
@@ -9730,6 +9903,7 @@ class ExcelExportDialog extends StatefulWidget {
     this.catalogFamilies = const [],
     required this.depots,
     required this.stockAdditions,
+    this.consumptions = const [],
     required this.sales,
     required this.operations,
     required this.transfers,
@@ -9749,6 +9923,7 @@ class ExcelExportDialog extends StatefulWidget {
   final List<CatalogFamily> catalogFamilies;
   final List<Depot> depots;
   final List<StockAddition> stockAdditions;
+  final List<StockConsumption> consumptions;
   final List<Sale> sales;
   final List<Operation> operations;
   final List<StockTransfer> transfers;
@@ -9779,6 +9954,17 @@ class _ExcelExportDialogState extends State<ExcelExportDialog> {
   bool matches(ExportDataset dataset, String? id) {
     final ids = selections[dataset];
     return ids == null || ids.isEmpty || ids.contains(id);
+  }
+
+  String _exportSupplierName(String id) {
+    final supplier = widget.suppliers
+        .where((item) => item.id == id)
+        .firstOrNull;
+    if (supplier != null) {
+      final label = _partnerLabel(supplier.name, supplier.company);
+      if (label.isNotEmpty) return label;
+    }
+    return widget.supplierName(id);
   }
 
   Iterable<ProductCategory> categoriesFor(Product item) =>
@@ -9915,6 +10101,15 @@ class _ExcelExportDialogState extends State<ExcelExportDialog> {
       ExportDataset.operations => (
         'Machines',
         _choices(widget.machines, (item) => item.id, (item) => item.name),
+      ),
+      ExportDataset.consumptions => (
+        'Dépôts',
+        {
+          ..._choices(widget.depots, (item) => item.id, (item) => item.name),
+          for (final item in widget.consumptions)
+            if (!widget.depots.any((depot) => depot.id == item.depotId))
+              item.depotId: item.depotName,
+        },
       ),
       ExportDataset.transfers => ('', const <String, String>{}),
     };
@@ -10107,8 +10302,48 @@ class _ExcelExportDialogState extends State<ExcelExportDialog> {
                     item.receiptNumber,
                     item.supplierId == null
                         ? ''
-                        : widget.supplierName(item.supplierId!),
+                        : _exportSupplierName(item.supplierId!),
                     item.draft ? 'Brouillon' : 'Validé',
+                  ],
+                )
+                .toList(),
+          ),
+        );
+      }
+      if (selected.contains(ExportDataset.consumptions)) {
+        sheets.add(
+          ExcelSheetData(
+            name: 'Consommations internes',
+            headers: const [
+              'Référence',
+              'Date de consommation',
+              'Date de création',
+              'Produit',
+              'Dépôt',
+              'Quantité',
+              'Unité',
+              'Machine',
+              'Bénéficiaire',
+              'Enregistré par',
+            ],
+            rows: widget.consumptions
+                .where(
+                  (item) =>
+                      inRange(item.operationDate ?? item.createdAt) &&
+                      matches(ExportDataset.consumptions, item.depotId),
+                )
+                .map(
+                  (item) => [
+                    item.reference,
+                    item.operationDate,
+                    item.createdAt,
+                    item.productName,
+                    item.depotName,
+                    item.pieces,
+                    item.unit.shortLabel,
+                    item.machineName ?? '',
+                    item.beneficiary ?? '',
+                    item.actorName,
                   ],
                 )
                 .toList(),
@@ -15507,7 +15742,7 @@ class MachinesPage extends StatelessWidget {
           const Empty(
             icon: _WorkspaceIcons.machines,
             title: 'Aucune machine',
-            detail: 'Ajoutez une machine pour préparer un ordre de production.',
+            detail: 'Ajoutez une machine pour enregistrer la production.',
           )
         else if (machines.isNotEmpty)
           Wrap(
@@ -15651,7 +15886,7 @@ class MachinesPage extends StatelessWidget {
                               TextButton.icon(
                                 onPressed: () => onConfigureOrders!(m),
                                 icon: const Icon(Icons.assignment_outlined),
-                                label: const Text('Configurer les ordres'),
+                                label: const Text('Configurer la production'),
                               ),
                           ],
                         ),
@@ -16785,7 +17020,8 @@ class DeveloperModePage extends StatefulWidget {
   final Future<List<ProductCategory>> Function()? onManageCatalog;
   final bool signInWithEmail;
   final List<({String id, String name})> Function()? productionTeams;
-  final List<({String id, String name, String? legacyId})> Function()? productionMachines;
+  final List<({String id, String name, String? legacyId})> Function()?
+  productionMachines;
   final Set<String> Function()? hiddenLegacyMachineIds;
   final Future<void> Function(String id)? editProductionTeam;
   final Future<void> Function()? refreshProduction;
@@ -16794,8 +17030,11 @@ class DeveloperModePage extends StatefulWidget {
 }
 
 class _DeveloperModePageState extends State<DeveloperModePage> {
-  Future<({String id, String name})?> _selectProductionTeam(String title) async {
-    if (widget.productionTeams == null || widget.database.cloudSync is! SupabaseCloudSyncClient) {
+  Future<({String id, String name})?> _selectProductionTeam(
+    String title,
+  ) async {
+    if (widget.productionTeams == null ||
+        widget.database.cloudSync is! SupabaseCloudSyncClient) {
       message(context, 'Connectez-vous à l’atelier pour gérer les équipes.');
       return null;
     }
@@ -16818,7 +17057,11 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
   Future<void> _deleteTeam() async {
     final team = await _selectProductionTeam('Supprimer une équipe');
     if (team == null || !mounted) return;
-    if (!await _confirm('Supprimer ${team.name} de la liste des équipes ? Son historique sera conservé.')) return;
+    if (!await _confirm(
+      'Supprimer ${team.name} de la liste des équipes ? Son historique sera conservé.',
+    )) {
+      return;
+    }
     final cloud = widget.database.cloudSync;
     if (cloud is! SupabaseCloudSyncClient || !mounted) return;
     try {
@@ -16828,11 +17071,14 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
     } on PostgrestException catch (error) {
       if (!mounted) return;
       message(context, switch (error.message) {
-        'Team is assigned to a machine' => 'Réaffectez d’abord les machines liées à cette équipe.',
+        'Team is assigned to a machine' =>
+          'Réaffectez d’abord les machines liées à cette équipe.',
         _ => 'Impossible de supprimer cette équipe. Vérifiez vos droits et la configuration du serveur.',
       });
     } catch (_) {
-      if (mounted) message(context, 'Impossible de supprimer cette équipe. Réessayez.');
+      if (mounted) {
+        message(context, 'Impossible de supprimer cette équipe. Réessayez.');
+      }
     }
   }
 
@@ -17496,7 +17742,8 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
       values: available,
       label: (item) => item.name,
     );
-    if (item == null || !mounted ||
+    if (item == null ||
+        !mounted ||
         !await _confirm(
           'La machine sera supprimée. Les opérations restent dans l’historique.',
         )) {
@@ -17506,7 +17753,10 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
     if (item.production) {
       final cloud = widget.database.cloudSync;
       if (cloud is! SupabaseCloudSyncClient) {
-        message(context, 'Connectez-vous à l’atelier pour gérer cette machine.');
+        message(
+          context,
+          'Connectez-vous à l’atelier pour gérer cette machine.',
+        );
         return;
       }
       try {
@@ -17516,12 +17766,15 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
       } on PostgrestException catch (error) {
         if (!mounted) return;
         message(context, switch (error.message) {
-          'Machine has an open production order' => 'Terminez ou annulez les ordres de cette machine avant de la supprimer.',
+          'Machine has an open production order' =>
+            'Clôturez les productions de cette machine avant de la supprimer.',
           'Machine has an open legacy operation' => 'Terminez et validez les opérations de cette machine avant de la supprimer.',
           _ => 'Impossible de supprimer la machine. Vérifiez vos droits et la configuration du serveur.',
         });
       } catch (_) {
-        if (mounted) message(context, 'Impossible de supprimer la machine. Réessayez.');
+        if (mounted) {
+          message(context, 'Impossible de supprimer la machine. Réessayez.');
+        }
       }
     } else {
       await widget.database.deleteMachine(item.id);
@@ -17971,7 +18224,10 @@ class _DeveloperModePageState extends State<DeveloperModePage> {
                     ),
                     const Divider(),
                     ListTile(
-                      leading: const Icon(Icons.group_remove_outlined, color: Color(0xFFB91C1C)),
+                      leading: const Icon(
+                        Icons.group_remove_outlined,
+                        color: Color(0xFFB91C1C),
+                      ),
                       title: const Text('Supprimer une équipe de production'),
                       onTap: _deleteTeam,
                     ),
@@ -18323,7 +18579,11 @@ class _DeviceRequestsPageState extends State<DeviceRequestsPage> {
         );
       }
       final values = (snapshot.data ?? const <DeviceAccessRequest>[])
-          .where((request) => widget.userId == null || request.userId == widget.userId).toList();
+          .where(
+            (request) =>
+                widget.userId == null || request.userId == widget.userId,
+          )
+          .toList();
       return ListView.separated(
         padding: const EdgeInsets.all(16),
         itemCount: values.length + 1,
@@ -18334,7 +18594,12 @@ class _DeviceRequestsPageState extends State<DeviceRequestsPage> {
               future: devices,
               builder: (context, deviceSnapshot) {
                 final items = (deviceSnapshot.data ?? const <TrustedDevice>[])
-                    .where((device) => widget.userId == null || device.userId == widget.userId).toList();
+                    .where(
+                      (device) =>
+                          widget.userId == null ||
+                          device.userId == widget.userId,
+                    )
+                    .toList();
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -18358,10 +18623,19 @@ class _DeviceRequestsPageState extends State<DeviceRequestsPage> {
                             leading: FutureBuilder<List<DevicePresence>>(
                               future: presence,
                               builder: (context, snapshot) {
-                                final matches = snapshot.data?.where((item) => item.deviceId == device.id);
+                                final matches = snapshot.data?.where(
+                                  (item) => item.deviceId == device.id,
+                                );
                                 final online = matches?.firstOrNull?.online;
-                                return Icon(Icons.circle, size: 14,
-                                  color: online == null ? Theme.of(context).colorScheme.outline : online ? const Color(0xff24ae60) : Colors.grey);
+                                return Icon(
+                                  Icons.circle,
+                                  size: 14,
+                                  color: online == null
+                                      ? Theme.of(context).colorScheme.outline
+                                      : online
+                                      ? const Color(0xff24ae60)
+                                      : Colors.grey,
+                                );
                               },
                             ),
                             title: Text(device.label),
@@ -18483,7 +18757,10 @@ class _UsersPageState extends State<UsersPage> {
     super.initState();
     if (widget.loadPresence != null) {
       unawaited(refreshPresence());
-      presenceTimer = Timer.periodic(const Duration(seconds: 30), (_) => unawaited(refreshPresence()));
+      presenceTimer = Timer.periodic(
+        const Duration(seconds: 30),
+        (_) => unawaited(refreshPresence()),
+      );
     }
   }
 
@@ -18491,7 +18768,9 @@ class _UsersPageState extends State<UsersPage> {
     if (presenceLoading || widget.loadPresence == null) return;
     presenceLoading = true;
     try {
-      final value = await widget.loadPresence!().timeout(const Duration(seconds: 10));
+      final value = await widget.loadPresence!().timeout(
+        const Duration(seconds: 10),
+      );
       if (mounted) setState(() => presence = value);
     } catch (_) {
       if (mounted) setState(() => presence = null);
@@ -18505,6 +18784,7 @@ class _UsersPageState extends State<UsersPage> {
     presenceTimer?.cancel();
     super.dispose();
   }
+
   Future<void> add() async {
     final user = await Navigator.push<AppUser>(
       context,
@@ -18606,9 +18886,11 @@ class _UsersPageState extends State<UsersPage> {
           if (widget.loadPresence != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
-              child: Text(connectedDevices == null
-                  ? 'État de connexion indisponible'
-                  : '$connectedDevices appareil(s) connecté(s)'),
+              child: Text(
+                connectedDevices == null
+                    ? 'État de connexion indisponible'
+                    : '$connectedDevices appareil(s) connecté(s)',
+              ),
             ),
           Glass(
             child: Column(
@@ -18616,30 +18898,55 @@ class _UsersPageState extends State<UsersPage> {
                   .map(
                     (u) => ListTile(
                       onTap: () => open(u),
-                      leading: Stack(clipBehavior: Clip.none, children: [CircleAvatar(
-                        backgroundColor: scheme.primary.withValues(alpha: .16),
-                        foregroundColor: scheme.brightness == Brightness.dark
-                            ? scheme.onPrimaryContainer
-                            : AppPalette.primaryDark,
-                        child: Text(u.fullName.substring(0, 1).toUpperCase()),
-                      ), if (presence != null)
-                        Positioned(right: -1, bottom: -1, child: Container(
-                          width: 12, height: 12,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: presence!.any((item) => item.userId == u.id && item.online)
-                                ? const Color(0xff24ae60) : Colors.grey,
-                            border: Border.all(color: scheme.surface, width: 2),
+                      leading: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          CircleAvatar(
+                            backgroundColor: scheme.primary.withValues(
+                              alpha: .16,
+                            ),
+                            foregroundColor:
+                                scheme.brightness == Brightness.dark
+                                ? scheme.onPrimaryContainer
+                                : AppPalette.primaryDark,
+                            child: Text(
+                              u.fullName.substring(0, 1).toUpperCase(),
+                            ),
                           ),
-                        )),
-                      ]),
+                          if (presence != null)
+                            Positioned(
+                              right: -1,
+                              bottom: -1,
+                              child: Container(
+                                width: 12,
+                                height: 12,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color:
+                                      presence!.any(
+                                        (item) =>
+                                            item.userId == u.id && item.online,
+                                      )
+                                      ? const Color(0xff24ae60)
+                                      : Colors.grey,
+                                  border: Border.all(
+                                    color: scheme.surface,
+                                    width: 2,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                       title: Text(
                         u.fullName,
                         style: const TextStyle(fontWeight: FontWeight.w800),
                       ),
-                      subtitle: Text(presence == null
-                          ? '@${u.username} · ${u.status.label}'
-                          : '@${u.username} · ${presence!.where((item) => item.userId == u.id && item.online).length} appareil(s) connecté(s)'),
+                      subtitle: Text(
+                        presence == null
+                            ? '@${u.username} · ${u.status.label}'
+                            : '@${u.username} · ${presence!.where((item) => item.userId == u.id && item.online).length} appareil(s) connecté(s)',
+                      ),
                       trailing: const Icon(Icons.chevron_right_rounded),
                     ),
                   )
@@ -19884,6 +20191,9 @@ class StockForm extends StatefulWidget {
     required this.onAddSupplier,
     this.canPreviewAttachments = false,
     this.photoSync,
+    this.receiptScanner,
+    this.onSavePurchases,
+    this.onNewReceiptSupplier,
     this.initialProductId,
     this.initialDraft,
     this.existingPhotos,
@@ -19897,6 +20207,10 @@ class StockForm extends StatefulWidget {
   final Future<Supplier?> Function()? onAddSupplier;
   final bool canPreviewAttachments;
   final CloudSyncClient? photoSync;
+  final PurchaseReceiptScanner? receiptScanner;
+  final Future<void> Function(List<StockAddition>)? onSavePurchases;
+  final Future<Supplier?> Function(String company, String ice)?
+  onNewReceiptSupplier;
   final String? initialProductId;
   final StockAddition? initialDraft;
   final ValidationDraftPhotos? existingPhotos;
@@ -19906,7 +20220,15 @@ class StockForm extends StatefulWidget {
 }
 
 class SupplierForm extends StatefulWidget {
-  const SupplierForm({super.key, this.initial});
+  const SupplierForm({
+    super.key,
+    this.initial,
+    this.company = '',
+    this.ice = '',
+  });
+
+  final String company;
+  final String ice;
 
   final Supplier? initial;
 
@@ -19926,7 +20248,11 @@ class _SupplierFormState extends State<SupplierForm> {
   void initState() {
     super.initState();
     final initial = widget.initial;
-    if (initial == null) return;
+    if (initial == null) {
+      company.text = widget.company;
+      ice.text = widget.ice;
+      return;
+    }
     name.text = initial.name;
     company.text = initial.company;
     phone.text = initial.contact;
@@ -20643,371 +20969,6 @@ class _SaleFormState extends State<SaleForm> {
   );
 }
 
-class _StockFormState extends State<StockForm> {
-  String? selected;
-  String? depotId;
-  String? supplierId;
-  DateTime? operationDate;
-  final pieces = TextEditingController();
-  final receiptNumber = TextEditingController();
-  final images = <Uint8List>[];
-  InventoryUnit unit = InventoryUnit.piece;
-  TransportCharge transportCharge = TransportCharge.none;
-
-  int get photoCount => (widget.existingPhotos?.remaining ?? 0) + images.length;
-  bool get requiresPhoto => _requiresTransactionPhoto(
-    widget.initialDraft?.draft,
-    widget.existingPhotos,
-  );
-
-  @override
-  void dispose() {
-    pieces.dispose();
-    receiptNumber.dispose();
-    super.dispose();
-  }
-
-  Product? get selectedProduct {
-    for (final product in widget.products) {
-      if (product.id == selected) return product;
-    }
-    return null;
-  }
-
-  double get enteredQuantity => number(pieces.text);
-  int get addedPieces => selectedProduct == null
-      ? 0
-      : piecesForQuantity(selectedProduct!, enteredQuantity, unit);
-
-  List<InventoryUnit> get availableUnits {
-    final product = selectedProduct;
-    if (product?.isOther == true) {
-      return [product!.stockUnit];
-    }
-    if (product?.catalogType == CatalogProductType.drillBit) {
-      return const [InventoryUnit.piece];
-    }
-    if (product?.isHose != true) {
-      return const [
-        InventoryUnit.piece,
-        InventoryUnit.meter,
-        InventoryUnit.centimeter,
-        InventoryUnit.kilogram,
-      ];
-    }
-    return product!.hoseManagedByMeter
-        ? const [InventoryUnit.meter]
-        : const [InventoryUnit.piece];
-  }
-
-  Future<void> addSupplier() async {
-    final added = await widget.onAddSupplier?.call();
-    if (added != null && mounted) setState(() => supplierId = added.id);
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    final draft = widget.initialDraft;
-    if (draft != null) {
-      selected = draft.productId;
-      depotId = draft.depotId;
-      supplierId = draft.supplierId;
-      operationDate = draft.operationDate;
-      pieces.text = draft.quantity.toString();
-      receiptNumber.text = draft.receiptNumber;
-      unit = selectedProduct?.isOther == true
-          ? selectedProduct!.stockUnit
-          : draft.unit;
-      transportCharge = draft.transportCharge;
-      return;
-    }
-    if (widget.products.any(
-      (product) => product.id == widget.initialProductId,
-    )) {
-      selected = widget.initialProductId;
-      if (selectedProduct?.isOther == true) {
-        unit = selectedProduct!.stockUnit;
-      } else if (selectedProduct?.isHose == true) {
-        unit = selectedProduct!.hoseManagedByMeter
-            ? InventoryUnit.meter
-            : InventoryUnit.piece;
-      }
-    }
-  }
-
-  void save() {
-    final count = addedPieces;
-    if (operationDate == null) {
-      return message(context, 'Choisissez la date de l’achat.');
-    }
-    if (selected == null ||
-        depotId == null ||
-        count <= 0 ||
-        supplierId == null ||
-        receiptNumber.text.trim().isEmpty) {
-      message(
-        context,
-        'Choisissez un produit, un fournisseur, un dépôt, une quantité valide et le n° de bon.',
-      );
-      return;
-    }
-    if (requiresPhoto && photoCount == 0) {
-      message(context, _transactionPhotoRequired);
-      return;
-    }
-    Navigator.pop(
-      context,
-      StockAddition(
-        id: widget.initialDraft?.id,
-        productId: selected!,
-        depotId: depotId!,
-        pieces: count,
-        receiptNumber: receiptNumber.text.trim(),
-        supplierId: supplierId,
-        quantity: enteredQuantity,
-        unit: unit,
-        images: images,
-        addedAt: widget.initialDraft?.addedAt ?? DateTime.now(),
-        operationDate: operationDate,
-        transportCharge: transportCharge,
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) => FormShell(
-    title: widget.initialDraft == null
-        ? 'Achat · Ajouter au stock'
-        : 'Modifier l’achat',
-    icon: _WorkspaceIcons.purchase,
-    subtitle: requiresPhoto ? 'Au moins une photo est obligatoire.' : null,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _OperationDateField(
-          label: 'Date de l’achat',
-          date: operationDate,
-          onChanged: (date) => setState(() => operationDate = date),
-        ),
-        const SizedBox(height: 12),
-        const Text(
-          'Choisissez un produit',
-          style: TextStyle(fontWeight: FontWeight.w900),
-        ),
-        const SizedBox(height: 10),
-        CatalogProductBrowser(
-          products: widget.products,
-          categories: widget.categories,
-          catalogFamilies: widget.catalogFamilies,
-          initialProductId:
-              widget.initialDraft?.productId ?? widget.initialProductId,
-          buildProducts: (products) => ProductPicker(
-            products: products,
-            selected: selected == null ? <String>{} : {selected!},
-            onTap: (product) => setState(() {
-              selected = product.id;
-              unit = product.isOther
-                  ? product.stockUnit
-                  : product.hoseManagedByMeter
-                  ? InventoryUnit.meter
-                  : InventoryUnit.piece;
-            }),
-          ),
-        ),
-        if (selectedProduct case final product?)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text('Produit sélectionné : ${product.displayReference}'),
-          ),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            Expanded(
-              child: SearchChoiceField(
-                label: 'Fournisseur *',
-                options: _choices(
-                  widget.suppliers,
-                  (supplier) => supplier.id,
-                  (supplier) => _partnerLabel(supplier.name, supplier.company),
-                ),
-                selected: {?supplierId},
-                allowClear: false,
-                onChanged: (ids) => setState(() => supplierId = ids.first),
-              ),
-            ),
-            if (widget.onAddSupplier != null) ...[
-              const SizedBox(width: 8),
-              IconButton.filledTonal(
-                onPressed: addSupplier,
-                tooltip: 'Ajouter un fournisseur',
-                icon: const Icon(Icons.person_add_alt_1_rounded),
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 12),
-        LiquidSelectFormField<String>(
-          initialValue: depotId,
-          decoration: const InputDecoration(
-            labelText: 'Dépôt de destination *',
-          ),
-          items: widget.depots
-              .map(
-                (depot) =>
-                    DropdownMenuItem(value: depot.id, child: Text(depot.name)),
-              )
-              .toList(),
-          onChanged: (value) => setState(() => depotId = value),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: receiptNumber,
-          textCapitalization: TextCapitalization.characters,
-          decoration: const InputDecoration(labelText: 'N° de bon *'),
-        ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: pieces,
-                onChanged: (_) => setState(() {}),
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                inputFormatters: selectedProduct?.isHose == true
-                    ? [FilteringTextInputFormatter.digitsOnly]
-                    : null,
-                decoration: InputDecoration(
-                  labelText: selectedProduct?.isHose == true
-                      ? selectedProduct!.hoseManagedByMeter
-                            ? 'Longueur à ajouter (m) *'
-                            : 'Nombre de pièces à ajouter *'
-                      : 'Quantité achetée *',
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            SizedBox(
-              width: 145,
-              child: LiquidSelectFormField<InventoryUnit>(
-                initialValue: unit,
-                decoration: const InputDecoration(labelText: 'Unité'),
-                items: availableUnits
-                    .map(
-                      (value) => DropdownMenuItem(
-                        value: value,
-                        child: Text(value.label),
-                      ),
-                    )
-                    .toList(),
-                onChanged: selectedProduct?.isHose == true
-                    ? null
-                    : (value) => setState(() => unit = value!),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        LiquidSelectFormField<TransportCharge>(
-          initialValue: transportCharge,
-          decoration: const InputDecoration(labelText: 'Transport *'),
-          items: TransportCharge.values
-              .map(
-                (value) =>
-                    DropdownMenuItem(value: value, child: Text(value.label)),
-              )
-              .toList(),
-          onChanged: (value) => setState(() => transportCharge = value!),
-        ),
-        const SizedBox(height: 12),
-        if (widget.existingPhotos case final photos?)
-          _ExistingDraftPhotos(
-            photos: photos,
-            onRemove: (index) => setState(() => photos.removed.add(index)),
-          ),
-        _TransactionPhotoInput(
-          images: images,
-          count: photoCount,
-          cloud: widget.photoSync,
-          purpose: _PhonePhotoPurpose.purchase,
-          showPreviews: widget.canPreviewAttachments,
-          onAdd: (photo) => setState(() => images.add(photo)),
-          onRemove: (index) => setState(() => images.removeAt(index)),
-        ),
-        if (selectedProduct != null) ...[
-          const SizedBox(height: 16),
-          Glass(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Résumé de l’ajout',
-                  style: TextStyle(fontWeight: FontWeight.w900),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  selectedProduct!.isOther
-                      ? 'Entrée : +${formatQuantity(enteredQuantity, unit)}'
-                      : selectedProduct!.hoseManagedByMeter
-                      ? 'Entrée : +$addedPieces mètre(s)'
-                      : selectedProduct!.isHose
-                      ? 'Entrée : +$addedPieces pièce(s) = ${formatNumber(addedPieces * selectedProduct!.lengthMeters)} m'
-                      : 'Entrée : +${formatQuantity(enteredQuantity, unit)} · équivaut à $addedPieces pièce(s)',
-                  style: const TextStyle(fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 4),
-                if (!selectedProduct!.isHose && !selectedProduct!.isOther)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.primary
-                          .withValues(alpha: .14),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      'Le stock est conservé en pièces : ${formatQuantity(enteredQuantity, unit)} est converti en $addedPieces pièce(s) pour ce produit.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: _atelierForeground(context),
-                      ),
-                    ),
-                  ),
-                if (!selectedProduct!.isHose && !selectedProduct!.isOther)
-                  const SizedBox(height: 4),
-                if (!selectedProduct!.isHose && !selectedProduct!.isOther)
-                  Text(
-                    'Stock après ajout : ${formatWeight((widget.stock(selectedProduct!.id) + addedPieces) * selectedProduct!.kilogramsPerPiece)}',
-                  ),
-                const SizedBox(height: 4),
-                Text(
-                  '${productQuantityLabel(selectedProduct!, widget.stock(selectedProduct!.id) + addedPieces)} au total',
-                  style: TextStyle(fontSize: 12, color: _atelierMuted(context)),
-                ),
-              ],
-            ),
-          ),
-        ],
-        const SizedBox(height: 20),
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton(
-            onPressed: save,
-            child: Text(
-              widget.initialDraft == null
-                  ? 'Ajouter au stock'
-                  : 'Enregistrer les modifications',
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
 class _CompetitorPaymentLine {
   _CompetitorPaymentLine(this.competitorId);
   String? competitorId;
@@ -21024,7 +20985,12 @@ class _CompetitorPaymentLine {
 /// gets its own mode and amount, which makes split payments explicit.
 
 class PaymentForm extends StatefulWidget {
-  const PaymentForm({super.key, required this.competitors});
+  const PaymentForm({
+    super.key,
+    required this.competitors,
+    this.confirmedUnpaid = false,
+  });
+  final bool confirmedUnpaid;
   final List<Competitor> competitors;
 
   @override
@@ -21032,6 +20998,7 @@ class PaymentForm extends StatefulWidget {
 }
 
 class _PaymentFormState extends State<PaymentForm> {
+  late bool? paid = widget.confirmedUnpaid ? false : null;
   var forageSelected = false;
   var sousseSelected = false;
   final forageMode = TextEditingController();
@@ -21129,6 +21096,14 @@ class _PaymentFormState extends State<PaymentForm> {
   );
 
   void save() {
+    if (paid == null) return;
+    if (paid == false) {
+      Navigator.pop(
+        context,
+        const PaymentEntryResult(allocations: [], newCompetitors: []),
+      );
+      return;
+    }
     final allocations = <PaymentAllocation>[];
     bool addAccount(
       bool selected,
@@ -21202,124 +21177,150 @@ class _PaymentFormState extends State<PaymentForm> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
-          'Vous pouvez répartir le paiement entre plusieurs sources.',
+          'Statut du paiement',
           style: TextStyle(fontWeight: FontWeight.w700),
         ),
-        const SizedBox(height: 14),
-        CheckboxListTile(
-          value: forageSelected,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Forage Zouhour'),
-          onChanged: (value) => setState(() => forageSelected = value ?? false),
-        ),
-        if (forageSelected)
-          accountPaymentFields(
-            title: 'Forage Zouhour',
-            mode: forageMode,
-            amount: forageAmount,
-          ),
-        CheckboxListTile(
-          value: sousseSelected,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Sousse Urban'),
-          onChanged: (value) => setState(() => sousseSelected = value ?? false),
-        ),
-        if (sousseSelected)
-          accountPaymentFields(
-            title: 'Sousse Urban',
-            mode: sousseMode,
-            amount: sousseAmount,
-          ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            const Expanded(
-              child: Text(
-                'Paiement par compétiteur',
-                style: TextStyle(fontWeight: FontWeight.w900),
-              ),
-            ),
-            TextButton.icon(
-              onPressed: addCompetitor,
-              icon: const Icon(Icons.person_add_alt_1_rounded),
-              label: const Text('Ajouter compétiteur'),
-            ),
+        const SizedBox(height: 8),
+        SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(value: true, label: Text('Payé')),
+            ButtonSegment(value: false, label: Text('Non payé')),
           ],
+          emptySelectionAllowed: true,
+          selected: {?paid},
+          onSelectionChanged: (values) =>
+              setState(() => paid = values.firstOrNull),
         ),
-        ...competitorLines.asMap().entries.map((entry) {
-          final index = entry.key;
-          final line = entry.value;
-          return Padding(
-            padding: const EdgeInsets.only(top: 10),
-            child: Glass(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: LiquidSelectFormField<String>(
-                          initialValue: line.competitorId,
-                          decoration: const InputDecoration(
-                            labelText: 'Compétiteur *',
-                          ),
-                          items: allCompetitors
-                              .map(
-                                (competitor) => DropdownMenuItem(
-                                  value: competitor.id,
-                                  child: Text(competitor.name),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: (value) =>
-                              setState(() => line.competitorId = value),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Retirer',
-                        icon: const Icon(Icons.close_rounded),
-                        onPressed: () => setState(() {
-                          competitorLines.removeAt(index).dispose();
-                        }),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: line.mode,
-                    decoration: const InputDecoration(
-                      labelText: 'Mode de paiement *',
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: line.amount,
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
-                    ),
-                    decoration: const InputDecoration(labelText: 'Montant *'),
-                  ),
-                ],
-              ),
+        const SizedBox(height: 14),
+        if (paid == false)
+          const Text(
+            'Aucun montant ne sera enregistré. Vous pourrez saisir le paiement plus tard.',
+          ),
+        if (paid == true) ...[
+          const Text(
+            'Vous pouvez répartir le paiement entre plusieurs sources.',
+            style: TextStyle(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 14),
+          CheckboxListTile(
+            value: forageSelected,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Forage Zouhour'),
+            onChanged: (value) =>
+                setState(() => forageSelected = value ?? false),
+          ),
+          if (forageSelected)
+            accountPaymentFields(
+              title: 'Forage Zouhour',
+              mode: forageMode,
+              amount: forageAmount,
             ),
-          );
-        }),
-        TextButton.icon(
-          onPressed: allCompetitors.isEmpty
-              ? addCompetitor
-              : () => setState(
-                  () => competitorLines.add(_CompetitorPaymentLine(null)),
+          CheckboxListTile(
+            value: sousseSelected,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Sousse Urban'),
+            onChanged: (value) =>
+                setState(() => sousseSelected = value ?? false),
+          ),
+          if (sousseSelected)
+            accountPaymentFields(
+              title: 'Sousse Urban',
+              mode: sousseMode,
+              amount: sousseAmount,
+            ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Paiement par compétiteur',
+                  style: TextStyle(fontWeight: FontWeight.w900),
                 ),
-          icon: const Icon(Icons.add_circle_outline_rounded),
-          label: const Text('Ajouter un paiement compétiteur'),
-        ),
+              ),
+              TextButton.icon(
+                onPressed: addCompetitor,
+                icon: const Icon(Icons.person_add_alt_1_rounded),
+                label: const Text('Ajouter compétiteur'),
+              ),
+            ],
+          ),
+          ...competitorLines.asMap().entries.map((entry) {
+            final index = entry.key;
+            final line = entry.value;
+            return Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Glass(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: LiquidSelectFormField<String>(
+                            initialValue: line.competitorId,
+                            decoration: const InputDecoration(
+                              labelText: 'Compétiteur *',
+                            ),
+                            items: allCompetitors
+                                .map(
+                                  (competitor) => DropdownMenuItem(
+                                    value: competitor.id,
+                                    child: Text(competitor.name),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (value) =>
+                                setState(() => line.competitorId = value),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Retirer',
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () => setState(() {
+                            competitorLines.removeAt(index).dispose();
+                          }),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: line.mode,
+                      decoration: const InputDecoration(
+                        labelText: 'Mode de paiement *',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: line.amount,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      decoration: const InputDecoration(labelText: 'Montant *'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+          TextButton.icon(
+            onPressed: allCompetitors.isEmpty
+                ? addCompetitor
+                : () => setState(
+                    () => competitorLines.add(_CompetitorPaymentLine(null)),
+                  ),
+            icon: const Icon(Icons.add_circle_outline_rounded),
+            label: const Text('Ajouter un paiement compétiteur'),
+          ),
+        ],
         const SizedBox(height: 16),
         SizedBox(
           width: double.infinity,
           child: FilledButton.icon(
-            onPressed: save,
-            icon: const Icon(Icons.payments_rounded),
-            label: const Text('Confirmer le paiement'),
+            onPressed: paid == null ? null : save,
+            icon: const Icon(Icons.check_rounded),
+            label: Text(
+              paid == true ? 'Confirmer le paiement' : 'Enregistrer le statut',
+            ),
           ),
         ),
       ],
@@ -23157,75 +23158,83 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
           title: const Text('Nouveau mot de passe'),
           content: SizedBox(
             width: 400,
-            height: min(usePattern ? 560.0 : 210.0, MediaQuery.sizeOf(context).height * .65),
-            child: SingleChildScrollView(child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'Définissez un nouveau mot de passe pour ${widget.user.fullName}.',
-                ),
-                const SizedBox(height: 12),
-                SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('Mot de passe')),
-                    ButtonSegment(value: true, label: Text('Schéma')),
+            height: min(
+              usePattern ? 560.0 : 210.0,
+              MediaQuery.sizeOf(context).height * .65,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Définissez un nouveau mot de passe pour ${widget.user.fullName}.',
+                  ),
+                  const SizedBox(height: 12),
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('Mot de passe')),
+                      ButtonSegment(value: true, label: Text('Schéma')),
+                    ],
+                    selected: {usePattern},
+                    onSelectionChanged: preparing
+                        ? null
+                        : (value) => setDialogState(() {
+                            usePattern = value.first;
+                            error = null;
+                          }),
+                  ),
+                  const SizedBox(height: 12),
+                  if (usePattern) ...[
+                    PatternPad(
+                      pattern: pattern,
+                      size: 150,
+                      instruction: 'Dessinez le nouveau schéma.',
+                      onChanged: preparing
+                          ? null
+                          : (value) => setDialogState(() {
+                              pattern
+                                ..clear()
+                                ..addAll(value);
+                            }),
+                    ),
+                    PatternPad(
+                      pattern: confirmedPattern,
+                      size: 150,
+                      instruction: 'Confirmez le schéma.',
+                      onChanged: preparing
+                          ? null
+                          : (value) => setDialogState(() {
+                              confirmedPattern
+                                ..clear()
+                                ..addAll(value);
+                            }),
+                    ),
+                  ] else ...[
+                    _GlassPasswordField(
+                      controller: password,
+                      autofocus: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Nouveau mot de passe',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    _GlassPasswordField(
+                      controller: confirmation,
+                      decoration: const InputDecoration(
+                        labelText: 'Confirmer le mot de passe',
+                      ),
+                    ),
                   ],
-                  selected: {usePattern},
-                  onSelectionChanged: preparing
-                      ? null
-                      : (value) => setDialogState(() {
-                          usePattern = value.first;
-                          error = null;
-                        }),
-                ),
-                const SizedBox(height: 12),
-                if (usePattern) ...[
-                  PatternPad(
-                    pattern: pattern,
-                    size: 150,
-                    instruction: 'Dessinez le nouveau schéma.',
-                    onChanged: preparing
-                        ? null
-                        : (value) => setDialogState(() {
-                            pattern
-                              ..clear()
-                              ..addAll(value);
-                          }),
-                  ),
-                  PatternPad(
-                    pattern: confirmedPattern,
-                    size: 150,
-                    instruction: 'Confirmez le schéma.',
-                    onChanged: preparing
-                        ? null
-                        : (value) => setDialogState(() {
-                            confirmedPattern
-                              ..clear()
-                              ..addAll(value);
-                          }),
-                  ),
-                ] else ...[
-                  _GlassPasswordField(
-                    controller: password,
-                    autofocus: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Nouveau mot de passe',
+                  if (error != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      error!,
+                      style: const TextStyle(color: AppPalette.coral),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  _GlassPasswordField(
-                    controller: confirmation,
-                    decoration: const InputDecoration(
-                      labelText: 'Confirmer le mot de passe',
-                    ),
-                  ),
+                  ],
                 ],
-                if (error != null) ...[
-                  const SizedBox(height: 8),
-                  Text(error!, style: const TextStyle(color: AppPalette.coral)),
-                ],
-              ],
-            )),
+              ),
+            ),
           ),
           actions: [
             TextButton(
@@ -23378,18 +23387,25 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
         if (widget.canManage) ...[
           if (widget.canManageDevices) ...[
             const SizedBox(height: 12),
-            Glass(child: ListTile(
-              leading: const Icon(Icons.phonelink_lock_outlined),
-              title: const Text('Appareils du compte'),
-              subtitle: const Text('Voir et bloquer les appareils de cet utilisateur.'),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => Navigator.push<void>(context, MaterialPageRoute(
-                builder: (_) => DeviceRequestsPage(
-                  userId: widget.user.id,
-                  userName: (_) => widget.user.fullName,
+            Glass(
+              child: ListTile(
+                leading: const Icon(Icons.phonelink_lock_outlined),
+                title: const Text('Appareils du compte'),
+                subtitle: const Text(
+                  'Voir et bloquer les appareils de cet utilisateur.',
                 ),
-              )),
-            )),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => DeviceRequestsPage(
+                      userId: widget.user.id,
+                      userName: (_) => widget.user.fullName,
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ],
           const SizedBox(height: 12),
           Glass(
@@ -23460,7 +23476,9 @@ class _UserDetailsPageState extends State<UserDetailsPage> {
         ),
         const SizedBox(height: 6),
         if (roles.contains(UserRole.accountant))
-          const Text('Accès réservé aux paiements des ventes, achats et équipes.')
+          const Text(
+            'Accès réservé aux paiements des ventes, achats et équipes.',
+          )
         else
           ...AppPage.values.map(accessCheck),
         if (!roles.contains(UserRole.accountant))

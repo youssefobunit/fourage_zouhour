@@ -42,6 +42,8 @@ class SettingsPage extends StatefulWidget {
     this.onOpenDeveloper,
     this.onRenameProfile,
     this.notifications,
+    this.biometricLogin,
+    this.verifyBiometricCredential = SupabaseAccounts.verifyBiometricCredential,
   });
 
   final AppUser user;
@@ -52,6 +54,8 @@ class SettingsPage extends StatefulWidget {
   final VoidCallback? onOpenDeveloper;
   final Future<void> Function(String)? onRenameProfile;
   final WorkshopNotifications? notifications;
+  final BiometricLogin? biometricLogin;
+  final Future<bool> Function(AppUser, String) verifyBiometricCredential;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -203,6 +207,13 @@ class _SettingsPageState extends State<SettingsPage> {
                                 ),
                               ),
                             ),
+                          _BiometricSettingsRow(
+                            key: ValueKey((widget.user.id, widget.user.email)),
+                            user: widget.user,
+                            accent: accent,
+                            login: widget.biometricLogin,
+                            verify: widget.verifyBiometricCredential,
+                          ),
                           if (widget.user.isAdmin) ...[
                             _SettingsRow(
                               icon: _WorkspaceIcons.team,
@@ -252,6 +263,320 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
+}
+
+class _BiometricSettingsRow extends StatefulWidget {
+  const _BiometricSettingsRow({
+    super.key,
+    required this.user,
+    required this.accent,
+    required this.login,
+    required this.verify,
+  });
+
+  final AppUser user;
+  final Color accent;
+  final BiometricLogin? login;
+  final Future<bool> Function(AppUser, String) verify;
+
+  @override
+  State<_BiometricSettingsRow> createState() => _BiometricSettingsRowState();
+}
+
+class _BiometricSettingsRowState extends State<_BiometricSettingsRow> {
+  late final _login = widget.login ?? DeviceBiometricLogin();
+  late final _identifier = widget.user.email.trim().toLowerCase();
+  late final AppLifecycleListener _lifecycle;
+  bool _busy = false;
+  bool _enabled = false;
+  bool _available = false;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _refresh);
+    unawaited(_refresh());
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    if (_busy || _identifier.isEmpty || !_supported) return;
+    setState(() => _busy = true);
+    try {
+      // Allow removal even if the device no longer has a fingerprint.
+      final enabled = await _login.isEnabled(_identifier);
+      final available = enabled || await _login.isAvailable();
+      if (!mounted) return;
+      setState(() {
+        _available = available;
+        _enabled = enabled;
+        _failed = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _change() async {
+    if (_busy || !_available) return;
+    setState(() => _busy = true);
+    final remove = _enabled;
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => remove
+            ? AlertDialog(
+                title: const Text('Retirer l’empreinte ?'),
+                content: const Text(
+                  'La connexion biométrique sera désactivée pour ce compte sur cet appareil. Les empreintes du téléphone seront conservées.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Annuler'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('Retirer'),
+                  ),
+                ],
+              )
+            : _BiometricEnrollmentDialog(
+                user: widget.user,
+                identifier: _identifier,
+                login: _login,
+                verify: widget.verify,
+              ),
+      );
+      if (!mounted || confirmed != true) return;
+      if (remove) {
+        await _login.forget(_identifier);
+        // Respect an explicit removal on subsequent password logins.
+        await _login.decline(_identifier);
+      }
+      if (mounted) {
+        message(
+          context,
+          remove
+              ? 'Connexion biométrique désactivée.'
+              : 'Connexion biométrique activée.',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        message(context, 'Impossible de modifier la connexion biométrique.');
+      }
+    } finally {
+      if (mounted) {
+        _busy = false;
+        await _refresh();
+      }
+    }
+  }
+
+  bool get _supported =>
+      widget.login != null || Platform.isAndroid || Platform.isIOS;
+
+  String get _detail {
+    if (_busy) return 'Vérification en cours…';
+    if (_failed) return 'Lecture impossible. Touchez pour réessayer.';
+    if (_enabled) return 'Retirer l’empreinte';
+    if (_available) return 'Ajouter une empreinte';
+    if (!_supported) return 'Disponible sur Android et iOS';
+    if (_identifier.isEmpty) {
+      return 'Disponible pour les comptes connectés par e-mail';
+    }
+    return 'Biométrie indisponible. Vérifiez les réglages du téléphone.';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canChange = !_busy && !_failed && _available;
+    return _SettingsRow(
+      icon: Icons.fingerprint_rounded,
+      accent: widget.accent,
+      title: 'Connexion biométrique',
+      detail: _detail,
+      onTap: canChange
+          ? _change
+          : _failed && !_busy
+          ? _refresh
+          : null,
+      trailing: Switch.adaptive(
+        value: _enabled,
+        onChanged: canChange ? (_) => _change() : null,
+      ),
+    );
+  }
+}
+
+class _BiometricEnrollmentDialog extends StatefulWidget {
+  const _BiometricEnrollmentDialog({
+    required this.user,
+    required this.identifier,
+    required this.login,
+    required this.verify,
+  });
+
+  final AppUser user;
+  final String identifier;
+  final BiometricLogin login;
+  final Future<bool> Function(AppUser, String) verify;
+
+  @override
+  State<_BiometricEnrollmentDialog> createState() =>
+      _BiometricEnrollmentDialogState();
+}
+
+class _BiometricEnrollmentDialogState
+    extends State<_BiometricEnrollmentDialog> {
+  final _password = TextEditingController();
+  List<int> _pattern = const [];
+  bool _usePattern = false;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _activate() async {
+    if (_saving) return;
+    if (_usePattern ? _pattern.length < 4 : _password.text.isEmpty) {
+      setState(
+        () => _error = _usePattern
+            ? 'Reliez au moins 4 points.'
+            : 'Saisissez votre mot de passe.',
+      );
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    FocusScope.of(context).unfocus();
+    var verified = false;
+    try {
+      final credential = _usePattern
+          ? await passwordFromPattern(widget.identifier, _pattern)
+          : _password.text;
+      verified = await widget.verify(widget.user, credential);
+      if (!mounted) return;
+      if (!verified) {
+        setState(
+          () => _error = _usePattern
+              ? 'Schéma incorrect.'
+              : 'Mot de passe incorrect.',
+        );
+        return;
+      }
+      await widget.login.enroll(widget.identifier, credential);
+      if (mounted) Navigator.pop(context, true);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = verified
+              ? 'Activation annulée ou biométrie indisponible.'
+              : 'Vérification impossible. Vérifiez votre connexion et réessayez.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_saving,
+    child: Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 410),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            spacing: 14,
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Ajouter une empreinte',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const Text(
+                'Confirmez votre identité. Toute personne dont la biométrie est enregistrée sur cet appareil pourra ouvrir ce compte.',
+              ),
+              SegmentedButton<bool>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(value: false, label: Text('Mot de passe')),
+                  ButtonSegment(value: true, label: Text('Schéma')),
+                ],
+                selected: {_usePattern},
+                onSelectionChanged: _saving
+                    ? null
+                    : (values) => setState(() {
+                        _usePattern = values.single;
+                        _password.clear();
+                        _pattern = const [];
+                        _error = null;
+                      }),
+              ),
+              if (_usePattern)
+                PatternPad(
+                  pattern: _pattern,
+                  size: 200,
+                  onChanged: _saving
+                      ? null
+                      : (value) => setState(() => _pattern = value),
+                )
+              else
+                _GlassPasswordField(
+                  controller: _password,
+                  enabled: !_saving,
+                  onSubmitted: (_) => _activate(),
+                  decoration: const InputDecoration(
+                    labelText: 'Mot de passe actuel',
+                  ),
+                ),
+              if (_error case final error?)
+                Text(
+                  error,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 10,
+                children: [
+                  TextButton(
+                    onPressed: _saving
+                        ? null
+                        : () => Navigator.pop(context, false),
+                    child: const Text('Annuler'),
+                  ),
+                  FilledButton(
+                    onPressed: _saving ? null : _activate,
+                    child: Text(_saving ? 'Vérification…' : 'Activer'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 class _SettingsIdentity extends StatelessWidget {

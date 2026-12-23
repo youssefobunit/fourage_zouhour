@@ -1,17 +1,20 @@
 part of 'main.dart';
 
-class _AccountingPaymentsPage extends StatefulWidget {
-  const _AccountingPaymentsPage({required this.database, this.onLogout});
+class AccountingPaymentsPage extends StatefulWidget {
+  const AccountingPaymentsPage({
+    super.key,
+    required this.database,
+    this.onLogout,
+  });
 
   final AppDatabase database;
   final VoidCallback? onLogout;
 
   @override
-  State<_AccountingPaymentsPage> createState() =>
-      _AccountingPaymentsPageState();
+  State<AccountingPaymentsPage> createState() => _AccountingPaymentsPageState();
 }
 
-class _AccountingPaymentsPageState extends State<_AccountingPaymentsPage> {
+class _AccountingPaymentsPageState extends State<AccountingPaymentsPage> {
   static const _pageSize = 60;
   bool _paid = false;
   bool _saving = false;
@@ -46,6 +49,12 @@ class _AccountingPaymentsPageState extends State<_AccountingPaymentsPage> {
         'competitor': competitorNames[payment.competitorId],
       });
     }
+    final unpaid = {
+      for (final row in await (await widget.database._database).query(
+        'unpaid_operations',
+      ))
+        (row['kind'], row['operation_id'], row['created_at']),
+    };
     final rows =
         <Map<String, Object?>>[
           for (final sale in data.sales)
@@ -86,6 +95,14 @@ class _AccountingPaymentsPageState extends State<_AccountingPaymentsPage> {
     return {
       'operations': rows
           .where((r) => (r['allocations'] != null) == _paid)
+          .map(
+            (row) => {
+              ...row,
+              'confirmed_unpaid':
+                  !_paid &&
+                  unpaid.contains((row['kind'], row['id'], row['created_at'])),
+            },
+          )
           .skip(_offset)
           .take(_pageSize + 1)
           .toList(),
@@ -107,11 +124,19 @@ class _AccountingPaymentsPageState extends State<_AccountingPaymentsPage> {
   ) async {
     if (_saving) return;
     setState(() => _saving = true);
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    bool markingUnpaid = false;
     try {
       final result = await Navigator.of(context).push<PaymentEntryResult>(
-        MaterialPageRoute(builder: (_) => PaymentForm(competitors: choices)),
+        MaterialPageRoute(
+          builder: (_) => PaymentForm(
+            competitors: choices,
+            confirmedUnpaid: row['confirmed_unpaid'] == true,
+          ),
+        ),
       );
       if (!mounted || result == null) return;
+      markingUnpaid = !result.paid;
       final names = {
         for (final c in [...choices, ...result.newCompetitors]) c.id: c.name,
       };
@@ -139,12 +164,20 @@ class _AccountingPaymentsPageState extends State<_AccountingPaymentsPage> {
       }
       if (!mounted) return;
       _reload(offset: 0);
-      message(context, 'Paiement enregistré.');
+      message(
+        context,
+        result.paid
+            ? 'Paiement enregistré.'
+            : 'Statut « Non payé » enregistré.',
+      );
     } on PostgrestException catch (error) {
       if (!mounted) return;
       _reload(offset: 0);
       message(context, switch (error.code) {
         '23505' => 'Ce paiement a déjà été enregistré.',
+        '22023'
+            when markingUnpaid && error.message == 'Invalid payment lines' =>
+          'Mettez à jour le serveur pour enregistrer le statut « Non payé ».',
         'P0002' => 'Cette opération n’est plus disponible.',
         _ => 'Impossible d’enregistrer le paiement.',
       });
@@ -186,6 +219,19 @@ class _AccountingPaymentsPageState extends State<_AccountingPaymentsPage> {
       if (existing.isNotEmpty) {
         throw StateError('Ce paiement a déjà été enregistré.');
       }
+      if (!result.paid) {
+        await txn.insert('unpaid_operations', {
+          'kind': kind,
+          'operation_id': id,
+          'created_at': row['created_at'],
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        return;
+      }
+      await txn.delete(
+        'unpaid_operations',
+        where: 'kind = ? AND operation_id = ? AND created_at = ?',
+        whereArgs: [kind, id, row['created_at']],
+      );
       final competitors = await txn.query('competitors');
       final ids = {
         for (final c in competitors) c['name'] as String: c['id'] as String,
@@ -243,24 +289,30 @@ class _AccountingPaymentsPageState extends State<_AccountingPaymentsPage> {
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-                  child: Glass(child: ListTile(
-                    leading: const Icon(Icons.groups_outlined),
-                    title: const Text('Paie des équipes'),
-                    subtitle: const Text('Payer les équipes de production'),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: _saving ? null : () => Navigator.of(context).push<void>(
-                      MaterialPageRoute(
-                        builder: (_) => AccountingTeamPayrollPage(database: widget.database),
-                      ),
+                  child: Glass(
+                    child: ListTile(
+                      leading: const Icon(Icons.groups_outlined),
+                      title: const Text('Paie des équipes'),
+                      subtitle: const Text('Payer les équipes de production'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: _saving
+                          ? null
+                          : () => Navigator.of(context).push<void>(
+                              MaterialPageRoute(
+                                builder: (_) => AccountingTeamPayrollPage(
+                                  database: widget.database,
+                                ),
+                              ),
+                            ),
                     ),
-                  )),
+                  ),
                 ),
                 Padding(
                   padding: const EdgeInsets.all(12),
                   child: SegmentedButton<bool>(
                     segments: const [
-                      ButtonSegment(value: false, label: Text('À compléter')),
-                      ButtonSegment(value: true, label: Text('Enregistrés')),
+                      ButtonSegment(value: false, label: Text('Non payé')),
+                      ButtonSegment(value: true, label: Text('Payé')),
                     ],
                     selected: {_paid},
                     onSelectionChanged: _saving
@@ -303,7 +355,7 @@ class _AccountingPaymentsPageState extends State<_AccountingPaymentsPage> {
                               icon: _WorkspaceIcons.payments,
                               title: _paid
                                   ? 'Aucun paiement enregistré'
-                                  : 'Aucun paiement à compléter',
+                                  : 'Aucune opération non payée',
                               detail: 'Les ventes et achats synchronisés apparaissent ici.',
                             ),
                           for (final row in rows.take(_pageSize))
@@ -356,6 +408,10 @@ class _AccountingPaymentsPageState extends State<_AccountingPaymentsPage> {
     final detail = [
       '${row['partner'] ?? '—'} · ${formatQuantity((row['quantity'] as num).toDouble(), unit)}',
       '${_operationDayText(date)} · ${row['draft'] == true ? 'Validation en attente' : 'Validé'}',
+      if (!_paid)
+        row['confirmed_unpaid'] == true
+            ? 'Non payé · confirmé'
+            : 'Statut à confirmer',
       if ((row['receipt'] as String?)?.isNotEmpty == true)
         'Bon n° ${row['receipt']}',
     ].join('\n');
@@ -380,7 +436,7 @@ class _AccountingPaymentsPageState extends State<_AccountingPaymentsPage> {
               title: Text(title),
               subtitle: Text(detail),
               trailing: IconButton(
-                tooltip: 'Compléter le paiement',
+                tooltip: 'Choisir le statut du paiement',
                 onPressed: _saving ? null : () => _complete(row, choices),
                 icon: const Icon(Icons.edit_outlined),
               ),

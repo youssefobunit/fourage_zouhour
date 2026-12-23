@@ -107,12 +107,26 @@ class DeviceBiometricLogin implements BiometricLogin {
   Future<void> enroll(String identifier, String credential) async {
     final normalized = _normalize(identifier);
     final suffix = await _suffix(normalized);
+    // Android authenticates each protected write. Confirm on iOS before
+    // creating the Keychain item, which prompts when read.
+    if (Platform.isIOS &&
+        !await _auth.authenticate(
+          localizedReason: 'Confirmez la connexion biométrique à Forage.',
+          biometricOnly: true,
+        )) {
+      throw StateError('Activation annulée.');
+    }
     await _protected.write(key: 'credential.$suffix', value: credential);
-    await _preferences.write(
-      key: 'forage.biometric.decision.$suffix',
-      value: 'enabled',
-    );
-    await _preferences.write(key: _lastIdentifierKey, value: normalized);
+    try {
+      await _preferences.write(
+        key: 'forage.biometric.decision.$suffix',
+        value: 'enabled',
+      );
+      await _preferences.write(key: _lastIdentifierKey, value: normalized);
+    } catch (_) {
+      await forget(normalized);
+      rethrow;
+    }
   }
 
   @override
@@ -124,10 +138,10 @@ class DeviceBiometricLogin implements BiometricLogin {
   @override
   Future<void> forget(String identifier) async {
     final suffix = await _suffix(identifier);
+    await _protected.delete(key: 'credential.$suffix');
     await _preferences.delete(key: 'forage.biometric.decision.$suffix');
     if (await lastIdentifier() == _normalize(identifier)) {
       await _preferences.delete(key: _lastIdentifierKey);
     }
-    await _protected.delete(key: 'credential.$suffix');
   }
 }

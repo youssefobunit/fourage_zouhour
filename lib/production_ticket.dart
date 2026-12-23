@@ -1,14 +1,14 @@
 part of 'main.dart';
 
 List<(String, String)> _productionTicketRows(_ProductionOrder order) => [
-  ('Ordre', order.reference),
+  ('Référence', order.reference),
   ('Machine', '${order.machineName} · ${order.process.label}'),
   if (order.legacyAssigneeName case final name?) ('Responsable initial', name),
   ('Équipe', order.teamName),
-  ('Envoyé', dateText(order.created)),
+  if (!order.direct) ('Envoyé', dateText(order.created)),
   if (order.accepted case final date?)
     ('Accepté', _productionStepLabel(date, order.acceptedBy)),
-  if (order.pickedUp case final date?)
+  if (order.pickedUp case final date? when !order.direct)
     ('Prélèvement confirmé', _productionStepLabel(date, order.pickedUpBy)),
   if (order.finished case final date?)
     ('Terminé', _productionStepLabel(date, order.finishedBy)),
@@ -22,15 +22,23 @@ List<(String, String)> _productionTicketRows(_ProductionOrder order) => [
     'Produit fabriqué',
     '${order.outputName} · ${_productionQuantity(order.outputQuantity, order.outputUnit)}',
   ),
-  ('Longueur produite', '${formatNumber(order.meters)} m'),
-  (
-    'Reste retourné',
-    '${_productionQuantity(order.remainderQuantity, order.inputUnit)} · ${order.sourceName}',
-  ),
+  if (order.sheetsPerTube case final count?) ...[
+    ('Montage', _montageLabel((order.outputLength * 1000).round())),
+    ('Tôles par tube', '$count'),
+  ],
+  ('Longueur produite', '${_productionMeters(order.meters)} m'),
+  if (!order.direct)
+    (
+      'Reste retourné',
+      '${_productionQuantity(order.remainderQuantity, order.inputUnit)} · ${order.sourceName}',
+    ),
   (
     'Déchets',
     [
-      _productionQuantity(order.scrapQuantity, order.inputUnit),
+      if (order.direct)
+        '${order.scrapQuantity} tôle(s)'
+      else
+        _productionQuantity(order.scrapQuantity, order.inputUnit),
       ?order.scrapDepotName,
     ].join(' · '),
   ),
@@ -166,8 +174,9 @@ class _ProductionTicketPageState extends State<_ProductionTicketPage> {
                     icon: const Icon(Icons.share_outlined),
                     label: const Text('Partager'),
                   ),
-                if (widget.order.outputQuantity > 0 ||
-                    widget.order.scrapQuantity > 0)
+                if (!widget.order.direct &&
+                    (widget.order.outputQuantity > 0 ||
+                        widget.order.scrapQuantity > 0))
                   OutlinedButton.icon(
                     onPressed: () =>
                         _showTransactionPhotos(context, widget.photos()),

@@ -106,8 +106,9 @@ Future<ImageSource?> _chooseWorkshopPhotoSource(BuildContext context) =>
 
 Future<Uint8List?> _pickWorkshopPhoto(
   BuildContext context,
-  ImageSource source,
-) async {
+  ImageSource source, {
+  bool forReceipt = false,
+}) async {
   try {
     final file = Platform.isWindows && source == ImageSource.camera
         ? await showDialog<XFile>(
@@ -116,14 +117,18 @@ Future<Uint8List?> _pickWorkshopPhoto(
           )
         : await ImagePicker().pickImage(
             source: source,
-            imageQuality: 85,
-            maxWidth: 1500,
-            maxHeight: 1500,
+            imageQuality: forReceipt ? 92 : 85,
+            maxWidth: forReceipt ? 2400 : 1500,
+            maxHeight: forReceipt ? 2400 : 1500,
           );
     if (file == null || !context.mounted) return null;
     final length = await file.length();
     const maxInput = 12 * 1024 * 1024;
     const maxSaved = 120 * 1024;
+    if (forReceipt && length > 0 && length <= maxInput) {
+      // Read small print before reducing the attachment for SQLite.
+      return await file.readAsBytes();
+    }
     final bytes = length > 0 && length <= maxInput
         ? await compute(compactImageForStorage, await file.readAsBytes())
         : null;

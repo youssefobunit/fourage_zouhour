@@ -22,8 +22,10 @@ await db.exec(`
   alter default privileges in schema public grant execute on functions to anon,authenticated,service_role;
 `);
 const accountingMigration = '202612120007_accounting_payments.sql';
-const migrations = readdirSync('supabase/migrations')
-  .filter(f=>f.endsWith('.sql') && f !== accountingMigration).sort();
+// Run pre-accounting fixtures while operators still exist, then apply the
+// account conversion and the later migrations in deployment order.
+const files = readdirSync('supabase/migrations').filter(f=>f.endsWith('.sql')).sort();
+const migrations = files.filter(f=>f < accountingMigration);
 for (const file of migrations) {
   if (file === '202612010001_developer_access.sql') {
     await db.exec(`
@@ -203,5 +205,99 @@ await asUser(worker, "select record_forage_device_login('Phone',$1)", [nonce]);
 await denied('accountant cannot read workshop data', () => readSync(worker));
 assert.ok((await asUser(worker, 'select get_forage_accounting_payments(false,0) data')).rows[0].data.operations);
 checks += 2;
+for (const file of files.filter(f=>f > accountingMigration)) {
+  await db.exec(readFileSync(`supabase/migrations/${file}`,'utf8'));
+}
+
+// Both additions must also be safe to reapply after the original migrations.
+for (const file of ['202612220001_direct_tube_production.sql','202612220002_accounting_payment_status.sql']) {
+  await db.exec(readFileSync(`supabase/migrations/${file}`,'utf8'));
+}
+
+// Link a sheet to a tube once and record a finished batch without a pending order.
+const manager = visitor;
+await db.query("update profiles set role='machineManager', allowed_pages='{machines}', writable_pages='{machines}' where id=$1", [manager]);
+for (const id of [admin, manager, owner]) {
+  await db.query("insert into trusted_devices(user_id,device_id,access_status) values($1,$2,'active') on conflict do nothing", [id,device]);
+}
+const sheet = {...product,id:'sheet',reference:'S1',name:'Tôle',kind:'standard',catalog_type:'sheet',manufactured:0,initial_stock:12,width:1.5};
+const tube = {...product,id:'tube',reference:'T1',name:'Tube',catalog_type:'trsTube'};
+const montage = {...tube,id:'tube-montage-3000',reference:'T3',parent_product_id:'tube',width:3};
+const purchase = {id:42,product_id:'sheet',depot_id:'general-depot',pieces:1,quantity:1,unit:'piece',
+  receipt_number:'B42',created_at:1700000000000,images:'[]',transport_charge:'none',draft:1};
+const sale = {...purchase,id:'sale',client_id:'client'};
+delete sale.receipt_number;
+const data = (await db.query("select snapshot from workshop_snapshots where id='main'")).rows[0].snapshot;
+data.products.push(sheet,tube,montage);
+data.categories.push({id:'sheets',name:'Tôles',product_ids:'["sheet"]'}, {id:'tubes',name:'Tubes',product_ids:'["tube"]'});
+data.depots.push({id:'general-depot',name:'Stock',depot_type:'stock'},{id:'workshop',name:'Atelier',depot_type:'production'});
+data.stock_additions.push(purchase);
+data.sales.push(sale);
+await asUser(owner, "update workshop_snapshots set snapshot=$1 where id='main'", [JSON.stringify(data)]);
+const managerCatalog = (await asUser(manager,
+  'select read_forage_sync($1,null,true,true,true,true) data',[manager])).rows[0].data.snapshot;
+assert.equal(managerCatalog.products.find(p=>p.id===montage.id).parent_product_id,tube.id);
+assert.equal(managerCatalog.depots.find(d=>d.id==='workshop').depot_type,'production');
+checks += 2;
+const team = 'a'.repeat(32), machine = 'b'.repeat(32), batch = 'c'.repeat(32);
+await asUser(admin, "select save_forage_production_team($1,'Équipe',7)",[team]);
+await asUser(admin, "select save_forage_order_machine($1,'Rouleuse','roulage','workshop',null,$2,'AAAA',null)",[machine,team]);
+await asUser(admin, "select save_forage_production_categories('roulage','{sheets}','{tubes}')");
+const configure = (uid, counts) => asUser(uid,
+  "select save_forage_tube_link('roulage','tube','sheet','general-depot',$1)",[JSON.stringify(counts)]);
+await assert.rejects(configure(manager,{[montage.id]:2}),{code:'42501'});
+await assert.rejects(configure(admin,{[montage.id]:0}),{code:'22023'});
+await assert.rejects(configure(admin,{[sheet.id]:1}),{code:'22023'});
+await configure(admin,{[montage.id]:2});
+checks += 3;
+const production = async () => (await asUser(manager,
+  'select read_forage_production($1,null) data', [manager])).rows[0].data;
+const revision = (await production()).tube_links[0].revision;
+const record = (id, tubes, scrap, link=revision) => asUser(manager,
+  'select record_forage_tube_production($1,$2,$3,$4,$5,$6)',[id,machine,link,montage.id,tubes,scrap]);
+await assert.rejects(record(batch,0,1),{code:'22023'});
+await assert.rejects(record(batch,1,-1),{code:'22023'});
+await record(batch,4,1);
+await record(batch,4,1);
+await assert.rejects(record(batch,4,2),{code:'23505'});
+checks += 3;
+const finished = await production();
+assert.deepEqual(finished.movements.map(m=>[m.product_id,m.depot_id,m.pieces]).sort(),
+  [['sheet','general-depot',-9],['tube-montage-3000','workshop',4]]);
+assert.equal(finished.orders.length,1);
+assert.equal(finished.orders[0].state,'completed');
+assert.equal(finished.orders[0].scrap_quantity,1);
+assert.equal(finished.orders[0].produced_meters,12);
+const payroll = (await asUser(worker,'select read_forage_team_payroll() data')).rows[0].data;
+assert.equal(payroll.orders[0].produced_meters,12);
+checks += 6;
+await assert.rejects(record('d'.repeat(32),2,0), {code:'23514'});
+await configure(admin,{[montage.id]:1});
+await assert.rejects(record('d'.repeat(32),1,0), /Tube link changed/);
+await record('d'.repeat(32),3,0,(await production()).tube_links[0].revision);
+assert.equal((await production()).orders.length,2);
+await asUser(admin, "select save_forage_tube_link('roulage','tube',null,null,'{}')");
+assert.deepEqual((await production()).tube_links,[]);
+checks += 4;
+
+// Empty allocations explicitly mark an operation unpaid without a fake payment.
+const status = async paid => (await asUser(worker,
+  "select get_forage_accounting_payments($1,0) data",[paid])).rows[0].data.operations;
+const savePayment = (kind,id,lines) => asUser(worker,
+  "select save_forage_accounting_payment($1,$2,1700000000000,$3)",[kind,id,JSON.stringify(lines)]);
+for (const [kind,id] of [['purchase','42'], ['sale','sale']]) {
+  assert.equal((await status(false)).find(r=>r.id===id).confirmed_unpaid,false);
+  await savePayment(kind,id,[]);
+  const unpaid = (await status(false)).find(r=>r.id===id);
+  assert.equal(unpaid.confirmed_unpaid,true);
+  assert.equal(unpaid.paid_at,null);
+  assert.equal(unpaid.allocations,null);
+  const lines = [{source:'forageZouhour',mode:'Espèces',amount:10}];
+  await savePayment(kind,id,lines);
+  assert.equal((await status(false)).some(r=>r.id===id),false);
+  assert.deepEqual((await status(true)).find(r=>r.id===id).allocations,lines);
+  await assert.rejects(savePayment(kind,id,[]), {code:'23505'});
+  checks += 7;
+}
 console.log(`Passed ${checks} database security checks and migration replay.`);
 await db.close();

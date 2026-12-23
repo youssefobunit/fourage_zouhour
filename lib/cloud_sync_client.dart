@@ -61,6 +61,13 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
   @override
   String? get accountId => _client.auth.currentUser?.id;
 
+  Future<Map<String, dynamic>> scanPurchaseReceipt(Uint8List jpeg) async {
+    final result = await _client.functions
+        .invoke('scan-purchase-receipt', body: {'image': base64Encode(jpeg)})
+        .timeout(const Duration(seconds: 55));
+    return Map<String, dynamic>.from(result.data as Map);
+  }
+
   Future<Map<String, dynamic>> readAccountingPayments({
     required bool paid,
     required int offset,
@@ -88,13 +95,22 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     );
   }
 
-  Future<String> startPhonePhoto(String purpose, {required int limit}) async =>
+  Future<String> startPhonePhoto(
+    String purpose, {
+    required int limit,
+    bool forReceipt = false,
+  }) async =>
       await _client
               .rpc(
-                limit == 1
+                forReceipt
+                    ? 'start_forage_receipt_photo'
+                    : limit == 1
                     ? 'start_forage_phone_photo'
                     : 'start_forage_phone_photo_batch',
-                params: {'p_purpose': purpose, if (limit > 1) 'p_limit': limit},
+                params: {
+                  if (!forReceipt) 'p_purpose': purpose,
+                  if (limit > 1) 'p_limit': limit,
+                },
               )
               .timeout(const Duration(seconds: 12))
           as String;
@@ -111,7 +127,9 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
               .timeout(const Duration(seconds: 12))
           as String?;
 
-  Future<({String purpose, int limit})?> inspectPhonePhoto(String id) async {
+  Future<({String purpose, int limit, bool receiptScan})?> inspectPhonePhoto(
+    String id,
+  ) async {
     try {
       final result =
           await _client
@@ -126,11 +144,14 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
           : (
               purpose: result['purpose'] as String,
               limit: result['limit'] as int,
+              receiptScan: result['receipt_scan'] == true,
             );
     } on PostgrestException catch (error) {
       if (error.code != 'PGRST202') rethrow;
       final purpose = await sendPhonePhoto(id);
-      return purpose == null ? null : (purpose: purpose, limit: 1);
+      return purpose == null
+          ? null
+          : (purpose: purpose, limit: 1, receiptScan: false);
     }
   }
 
@@ -195,6 +216,46 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     ) as Map,
   );
 
+  Future<void> saveTubeLink({
+    required String process,
+    required String tubeId,
+    required String? sheetId,
+    required String? sourceId,
+    required Map<String, int> sheetCounts,
+  }) async {
+    await _client.rpc(
+      'save_forage_tube_link',
+      params: {
+        'p_process': process,
+        'p_tube': tubeId,
+        'p_sheet': sheetId,
+        'p_source': sourceId,
+        'p_counts': sheetCounts,
+      },
+    );
+  }
+
+  Future<void> recordTubeProduction({
+    required String id,
+    required String machineId,
+    required String linkRevision,
+    required String montageId,
+    required int tubes,
+    required int scrap,
+  }) async {
+    await _client.rpc(
+      'record_forage_tube_production',
+      params: {
+        'p_id': id,
+        'p_machine': machineId,
+        'p_link_revision': linkRevision,
+        'p_montage': montageId,
+        'p_tubes': tubes,
+        'p_scrap': scrap,
+      },
+    );
+  }
+
   Future<void> changeProductionOrder(
     String id,
     String action,
@@ -244,7 +305,12 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     await _client.rpc('archive_forage_order_machine', params: {'p_id': id});
   }
 
-  Future<void> payProductionTeam(String id, String team, double amount, double rate) async {
+  Future<void> payProductionTeam(
+    String id,
+    String team,
+    double amount,
+    double rate,
+  ) async {
     await _client.rpc(
       'record_forage_team_payment_at_rate',
       params: {'p_id': id, 'p_team': team, 'p_amount': amount, 'p_rate': rate},

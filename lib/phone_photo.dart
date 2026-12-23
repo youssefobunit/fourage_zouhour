@@ -19,15 +19,22 @@ enum _PhonePhotoFallback { windowsCamera }
 Future<Uint8List?> _captureFormPhoto(
   BuildContext context,
   CloudSyncClient? cloud,
-  _PhonePhotoPurpose purpose,
-) async =>
-    (await _captureFormPhotos(context, cloud, purpose, limit: 1)).firstOrNull;
+  _PhonePhotoPurpose purpose, {
+  bool forReceipt = false,
+}) async => (await _captureFormPhotos(
+  context,
+  cloud,
+  purpose,
+  limit: 1,
+  forReceipt: forReceipt,
+)).firstOrNull;
 
 Future<List<Uint8List>> _captureFormPhotos(
   BuildContext context,
   CloudSyncClient? cloud,
   _PhonePhotoPurpose purpose, {
   required int limit,
+  bool forReceipt = false,
 }) async {
   if (!Platform.isWindows) {
     final photo = await _pickWorkshopPhoto(context, ImageSource.camera);
@@ -39,8 +46,12 @@ Future<List<Uint8List>> _captureFormPhotos(
   }
   final result = await showDialog<Object>(
     context: context,
-    builder: (_) =>
-        _PhonePhotoReceiver(cloud: cloud, purpose: purpose, limit: limit),
+    builder: (_) => _PhonePhotoReceiver(
+      cloud: cloud,
+      purpose: purpose,
+      limit: limit,
+      forReceipt: forReceipt,
+    ),
   );
   if (result == _PhonePhotoFallback.windowsCamera && context.mounted) {
     final photo = await _pickWorkshopPhoto(context, ImageSource.camera);
@@ -54,11 +65,13 @@ class _PhonePhotoReceiver extends StatefulWidget {
     required this.cloud,
     required this.purpose,
     required this.limit,
+    this.forReceipt = false,
   });
 
   final SupabaseCloudSyncClient cloud;
   final _PhonePhotoPurpose purpose;
   final int limit;
+  final bool forReceipt;
 
   @override
   State<_PhonePhotoReceiver> createState() => _PhonePhotoReceiverState();
@@ -84,6 +97,7 @@ class _PhonePhotoReceiverState extends State<_PhonePhotoReceiver> {
       final id = await cloud.startPhonePhoto(
         widget.purpose.name,
         limit: widget.limit,
+        forReceipt: widget.forReceipt,
       );
       if (!mounted) {
         unawaited(cloud.closePhonePhoto(id));
@@ -314,12 +328,14 @@ class _PhonePhotoSender extends StatefulWidget {
     required this.id,
     required this.purpose,
     required this.limit,
+    this.forReceipt = false,
   });
 
   final SupabaseCloudSyncClient cloud;
   final String id;
   final _PhonePhotoPurpose purpose;
   final int limit;
+  final bool forReceipt;
 
   @override
   State<_PhonePhotoSender> createState() => _PhonePhotoSenderState();
@@ -334,11 +350,18 @@ class _PhonePhotoSenderState extends State<_PhonePhotoSender> {
     if (_busy || (_photos.length >= widget.limit && widget.limit > 1)) return;
     setState(() => _busy = true);
     try {
-      final photo = await _pickWorkshopPhoto(context, ImageSource.camera);
+      final photo = await _pickWorkshopPhoto(
+        context,
+        ImageSource.camera,
+        forReceipt: widget.forReceipt,
+      );
       if (photo == null || !mounted) return;
-      final jpeg = await compute(_phonePhotoJpeg, photo);
+      final jpeg = widget.forReceipt
+          ? (await compute(prepareReceiptPhoto, photo)).jpeg
+          : await compute(_phonePhotoJpeg, photo);
       if (!mounted) return;
-      if (jpeg == null || jpeg.length > 120 * 1024) {
+      if (jpeg == null ||
+          jpeg.length > (widget.forReceipt ? 2 * 1024 * 1024 : 120 * 1024)) {
         return message(context, 'Impossible de lire cette photo. Reprenez-la.');
       }
       setState(() {

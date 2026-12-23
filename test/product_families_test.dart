@@ -605,6 +605,79 @@ void main() {
   });
 
   testWidgets(
+    'Excel exports company-only suppliers and internal consumption details',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(900, 1100));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      List<forage.ExcelSheetData>? saved;
+      final created = DateTime(2026, 12, 14, 11, 41);
+      final consumption = forage.StockConsumption.fromRow({
+        'id': '0123456789abcdef0123456789abcdef',
+        'product_id': 'product', 'product_name': 'LUNETTE NOIR',
+        'depot_id': 'depot', 'depot_name': 'MAGASIN 1',
+        'machine_id': null, 'machine_name': null,
+        'beneficiary': 'Atelier', 'actor_id': 'user', 'actor_name': 'Rkia',
+        'pieces': 4, 'unit': 'piece',
+        'created_at': created.millisecondsSinceEpoch,
+        'operation_date': '2026-12-12', 'photo_count': 1, 'images': '[]',
+      });
+      final otherConsumption = forage.StockConsumption.fromRow({
+        'id': 'abcdef0123456789abcdef0123456789',
+        'product_id': 'product', 'product_name': 'LUNETTE NOIR',
+        'depot_id': 'other', 'depot_name': 'ZONE 2',
+        'machine_id': 'machine', 'machine_name': 'ROULEUSE',
+        'beneficiary': null, 'actor_id': 'user', 'actor_name': 'Rkia',
+        'pieces': 2, 'unit': 'piece',
+        'created_at': created.millisecondsSinceEpoch,
+        'operation_date': null, 'photo_count': 1, 'images': '[]',
+      });
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: forage.ExcelExportDialog(
+          products: const [], categories: const [], depots: const [],
+          stockAdditions: [forage.StockAddition(
+            productId: 'product', depotId: 'depot', pieces: 10,
+            receiptNumber: '18198', quantity: 10,
+            unit: forage.InventoryUnit.piece, images: const [],
+            supplierId: 'atlas', addedAt: created,
+          )],
+          consumptions: [consumption, otherConsumption],
+          sales: const [], operations: const [], transfers: const [],
+          returns: const [], machines: const [],
+          suppliers: const [forage.Supplier(
+            id: 'atlas', name: '', company: 'ATLAS SOUDAGE',
+            contact: '', images: [],
+          )],
+          clients: const [], productName: (id) => id, depotName: (id) => id,
+          clientName: (id) => id, supplierName: (_) => '',
+          saveSheets: (sheets) async => saved = sheets,
+        )),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(CheckboxListTile, 'Achats'));
+      await tester.pumpAndSettle();
+      final consumptionOption = find.widgetWithText(CheckboxListTile, 'Consommations internes');
+      await tester.ensureVisible(consumptionOption);
+      await tester.tap(consumptionOption);
+      await tester.pumpAndSettle();
+      final depotFilter = find.widgetWithText(forage.SearchChoiceField, 'Dépôts');
+      await tester.ensureVisible(depotFilter);
+      await tester.tap(depotFilter);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(CheckboxListTile, 'MAGASIN 1'));
+      await tester.tap(find.text('Appliquer'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Créer le fichier Excel'));
+      await tester.pumpAndSettle();
+      expect(saved!.firstWhere((sheet) => sheet.name == 'Achats').rows.single[7], 'ATLAS SOUDAGE');
+      final sheet = saved!.firstWhere((sheet) => sheet.name == 'Consommations internes');
+      expect(sheet.rows.single, [
+        'CON-01234567', DateTime(2026, 12, 12), created,
+        'LUNETTE NOIR', 'MAGASIN 1', 4, 'pièce(s)', '', 'Atelier', 'Rkia',
+      ]);
+    },
+  );
+
+  testWidgets(
     'Excel applies one period and the selected partners to the exported sheets',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(900, 1100));

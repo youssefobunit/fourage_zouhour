@@ -17,16 +17,7 @@ enum _ProductionProcess {
   final String label;
 }
 
-enum _ProductionStage {
-  pending('À accepter'),
-  accepted('À prélever'),
-  pickedUp('En production'),
-  completed('Terminé'),
-  cancelled('Annulé');
-
-  const _ProductionStage(this.label);
-  final String label;
-}
+enum _ProductionStage { pending, accepted, pickedUp, completed, cancelled }
 
 InventoryUnit _productionUnit(String value) =>
     InventoryUnit.values.where((unit) => unit.name == value).firstOrNull ??
@@ -87,6 +78,8 @@ class _ProductionOrder {
   final Map _row;
 
   String get id => _row['id'] as String;
+  bool get direct => _row['tube_id'] != null;
+  int? get sheetsPerTube => _row['sheets_per_tube'] as int?;
   String get reference => 'OP-${id.substring(0, 12).toUpperCase()}';
   String get machineName => _row['machine_name'] as String;
   _ProductionProcess get process =>
@@ -163,6 +156,7 @@ class _ProductionData {
       teams = const [],
       payments = const [],
       stockDeltas = const {},
+      tubeLinks = const [],
       categoryRules = const {};
 
   factory _ProductionData.fromRow(Map<String, dynamic> row) {
@@ -201,6 +195,10 @@ class _ProductionData {
       teams: rows('teams').map(_ProductionTeam.fromRow).toList(),
       payments: rows('payments'),
       stockDeltas: stockDeltas,
+      tubeLinks: [
+        for (final link in (row['tube_links'] as List? ?? const []).cast<Map>())
+          _TubeLink.fromRow(link),
+      ],
       categoryRules: {
         for (final row
             in (row['category_rules'] as List? ?? const []).cast<Map>())
@@ -219,6 +217,7 @@ class _ProductionData {
     required this.teams,
     required this.payments,
     required this.stockDeltas,
+    required this.tubeLinks,
     required this.categoryRules,
   });
 
@@ -230,6 +229,7 @@ class _ProductionData {
   final List<_ProductionTeam> teams;
   final List<Map> payments;
   final Map<(String, String), int> stockDeltas;
+  final List<_TubeLink> tubeLinks;
   final Map<_ProductionProcess, _ProductionCategoryRules> categoryRules;
 }
 
@@ -302,7 +302,7 @@ class _ProductionSettingsFormState extends State<_ProductionSettingsForm> {
           ),
           if (categories.isEmpty)
             const Text(
-              'Créez des catégories dans le catalogue pour configurer les ordres.',
+              'Créez des catégories dans le catalogue pour configurer la production.',
             )
           else ...[
             IgnorePointer(
@@ -601,276 +601,6 @@ class _ProductionTeamFormState extends State<_ProductionTeamForm> {
   );
 }
 
-class _NewProductionOrderForm extends StatefulWidget {
-  const _NewProductionOrderForm({
-    required this.machine,
-    required this.products,
-    required this.inputCategories,
-    required this.outputCategories,
-    required this.depots,
-    required this.available,
-    required this.configureCategories,
-    required this.save,
-  });
-
-  final _ProductionMachine machine;
-  final List<Product> products;
-  final List<ProductCategory> inputCategories;
-  final List<ProductCategory> outputCategories;
-  final List<Depot> depots;
-  final int Function(String, String) available;
-  final VoidCallback configureCategories;
-  final Future<bool> Function(String, Map<String, Object?>) save;
-
-  @override
-  State<_NewProductionOrderForm> createState() =>
-      _NewProductionOrderFormState();
-}
-
-class _NewProductionOrderFormState extends State<_NewProductionOrderForm> {
-  final _id = _productionId();
-  final _quantity = TextEditingController();
-  String? _input;
-  String? _output;
-  String? _source;
-  String _inputCategory = '';
-  String _outputCategory = '';
-  bool _saving = false;
-
-  @override
-  void didUpdateWidget(_NewProductionOrderForm oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!widget.inputCategories.any(
-      (category) => category.id == _inputCategory,
-    )) {
-      _inputCategory = '';
-    }
-    if (!widget.outputCategories.any(
-      (category) => category.id == _outputCategory,
-    )) {
-      _outputCategory = '';
-    }
-    if (_input != null &&
-        !_productsIn(
-          widget.inputCategories,
-          _inputCategory,
-        ).any((product) => product.id == _input)) {
-      _input = null;
-      _source = null;
-    }
-    if (_output != null &&
-        !_productsIn(
-          widget.outputCategories,
-          _outputCategory,
-        ).any((product) => product.id == _output)) {
-      _output = null;
-    }
-  }
-
-  @override
-  void dispose() {
-    _quantity.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    if (_saving) return;
-    final source = _source;
-    final input = _input;
-    final count = int.tryParse(_quantity.text) ?? 0;
-    if (input == null || _output == null || source == null || count <= 0) {
-      return message(
-        context,
-        'Choisissez les deux produits, le dépôt de départ et la quantité.',
-      );
-    }
-    if (count > widget.available(input, source)) {
-      return message(context, 'Stock insuffisant dans le dépôt de départ.');
-    }
-    setState(() => _saving = true);
-    final saved = await widget.save(_id, {
-      'machine_id': widget.machine.id,
-      'input_id': input,
-      'output_id': _output,
-      'source_id': source,
-      'quantity': count,
-    });
-    if (!mounted) return;
-    if (saved) {
-      Navigator.pop(context);
-    } else {
-      setState(() => _saving = false);
-    }
-  }
-
-  Iterable<Product> _productsIn(
-    List<ProductCategory> categories,
-    String selected,
-  ) {
-    final members = {
-      for (final category in categories)
-        if (selected.isEmpty || category.id == selected) ...category.productIds,
-    };
-    return widget.products.where(
-      (product) => members.contains(_catalogMembershipId(product)),
-    );
-  }
-
-  Widget _categoryFilter(
-    String label,
-    List<ProductCategory> categories,
-    String selected,
-    ValueChanged<String> changed,
-  ) {
-    if (categories.length == 1) return Text(categories.single.name);
-    return LiquidSelectFormField<String>(
-      key: ValueKey((label, selected)),
-      initialValue: selected,
-      decoration: InputDecoration(labelText: label),
-      items: [
-        const DropdownMenuItem(
-          value: '',
-          child: Text('Toutes les catégories autorisées'),
-        ),
-        for (final category in categories)
-          DropdownMenuItem(value: category.id, child: Text(category.name)),
-      ],
-      onChanged: _saving ? null : (value) => changed(value ?? ''),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) => FormShell(
-    title: 'Nouvel ordre de production',
-    icon: _WorkspaceIcons.machines,
-    subtitle: widget.machine.name,
-    child: widget.inputCategories.isEmpty || widget.outputCategories.isEmpty
-        ? Column(
-            spacing: 12,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Choisissez les catégories de matières premières et de produits finis pour ${widget.machine.process.label} avant d’envoyer cet ordre.',
-              ),
-              OutlinedButton.icon(
-                onPressed: widget.configureCategories,
-                icon: const Icon(PhosphorIconsRegular.gearSix),
-                label: const Text('Configurer les catégories'),
-              ),
-            ],
-          )
-        : _orderFields(),
-  );
-
-  Widget _orderFields() {
-    final sources = widget.depots
-        .where((depot) => (depot.type ?? DepotType.stock) == DepotType.stock)
-        .toList();
-    final inputs = _productsIn(widget.inputCategories, _inputCategory)
-        .where(
-          (product) => sources.any(
-            (depot) => widget.available(product.id, depot.id) > 0,
-          ),
-        )
-        .toList();
-    final outputs = _productsIn(widget.outputCategories, _outputCategory);
-    final input = inputs.where((product) => product.id == _input).firstOrNull;
-    return Column(
-      spacing: 12,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _categoryFilter(
-          'Catégorie de matière première',
-          widget.inputCategories,
-          _inputCategory,
-          (value) {
-            if (value == _inputCategory) return;
-            setState(() {
-              _inputCategory = value;
-              _input = null;
-              _source = null;
-            });
-          },
-        ),
-        SearchChoiceField(
-          label: 'Matière première *',
-          options: _choices(
-            inputs,
-            (product) => product.id,
-            (product) => product.displayReference,
-          ),
-          selected: {?_input},
-          allowClear: false,
-          onChanged: (ids) => setState(() {
-            _input = ids.firstOrNull;
-            _source = null;
-          }),
-        ),
-        if (inputs.isEmpty)
-          const Text('Aucune matière première en stock dans ces catégories.'),
-        if (input != null)
-          LiquidSelectFormField<String>(
-            key: ValueKey(input.id),
-            initialValue: _source,
-            decoration: const InputDecoration(
-              labelText: 'Zone de prélèvement *',
-            ),
-            items: [
-              for (final depot in sources.where(
-                (depot) => widget.available(input.id, depot.id) > 0,
-              ))
-                DropdownMenuItem(
-                  value: depot.id,
-                  child: Text(
-                    '${depot.name} · ${productQuantityLabel(input, widget.available(input.id, depot.id))}',
-                  ),
-                ),
-            ],
-            onChanged: (value) => setState(() => _source = value),
-          ),
-        _ProductionNumberInput(
-          controller: _quantity,
-          label: 'Quantité à prélever *',
-          helper: input == null || _source == null
-              ? null
-              : 'Disponible : ${productQuantityLabel(input, widget.available(input.id, _source!))}',
-        ),
-        _categoryFilter(
-          'Catégorie de produit fini',
-          widget.outputCategories,
-          _outputCategory,
-          (value) {
-            if (value == _outputCategory) return;
-            setState(() {
-              _outputCategory = value;
-              _output = null;
-            });
-          },
-        ),
-        SearchChoiceField(
-          label: 'Produit fini à fabriquer *',
-          options: _choices(
-            outputs,
-            (product) => product.id,
-            (product) => product.displayReference,
-          ),
-          selected: {?_output},
-          allowClear: false,
-          onChanged: (ids) => setState(() => _output = ids.firstOrNull),
-        ),
-        if (outputs.isEmpty)
-          const Text('Aucun produit fini dans ces catégories.'),
-        FilledButton(
-          onPressed: _saving || inputs.isEmpty || outputs.isEmpty
-              ? null
-              : _save,
-          child: const Text('Envoyer l’ordre'),
-        ),
-      ],
-    );
-  }
-}
-
 class _ProductionNumberInput extends StatelessWidget {
   const _ProductionNumberInput({
     required this.controller,
@@ -1079,7 +809,8 @@ class _ProductionSection extends StatelessWidget {
     required this.user,
     required this.depotName,
     required this.edit,
-    required this.newOrder,
+    required this.linkTube,
+    required this.record,
     required this.act,
     required this.ticket,
   });
@@ -1088,7 +819,8 @@ class _ProductionSection extends StatelessWidget {
   final AppUser user;
   final String Function(String) depotName;
   final ValueChanged<_ProductionMachine> edit;
-  final ValueChanged<_ProductionMachine> newOrder;
+  final ValueChanged<_ProductionMachine> linkTube;
+  final ValueChanged<_ProductionMachine> record;
   final void Function(_ProductionOrder, String) act;
   final ValueChanged<_ProductionOrder> ticket;
 
@@ -1097,15 +829,16 @@ class _ProductionSection extends StatelessWidget {
     final orders = user.isAdmin || user.isMachineManager
         ? data.orders
         : data.orders.where((order) => order.legacyAssigneeId == user.id);
-    final active = orders.where(
-      (order) =>
-          order.stage != _ProductionStage.completed &&
-          order.stage != _ProductionStage.cancelled,
-    );
     final history = orders.where(
+      (order) => order.stage == _ProductionStage.completed,
+    );
+    // Keep a way to close work that already existed before direct entry.
+    final legacy = orders.where(
       (order) =>
-          order.stage == _ProductionStage.completed ||
-          order.stage == _ProductionStage.cancelled,
+          order.stage == _ProductionStage.pickedUp ||
+          (user.isAdmin &&
+              (order.stage == _ProductionStage.pending ||
+                  order.stage == _ProductionStage.accepted)),
     );
     return Column(
       spacing: 12,
@@ -1149,13 +882,20 @@ class _ProductionSection extends StatelessWidget {
                           '${machine.process.label} · ${depotName(machine.depotId)}',
                         ),
                         Text('Équipe : ${machine.teamName}'),
+                        if (user.canManageProductionOrders)
+                          FilledButton.icon(
+                            onPressed: () => record(machine),
+                            icon: const Icon(Icons.add_rounded),
+                            label: const Text('Saisir la production'),
+                          ),
                         if (user.isAdmin)
                           Wrap(
                             spacing: 7,
                             children: [
-                              FilledButton(
-                                onPressed: () => newOrder(machine),
-                                child: const Text('Nouvel ordre'),
+                              OutlinedButton.icon(
+                                onPressed: () => linkTube(machine),
+                                icon: const Icon(Icons.link_rounded),
+                                label: const Text('Lier une tôle'),
                               ),
                               IconButton(
                                 onPressed: () => edit(machine),
@@ -1170,37 +910,55 @@ class _ProductionSection extends StatelessWidget {
                 ),
             ],
           ),
-        if (active.isNotEmpty) ...[
-          const Text(
-            'Ordres de production',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+        if (data.machines.isEmpty && user.isMachineManager)
+          const Text('Aucune machine configurée.'),
+        if (legacy.isNotEmpty)
+          Glass(
+            child: ExpansionTile(
+              title: const Text('Anciennes productions à clôturer'),
+              children: [
+                for (final order in legacy)
+                  ListTile(
+                    title: Text(order.machineName),
+                    subtitle: Text(
+                      '${order.outputName} · ${order.inputName} · ${order.inputQuantity}',
+                    ),
+                    trailing: order.stage == _ProductionStage.pickedUp
+                        ? user.canManageProductionOrders ||
+                                  (order.legacyAssigneeId == user.id &&
+                                      user.canWritePage(AppPage.machines))
+                              ? TextButton(
+                                  onPressed: () => act(order, 'finish'),
+                                  child: const Text('Terminer'),
+                                )
+                              : null
+                        : TextButton(
+                            onPressed: () => act(order, 'cancel'),
+                            child: const Text('Annuler'),
+                          ),
+                  ),
+              ],
+            ),
           ),
-          for (final order in active)
-            _ProductionOrderCard(order: order, user: user, act: act),
-        ],
-        if (active.isEmpty && user.isMachineManager)
-          const Text('Aucun ordre de production en cours.'),
         if (history.isNotEmpty)
           Glass(
             child: ExpansionTile(
-              title: const Text('Historique des ordres'),
+              title: const Text('Historique de production'),
               children: [
                 for (final order in history)
                   ListTile(
                     title: Text('${order.reference} · ${order.machineName}'),
                     subtitle: Text(
-                      '${order.outputName} · ${order.stage.label} · ${dateText(order.finished ?? order.created)}',
+                      order.direct
+                          ? '${order.outputName} · ${order.outputQuantity} tube(s) · ${order.scrapQuantity} déchet(s)\n${dateText(order.finished ?? order.created)}'
+                          : '${order.outputName} · ${dateText(order.finished ?? order.created)}',
                     ),
-                    trailing: order.stage == _ProductionStage.completed
-                        ? IconButton(
-                            onPressed: () => ticket(order),
-                            tooltip: 'Ticket de production',
-                            icon: const Icon(Icons.receipt_long_outlined),
-                          )
-                        : null,
-                    onTap: order.stage == _ProductionStage.completed
-                        ? () => ticket(order)
-                        : null,
+                    trailing: IconButton(
+                      onPressed: () => ticket(order),
+                      tooltip: 'Ticket de production',
+                      icon: const Icon(Icons.receipt_long_outlined),
+                    ),
+                    onTap: () => ticket(order),
                   ),
               ],
             ),
@@ -1208,77 +966,6 @@ class _ProductionSection extends StatelessWidget {
       ],
     );
   }
-}
-
-class _ProductionOrderCard extends StatelessWidget {
-  const _ProductionOrderCard({
-    required this.order,
-    required this.user,
-    required this.act,
-  });
-
-  final _ProductionOrder order;
-  final AppUser user;
-  final void Function(_ProductionOrder, String) act;
-
-  @override
-  Widget build(BuildContext context) => Glass(
-    padding: const EdgeInsets.all(14),
-    child: Column(
-      spacing: 6,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          '${order.reference} · ${order.machineName} · ${order.stage.label}',
-          style: const TextStyle(fontWeight: FontWeight.w900),
-        ),
-        Text(
-          '${order.inputName} · ${_productionQuantity(order.inputQuantity, order.inputUnit)}',
-        ),
-        Text(
-          '${order.sourceName} → ${order.productionDepotName} · ${order.outputName}',
-        ),
-        Text('Équipe : ${order.teamName}'),
-        if (order.legacyAssigneeName case final name?)
-          Text('Responsable initial : $name'),
-        if (order.accepted case final date?)
-          Text('Accepté : ${_productionStepLabel(date, order.acceptedBy)}'),
-        if (order.pickedUp case final date?)
-          Text('Prélevé : ${_productionStepLabel(date, order.pickedUpBy)}'),
-        Wrap(
-          spacing: 8,
-          children: [
-            if (user.canManageProductionOrders ||
-                (order.legacyAssigneeId == user.id &&
-                    (user.isAdmin || user.isOperator) &&
-                    user.canWritePage(AppPage.machines)))
-              switch (order.stage) {
-                _ProductionStage.pending => FilledButton(
-                  onPressed: () => act(order, 'accept'),
-                  child: const Text('Accepter'),
-                ),
-                _ProductionStage.accepted => FilledButton(
-                  onPressed: () => act(order, 'pickup'),
-                  child: const Text('Confirmer le prélèvement'),
-                ),
-                _ProductionStage.pickedUp => FilledButton(
-                  onPressed: () => act(order, 'finish'),
-                  child: const Text('Terminer la production'),
-                ),
-                _ => const SizedBox.shrink(),
-              },
-            if (user.isAdmin &&
-                (order.stage == _ProductionStage.pending ||
-                    order.stage == _ProductionStage.accepted))
-              TextButton(
-                onPressed: () => act(order, 'cancel'),
-                child: const Text('Annuler l’ordre'),
-              ),
-          ],
-        ),
-      ],
-    ),
-  );
 }
 
 class _ProductionAtDepot extends StatelessWidget {

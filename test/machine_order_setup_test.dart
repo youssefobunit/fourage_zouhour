@@ -175,17 +175,13 @@ void main() {
       final cloud = _ProductionCloud();
       await _openMachines(tester, _Workshop(cloudSync: cloud));
 
-      final newOrder = find.widgetWithText(FilledButton, 'Nouvel ordre');
-      expect(find.widgetWithText(OutlinedButton, 'Paramètres'), findsOneWidget);
-      await tester.ensureVisible(newOrder);
-      await tester.tap(newOrder);
+      expect(find.text('Nouvel ordre'), findsNothing);
+      expect(find.text('Saisir la production'), findsNothing);
+      final link = find.widgetWithText(OutlinedButton, 'Lier une tôle');
+      await tester.ensureVisible(link);
+      await tester.tap(link);
       await tester.pumpAndSettle();
-      final orderForm = find.text('Nouvel ordre de production');
       final settings = find.text('Paramètres de production');
-      expect(orderForm, findsOneWidget);
-      expect(settings, findsNothing);
-      expect(find.text('Envoyer l’ordre'), findsNothing);
-
       await tester.tap(
         find.widgetWithText(OutlinedButton, 'Configurer les catégories'),
       );
@@ -219,43 +215,111 @@ void main() {
 
       Navigator.of(tester.element(settings)).pop();
       await tester.pumpAndSettle();
-      expect(orderForm, findsOneWidget);
-      expect(find.text('Configurer les catégories'), findsNothing);
-
-      await tester.tap(
-        find.widgetWithText(SearchChoiceField, 'Matière première *'),
-      );
+      await tester.tap(find.widgetWithText(SearchChoiceField, 'Tube *'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tube rond'), findsOneWidget);
+      expect(find.text('Tôle perforée'), findsNothing);
+      expect(find.text('Vis hors production'), findsNothing);
+      await tester.tap(find.text('Tube rond'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(SearchChoiceField, 'Tôle *'));
       await tester.pumpAndSettle();
       expect(find.text('Tôle brute'), findsOneWidget);
       expect(find.text('Tôle perforée'), findsOneWidget);
-      expect(find.text('Tube rond'), findsNothing);
       expect(find.text('Vis hors production'), findsNothing);
       await tester.tap(find.text('Tôle brute'));
       await tester.pumpAndSettle();
-
-      final finished = find.widgetWithText(
-        SearchChoiceField,
-        'Produit fini à fabriquer *',
+      await tester.tap(
+        find.widgetWithText(SearchChoiceField, 'Dépôt des tôles *'),
       );
-      await tester.ensureVisible(finished);
-      await tester.tap(finished);
       await tester.pumpAndSettle();
-      expect(find.text('Tube rond'), findsOneWidget);
-      expect(
-        find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.text('Tôle perforée'),
-        ),
-        findsNothing,
-      );
-      expect(find.text('Vis hors production'), findsNothing);
+      expect(find.text('Atelier'), findsNothing);
+      await tester.tap(find.text('Magasin'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tôles par tube · 3 m *'), findsOneWidget);
+      await tester.tap(find.text('Enregistrer la liaison'));
+      await tester.pumpAndSettle();
+      expect(cloud.links.single, _tubeLink);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('manager records tubes and whole-sheet scrap in one step', (
+    tester,
+  ) async {
+    final cloud = _ProductionCloud()..links.add(_tubeLink);
+    await _openMachines(tester, _Workshop(cloudSync: cloud), manager: true);
+    expect(find.textContaining('ordre'), findsNothing);
+    expect(find.text('Lier une tôle'), findsNothing);
+    await tester.tap(find.text('Saisir la production'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNWidgets(2));
+    expect(find.text('1 déchet = 1 tôle'), findsOneWidget);
+    await tester.tap(find.widgetWithText(SearchChoiceField, 'Tube *'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tube rond'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(LiquidSelectFormField<String>, 'Montage *'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3 m'));
+    await tester.pumpAndSettle();
+    final submit = find.widgetWithText(
+      FilledButton,
+      'Enregistrer la production',
+    );
+    final quantity = find.widgetWithText(TextField, 'Nombre de tubes *');
+    await tester.enterText(quantity, '3');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Quantité de déchets *'),
+      '1',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Stock insuffisant'), findsOneWidget);
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    await tester.enterText(quantity, '2');
+    await tester.pumpAndSettle();
+    expect(find.text('2 × 2 + 1 = 5 tôle(s) à déduire'), findsOneWidget);
+    await tester.ensureVisible(submit);
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    expect(cloud.recorded, ('rolling', 'revision', 'tube-montage-3000', 2, 1));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('read-only manager cannot submit production', (tester) async {
+    final cloud = _ProductionCloud()..links.add(_tubeLink);
+    await _openMachines(
+      tester,
+      _Workshop(cloudSync: cloud),
+      manager: true,
+      readOnly: true,
+    );
+    expect(find.text('Rouleuse'), findsOneWidget);
+    expect(find.text('Saisir la production'), findsNothing);
+    expect(find.text('Lier une tôle'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }
 
-Future<void> _openMachines(WidgetTester tester, _Workshop database) async {
+const _tubeLink = {
+  'process': 'roulage',
+  'tube_id': 'tube',
+  'sheet_id': 'sheet',
+  'source_id': 'stock',
+  'sheet_counts': {'tube-montage-3000': 2},
+  'revision': 'revision',
+};
+
+Future<void> _openMachines(
+  WidgetTester tester,
+  _Workshop database, {
+  bool manager = false,
+  bool readOnly = false,
+}) async {
   await tester.binding.setSurfaceSize(const Size(390, 900));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   final admin = AppUser(
@@ -263,7 +327,9 @@ Future<void> _openMachines(WidgetTester tester, _Workshop database) async {
     username: 'admin',
     fullName: 'Administrateur',
     password: '',
-    role: UserRole.admin,
+    role: manager ? UserRole.machineManager : UserRole.admin,
+    allowedPages: manager ? {AppPage.machines} : null,
+    writablePages: readOnly ? {} : null,
   );
   await tester.pumpWidget(
     MaterialApp(
@@ -280,6 +346,7 @@ Future<void> _openMachines(WidgetTester tester, _Workshop database) async {
     ),
   );
   await tester.pumpAndSettle();
+  if (manager) return;
   await tester.tap(
     find.descendant(
       of: find.byType(MobileGlassNavigation),
@@ -309,11 +376,26 @@ class _Workshop extends AppDatabase {
           lengthMeters: 2,
           lengthUnit: LengthUnit.meter,
           thickness: 1,
-          kind: ProductKind.standard,
+          kind: id == 'tube' ? ProductKind.manufactured : ProductKind.standard,
+          catalogType: id == 'tube' ? CatalogProductType.trsTube : null,
           initialStock: 5,
           initialDepotId: 'stock',
           material: MaterialType.steel,
         ),
+      const Product(
+        id: 'tube-montage-3000',
+        parentProductId: 'tube',
+        name: 'Tube rond · Montage 3 m',
+        width: 3,
+        lengthMeters: 2,
+        lengthUnit: LengthUnit.meter,
+        thickness: 1,
+        kind: ProductKind.manufactured,
+        catalogType: CatalogProductType.trsTube,
+        initialStock: 0,
+        initialDepotId: 'production',
+        material: MaterialType.trs,
+      ),
     ],
     depots: const [
       Depot(id: 'stock', name: 'Magasin', type: DepotType.stock),
@@ -355,6 +437,38 @@ class _ProductionCloud extends SupabaseCloudSyncClient {
   _ProductionCloud() : super(_UnusedSupabase());
 
   final rules = <Map<String, Object?>>[];
+  final links = <Map<String, Object?>>[];
+  (String, String, String, int, int)? recorded;
+
+  @override
+  Future<void> saveTubeLink({
+    required String process,
+    required String tubeId,
+    required String? sheetId,
+    required String? sourceId,
+    required Map<String, int> sheetCounts,
+  }) async {
+    links.add({
+      'process': process,
+      'tube_id': tubeId,
+      'sheet_id': sheetId,
+      'source_id': sourceId,
+      'sheet_counts': sheetCounts,
+      'revision': 'revision',
+    });
+  }
+
+  @override
+  Future<void> recordTubeProduction({
+    required String id,
+    required String machineId,
+    required String linkRevision,
+    required String montageId,
+    required int tubes,
+    required int scrap,
+  }) async {
+    recorded = (machineId, linkRevision, montageId, tubes, scrap);
+  }
 
   @override
   String get accountId => 'admin';
@@ -381,6 +495,7 @@ class _ProductionCloud extends SupabaseCloudSyncClient {
     'movements': [],
     'payments': [],
     'category_rules': [...rules],
+    'tube_links': [...links],
   };
 
   @override
