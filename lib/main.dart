@@ -1556,69 +1556,6 @@ extension TransportChargeLabel on TransportCharge {
   };
 }
 
-class Competitor {
-  const Competitor({required this.id, required this.name});
-  final String id;
-  final String name;
-}
-
-enum PaymentSource { forageZouhour, sousseUrban, competitor }
-
-extension PaymentSourceLabel on PaymentSource {
-  String get label => switch (this) {
-    PaymentSource.forageZouhour => 'Forage Zouhour',
-    PaymentSource.sousseUrban => 'Sousse Urban',
-    PaymentSource.competitor => 'Compétiteur',
-  };
-}
-
-/// A payment line is intentionally independent so an operation can be paid
-/// by several company accounts and/or several competitors.
-class PaymentAllocation {
-  const PaymentAllocation({
-    required this.source,
-    required this.mode,
-    required this.amount,
-    this.competitorId,
-  });
-  final PaymentSource source;
-  final String? competitorId;
-  final String mode;
-  final double amount;
-}
-
-/// Persisted payment line linked to one purchase or one sale.
-class TransactionPayment {
-  const TransactionPayment({
-    required this.id,
-    required this.source,
-    required this.mode,
-    required this.amount,
-    required this.createdAt,
-    this.saleId,
-    this.stockAdditionId,
-    this.competitorId,
-  });
-  final String id;
-  final String? saleId;
-  final int? stockAdditionId;
-  final PaymentSource source;
-  final String? competitorId;
-  final String mode;
-  final double amount;
-  final DateTime createdAt;
-}
-
-class PaymentEntryResult {
-  const PaymentEntryResult({
-    required this.allocations,
-    required this.newCompetitors,
-  });
-  bool get paid => allocations.isNotEmpty;
-  final List<PaymentAllocation> allocations;
-  final List<Competitor> newCompetitors;
-}
-
 class Sale {
   const Sale({
     required this.id,
@@ -1633,7 +1570,6 @@ class Sale {
     this.operationDate,
     this.draft = true,
     this.transportCharge = TransportCharge.none,
-    this.payments = const [],
   });
   final String id;
   final String productId;
@@ -1647,7 +1583,6 @@ class Sale {
   final DateTime? operationDate;
   final bool draft;
   final TransportCharge transportCharge;
-  final List<PaymentAllocation> payments;
 }
 
 /// A depot-to-depot movement has no effect on stock until it is approved.
@@ -2314,8 +2249,6 @@ class WorkshopData {
     required this.stockAdditions,
     required this.suppliers,
     required this.clients,
-    required this.competitors,
-    required this.transactionPayments,
     required this.sales,
     required this.stockTransfers,
     this.stockConsumptions = const [],
@@ -2333,8 +2266,6 @@ class WorkshopData {
   final List<StockAddition> stockAdditions;
   final List<Supplier> suppliers;
   final List<Client> clients;
-  final List<Competitor> competitors;
-  final List<TransactionPayment> transactionPayments;
   final List<Sale> sales;
   final List<StockTransfer> stockTransfers;
   final List<StockConsumption> stockConsumptions;
@@ -2350,12 +2281,12 @@ class AppDatabase {
   static const _generalDepotId = 'general-depot';
   static const _backupFormat = 'forage-zouhour-backup';
   static const _encryptedBackupFormat = 'forage-zouhour-encrypted-backup';
-  static const _backupVersion = 9;
+  static const _backupVersion = 10;
   static const _maximumFailedLogins = 5;
   static const _lockoutDuration = Duration(minutes: 15);
   // Explicit unpaid confirmations stay local. Cloud accounting uses a
   // separate ledger and must never be replaced by a workshop sync.
-  static const _backupTables = [..._syncTables, 'unpaid_operations'];
+  static const _backupTables = [..._syncTables, 'operation_payment_statuses'];
   static const _syncTables = [
     'products',
     'categories',
@@ -2389,7 +2320,7 @@ class AppDatabase {
   Future<Database> _open() async {
     final database = await openDatabase(
       _databasePath ?? join(await getDatabasesPath(), _databaseName),
-      version: 49,
+      version: 50,
       onCreate: (database, version) async {
         await database.execute(
           "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL, full_name TEXT NOT NULL, admin INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'accountant', roles TEXT NOT NULL DEFAULT '[\"accountant\"]', allowed_pages TEXT NOT NULL DEFAULT '[]', writable_pages TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', leave_until INTEGER, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, is_private_owner INTEGER NOT NULL DEFAULT 0)",
@@ -2423,7 +2354,7 @@ class AppDatabase {
         await _addProductionRoles(database);
         await _addCatalogProductMetadata(database);
         await _createPaymentTables(database);
-        await _createUnpaidTable(database);
+        await _createOperationPaymentStatuses(database);
         await _createStockTransfersTable(database);
         await _createSaleReturnsTable(database);
         await _createStockConsumptions(database);
@@ -2817,12 +2748,21 @@ class AppDatabase {
             whereArgs: [UserRole.operator.name],
           );
         }
-        if (oldVersion < 48) await _createUnpaidTable(database);
         if (oldVersion >= 41 && oldVersion < 49) {
           await _expandStockConsumptionPhotoLimit(database);
         }
         if (oldVersion < 49) {
           await _setWorkshopSyncSetting(database, 'cloud_sync_revision', null);
+        }
+        if (oldVersion < 50) {
+          await _createOperationPaymentStatuses(database);
+          if (oldVersion >= 48) {
+            await database.execute('''
+              INSERT INTO operation_payment_statuses (kind, operation_id, created_at, paid)
+              SELECT kind, operation_id, created_at, 0 FROM unpaid_operations
+            ''');
+            await database.execute('DROP TABLE unpaid_operations');
+          }
         }
       },
     );
@@ -2958,13 +2898,12 @@ class AppDatabase {
     );
   }
 
-  // Unpaid confirmations are local only when there is no Supabase account.
-  Future<void> _createUnpaidTable(
-    DatabaseExecutor database,
-  ) => database.execute(
-    'CREATE TABLE IF NOT EXISTS unpaid_operations (kind TEXT NOT NULL, operation_id TEXT NOT NULL, '
-    'created_at INTEGER NOT NULL, PRIMARY KEY(kind, operation_id, created_at))',
-  );
+  Future<void> _createOperationPaymentStatuses(DatabaseExecutor database) =>
+      database.execute(
+        'CREATE TABLE IF NOT EXISTS operation_payment_statuses (kind TEXT NOT NULL, operation_id TEXT NOT NULL, '
+        'created_at INTEGER NOT NULL, paid INTEGER NOT NULL CHECK (paid IN (0, 1)), '
+        'PRIMARY KEY(kind, operation_id, created_at))',
+      );
 
   Future<void> _createPaymentTables(DatabaseExecutor database) async {
     await database.execute(
@@ -3068,14 +3007,6 @@ class AppDatabase {
       'clients',
       orderBy: 'name, company',
     )).map(_clientFromRow).toList();
-    final competitors = (await database.query(
-      'competitors',
-      orderBy: 'name',
-    )).map(_competitorFromRow).toList();
-    final transactionPayments = (await database.query(
-      'transaction_payments',
-      orderBy: 'created_at DESC',
-    )).map(_transactionPaymentFromRow).toList();
     final sales = (await database.query(
       'sales',
       orderBy: 'created_at DESC',
@@ -3109,8 +3040,6 @@ class AppDatabase {
       stockAdditions: stockAdditions,
       suppliers: suppliers,
       clients: clients,
-      competitors: competitors,
-      transactionPayments: transactionPayments,
       sales: sales,
       stockTransfers: stockTransfers,
       stockConsumptions: stockConsumptions,
@@ -3264,6 +3193,17 @@ class AppDatabase {
     final restoredTables = <String, List<Map<String, Object?>>>{};
     for (final table in _backupTables) {
       final rawRows = rawTables[table];
+      final legacyUnpaid =
+          table == 'operation_payment_statuses' && rawRows == null
+          ? rawTables['unpaid_operations']
+          : null;
+      if (legacyUnpaid is List) {
+        restoredTables[table] = [
+          for (final row in _decodeBackupRows(table, legacyUnpaid))
+            {...row, 'paid': 0},
+        ];
+        continue;
+      }
       if (rawRows == null &&
           const {
             'suppliers',
@@ -3271,7 +3211,7 @@ class AppDatabase {
             'sales',
             'competitors',
             'transaction_payments',
-            'unpaid_operations',
+            'operation_payment_statuses',
             'stock_transfers',
             'sale_returns',
             _consumptionTable,
@@ -3958,37 +3898,6 @@ class AppDatabase {
     await (await _database).delete('clients', where: 'id = ?', whereArgs: [id]);
   }
 
-  Future<void> insertCompetitor(Competitor competitor) async =>
-      (await _database).insert('competitors', _competitorToRow(competitor));
-  Future<void> insertTransactionPayments({
-    String? saleId,
-    int? stockAdditionId,
-    required List<PaymentAllocation> allocations,
-  }) async {
-    if (allocations.isEmpty) return;
-    final database = await _database;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final batch = database.batch();
-    for (final allocation in allocations) {
-      batch.insert('transaction_payments', {
-        'id': '$now-${Random.secure().nextInt(1 << 32)}',
-        'sale_id': saleId,
-        'stock_addition_id': stockAdditionId,
-        'source': allocation.source.name,
-        'competitor_id': allocation.competitorId,
-        'payment_mode': allocation.mode,
-        'amount': allocation.amount,
-        'created_at': now,
-      });
-    }
-    await batch.commit(noResult: true);
-  }
-
-  Future<List<TransactionPayment>> loadTransactionPayments() async =>
-      (await (await _database).query(
-        'transaction_payments',
-        orderBy: 'created_at DESC',
-      )).map(_transactionPaymentFromRow).toList();
   Future<void> insertSale(Sale sale) async =>
       (await _database).insert('sales', _saleToRow(sale));
   Future<void> insertSaleReturn(SaleReturn saleReturn) async =>
@@ -4064,7 +3973,6 @@ class AppDatabase {
       operationDate: addition.operationDate,
       draft: addition.draft,
       transportCharge: addition.transportCharge,
-      payments: addition.payments,
     );
   }
 
@@ -4571,26 +4479,6 @@ class AppDatabase {
     ice: row['ice'] as String? ?? '',
     images: _imagesFromJson(row['images'] as String? ?? '[]'),
   );
-  Map<String, Object?> _competitorToRow(Competitor competitor) => {
-    'id': competitor.id,
-    'name': competitor.name,
-  };
-  Competitor _competitorFromRow(Map<String, Object?> row) =>
-      Competitor(id: row['id'] as String, name: row['name'] as String);
-  TransactionPayment _transactionPaymentFromRow(Map<String, Object?> row) =>
-      TransactionPayment(
-        id: row['id'] as String,
-        saleId: row['sale_id'] as String?,
-        stockAdditionId: row['stock_addition_id'] as int?,
-        source: PaymentSource.values.byName(row['source'] as String),
-        competitorId: row['competitor_id'] as String?,
-        mode: row['payment_mode'] as String,
-        amount: (row['amount'] as num).toDouble(),
-        createdAt: DateTime.fromMillisecondsSinceEpoch(
-          row['created_at'] as int,
-        ),
-      );
-
   Map<String, Object?> _saleToRow(Sale sale) => {
     'id': sale.id,
     'product_id': sale.productId,
@@ -6245,8 +6133,6 @@ class _ForageHomeState extends State<ForageHome> {
   var stockAdditions = <StockAddition>[];
   var suppliers = <Supplier>[];
   var clients = <Client>[];
-  var competitors = <Competitor>[];
-  var transactionPayments = <TransactionPayment>[];
   var sales = <Sale>[];
   var stockTransfers = <StockTransfer>[];
   var stockConsumptions = <StockConsumption>[];
@@ -6513,8 +6399,6 @@ class _ForageHomeState extends State<ForageHome> {
         stockAdditions = data.stockAdditions;
         suppliers = data.suppliers;
         clients = data.clients;
-        competitors = data.competitors;
-        transactionPayments = data.transactionPayments;
         sales = data.sales;
         stockTransfers = data.stockTransfers;
         stockConsumptions = data.stockConsumptions;
@@ -7549,7 +7433,7 @@ class _ForageHomeState extends State<ForageHome> {
     );
   }
 
-  void openTransactionPayments() {
+  void openPaymentStatuses() {
     if (!widget.user.isAdmin) return;
     Navigator.push<void>(
       context,
@@ -9114,7 +8998,7 @@ class _ForageHomeState extends State<ForageHome> {
             : null,
         onOpenDepots: () => _openDepots(context),
         onOpenRecords: openStockRecords,
-        onOpenPayments: openTransactionPayments,
+        onOpenPayments: widget.user.isAdmin ? openPaymentStatuses : null,
         onOpenPartners: _openStockPartners,
       ),
       _machinesPage(context, visibleOperations),
@@ -9462,10 +9346,10 @@ class _ForageHomeState extends State<ForageHome> {
           () => _openBackups(context),
         ),
         target(
-          'Paiements',
-          'payments | المدفوعات',
+          'Suivi des règlements',
+          'payments payé non payé | المدفوعات',
           _WorkspaceIcons.payments,
-          openTransactionPayments,
+          openPaymentStatuses,
         ),
       ],
       // Common actions are indexed as well as the pages themselves so the
@@ -13315,7 +13199,6 @@ class StockAddition {
     this.operationDate,
     this.draft = true,
     this.transportCharge = TransportCharge.none,
-    this.payments = const [],
   });
   final int? id;
   final String productId;
@@ -13334,7 +13217,6 @@ class StockAddition {
   final DateTime? operationDate;
   final bool draft;
   final TransportCharge transportCharge;
-  final List<PaymentAllocation> payments;
 }
 
 class AnalyticsPage extends StatelessWidget {
@@ -13945,7 +13827,7 @@ class StockPage extends StatelessWidget {
   final VoidCallback onSale;
   final VoidCallback onOpenDepots;
   final VoidCallback onOpenRecords;
-  final VoidCallback onOpenPayments;
+  final VoidCallback? onOpenPayments;
   final VoidCallback? onOpenPartners;
   final VoidCallback? onConsume;
   final VoidCallback? onCompleteCaptures;
@@ -14099,13 +13981,15 @@ class StockPage extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          _StockSecondaryAction(
-            icon: _WorkspaceIcons.payments,
-            label: 'Paiements',
-            color: Theme.of(context).colorScheme.primary,
-            onTap: onOpenPayments,
-          ),
+          if (onOpenPayments case final openPaymentStatuses?) ...[
+            const SizedBox(height: 12),
+            _StockSecondaryAction(
+              icon: _WorkspaceIcons.payments,
+              label: 'Suivi des règlements',
+              color: Theme.of(context).colorScheme.primary,
+              onTap: openPaymentStatuses,
+            ),
+          ],
           if (onOpenPartners case final openPartners?) ...[
             const SizedBox(height: 12),
             _StockSecondaryAction(
@@ -14174,449 +14058,6 @@ class StockPage extends StatelessWidget {
       ),
     );
   }
-}
-
-class TransactionPaymentsPage extends StatefulWidget {
-  const TransactionPaymentsPage({
-    super.key,
-    required this.payments,
-    required this.sales,
-    required this.purchases,
-    required this.products,
-    required this.clients,
-    required this.suppliers,
-    required this.competitors,
-    required this.depotName,
-    this.onOpenAttachments,
-  });
-  final OpenTransactionPhotos? onOpenAttachments;
-  final List<TransactionPayment> payments;
-  final List<Sale> sales;
-  final List<StockAddition> purchases;
-  final List<Product> products;
-  final List<Client> clients;
-  final List<Supplier> suppliers;
-  final List<Competitor> competitors;
-  final String Function(String id) depotName;
-
-  @override
-  State<TransactionPaymentsPage> createState() =>
-      _TransactionPaymentsPageState();
-}
-
-class _TransactionPaymentsPageState extends State<TransactionPaymentsPage> {
-  PaymentSource? selectedSource;
-  var showSales = true;
-
-  double totalFor(PaymentSource source) => widget.payments
-      .where((payment) => payment.source == source)
-      .fold(0, (total, payment) => total + payment.amount);
-
-  Sale? saleFor(String? id) {
-    for (final sale in widget.sales) {
-      if (sale.id == id) return sale;
-    }
-    return null;
-  }
-
-  StockAddition? purchaseFor(int? id) {
-    for (final purchase in widget.purchases) {
-      if (purchase.id == id) return purchase;
-    }
-    return null;
-  }
-
-  Product? productFor(String id) {
-    for (final product in widget.products) {
-      if (product.id == id) return product;
-    }
-    return null;
-  }
-
-  String clientName(String id) {
-    for (final client in widget.clients) {
-      if (client.id == id) {
-        return client.company.isEmpty ? client.name : client.company;
-      }
-    }
-    return 'Client inconnu';
-  }
-
-  String supplierName(String? id) {
-    for (final supplier in widget.suppliers) {
-      if (supplier.id == id) {
-        return supplier.company.isEmpty ? supplier.name : supplier.company;
-      }
-    }
-    return 'Fournisseur inconnu';
-  }
-
-  String competitorName(String? id) {
-    for (final competitor in widget.competitors) {
-      if (competitor.id == id) return competitor.name;
-    }
-    return 'Compétiteur';
-  }
-
-  void showDetails(TransactionPayment payment) {
-    final sale = saleFor(payment.saleId);
-    final purchase = purchaseFor(payment.stockAdditionId);
-    final bool isSale;
-    final String productId;
-    final String partner;
-    final String depotId;
-    final double quantity;
-    final InventoryUnit unit;
-    final TransportCharge transport;
-    final DateTime date;
-    final DateTime? operationDate;
-    final bool draft;
-    final String? receiptNumber;
-    if (sale != null) {
-      isSale = true;
-      productId = sale.productId;
-      partner = clientName(sale.clientId);
-      depotId = sale.depotId;
-      quantity = sale.quantity;
-      unit = sale.unit;
-      transport = sale.transportCharge;
-      date = sale.createdAt;
-      operationDate = sale.operationDate;
-      draft = sale.draft;
-      receiptNumber = null;
-    } else if (purchase != null) {
-      isSale = false;
-      productId = purchase.productId;
-      partner = supplierName(purchase.supplierId);
-      depotId = purchase.depotId;
-      quantity = purchase.quantity;
-      unit = purchase.unit;
-      transport = purchase.transportCharge;
-      date = purchase.addedAt;
-      operationDate = purchase.operationDate;
-      draft = purchase.draft;
-      receiptNumber = purchase.receiptNumber;
-    } else {
-      return;
-    }
-    final product = productFor(productId);
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(isSale ? 'Détails de la vente' : 'Détails de l’achat'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _PaymentDetail(
-                label: 'Produit',
-                value: product?.displayReference ?? 'Produit supprimé',
-              ),
-              _PaymentDetail(
-                label: isSale ? 'Client' : 'Fournisseur',
-                value: partner,
-              ),
-              _PaymentDetail(label: 'Dépôt', value: widget.depotName(depotId)),
-              _PaymentDetail(
-                label: 'Quantité',
-                value: formatQuantity(quantity, unit),
-              ),
-              _PaymentDetail(label: 'Transport', value: transport.label),
-              _PaymentDetail(
-                label: 'Date de l’opération',
-                value: _operationDayText(operationDate),
-              ),
-              _PaymentDetail(label: 'Date de création', value: dateText(date)),
-              _PaymentDetail(
-                label: 'Statut',
-                value: draft ? 'Brouillon à valider' : 'Validé',
-              ),
-              if (!isSale)
-                _PaymentDetail(
-                  label: 'N° de bon',
-                  value: receiptNumber == null || receiptNumber.isEmpty
-                      ? 'Non renseigné'
-                      : receiptNumber,
-                ),
-              if (widget.onOpenAttachments case final open?)
-                OutlinedButton.icon(
-                  onPressed: () => open(
-                    context,
-                    isSale,
-                    sale?.id ?? purchase?.id?.toString(),
-                    sale?.images ?? purchase?.images ?? const [],
-                  ),
-                  icon: const Icon(PhosphorIconsRegular.images),
-                  label: const Text('Photos jointes'),
-                ),
-              _PaymentDetail(
-                label: 'Source de paiement',
-                value: payment.source.label,
-              ),
-              if (payment.source == PaymentSource.competitor)
-                _PaymentDetail(
-                  label: 'Compétiteur',
-                  value: competitorName(payment.competitorId),
-                ),
-              _PaymentDetail(label: 'Mode de paiement', value: payment.mode),
-              _PaymentDetail(
-                label: 'Montant',
-                value: '${formatNumber(payment.amount)} DH',
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Fermer'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final visible = selectedSource == null
-        ? const <TransactionPayment>[]
-        : widget.payments
-              .where(
-                (payment) =>
-                    payment.source == selectedSource &&
-                    (showSales
-                        ? payment.saleId != null
-                        : payment.stockAdditionId != null),
-              )
-              .toList();
-    return FormShell(
-      title: selectedSource == null ? 'Paiements' : selectedSource!.label,
-      icon: _WorkspaceIcons.payments,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (selectedSource == null) ...[
-            Text(
-              'Montants enregistrés par source de paiement.',
-              style: TextStyle(color: _atelierMuted(context)),
-            ),
-            const SizedBox(height: 16),
-            ...PaymentSource.values.map(
-              (source) => Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: _PaymentSourceCard(
-                  source: source,
-                  total: totalFor(source),
-                  onTap: () => setState(() => selectedSource = source),
-                ),
-              ),
-            ),
-          ] else ...[
-            TextButton.icon(
-              onPressed: () => setState(() => selectedSource = null),
-              icon: const Icon(Icons.arrow_back_rounded),
-              label: const Text('Toutes les sources'),
-            ),
-            const SizedBox(height: 4),
-            Glass(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  Icon(
-                    _WorkspaceIcons.payments,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      'Total : ${formatNumber(totalFor(selectedSource!))} DH',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w900,
-                        fontSize: 18,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-            SegmentedButton<bool>(
-              segments: const [
-                ButtonSegment(
-                  value: true,
-                  icon: Icon(_WorkspaceIcons.sale),
-                  label: Text('Ventes'),
-                ),
-                ButtonSegment(
-                  value: false,
-                  icon: Icon(_WorkspaceIcons.purchase),
-                  label: Text('Achats'),
-                ),
-              ],
-              selected: {showSales},
-              onSelectionChanged: (value) =>
-                  setState(() => showSales = value.first),
-            ),
-            const SizedBox(height: 14),
-            if (visible.isEmpty)
-              const Glass(
-                padding: EdgeInsets.all(20),
-                child: Center(child: Text('Aucune opération pour ce choix.')),
-              )
-            else
-              ...visible.map((payment) {
-                final sale = saleFor(payment.saleId);
-                final purchase = purchaseFor(payment.stockAdditionId);
-                final productId = sale?.productId ?? purchase?.productId;
-                final partner = sale != null
-                    ? clientName(sale.clientId)
-                    : supplierName(purchase?.supplierId);
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(20),
-                      onTap: () => showDetails(payment),
-                      child: Glass(
-                        padding: const EdgeInsets.all(14),
-                        child: Row(
-                          children: [
-                            Icon(
-                              sale != null
-                                  ? _WorkspaceIcons.sale
-                                  : _WorkspaceIcons.purchase,
-                              color: Theme.of(context).colorScheme.primary,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    productId == null
-                                        ? 'Opération supprimée'
-                                        : productFor(productId)
-                                                  ?.displayReference ??
-                                              'Produit',
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w900,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    '$partner · ${dateText(payment.createdAt)}',
-                                    style: TextStyle(
-                                      color: _atelierMuted(context),
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                  Text(
-                                    payment.mode,
-                                    style: TextStyle(
-                                      color: _atelierMuted(context),
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Text(
-                              '${formatNumber(payment.amount)} DH',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w900,
-                                color: Theme.of(context).colorScheme.primary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              }),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _PaymentSourceCard extends StatelessWidget {
-  const _PaymentSourceCard({
-    required this.source,
-    required this.total,
-    required this.onTap,
-  });
-  final PaymentSource source;
-  final double total;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Material(
-    color: Colors.transparent,
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(22),
-      child: Glass(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primary
-                    .withValues(alpha: .14),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.payments_rounded,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                source.label,
-                style: const TextStyle(fontWeight: FontWeight.w900),
-              ),
-            ),
-            Text(
-              '${formatNumber(total)} DH',
-              style: TextStyle(
-                fontWeight: FontWeight.w900,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-            ),
-            const SizedBox(width: 4),
-            Icon(Icons.chevron_right_rounded, color: _atelierMuted(context)),
-          ],
-        ),
-      ),
-    ),
-  );
-}
-
-class _PaymentDetail extends StatelessWidget {
-  const _PaymentDetail({required this.label, required this.value});
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 10),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: TextStyle(color: _atelierMuted(context), fontSize: 12),
-        ),
-        Text(value, style: const TextStyle(fontWeight: FontWeight.w800)),
-      ],
-    ),
-  );
 }
 
 class _StockActionButton extends StatelessWidget {
@@ -21101,365 +20542,6 @@ class _SaleFormState extends State<SaleForm> {
                   : widget.initialDraft == null
                   ? 'Enregistrer la vente'
                   : 'Enregistrer les modifications',
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
-class _CompetitorPaymentLine {
-  _CompetitorPaymentLine(this.competitorId);
-  String? competitorId;
-  final mode = TextEditingController();
-  final amount = TextEditingController();
-
-  void dispose() {
-    mode.dispose();
-    amount.dispose();
-  }
-}
-
-/// The payment step is shared by purchases and sales. Each selected source
-/// gets its own mode and amount, which makes split payments explicit.
-
-class PaymentForm extends StatefulWidget {
-  const PaymentForm({
-    super.key,
-    required this.competitors,
-    this.confirmedUnpaid = false,
-  });
-  final bool confirmedUnpaid;
-  final List<Competitor> competitors;
-
-  @override
-  State<PaymentForm> createState() => _PaymentFormState();
-}
-
-class _PaymentFormState extends State<PaymentForm> {
-  late bool? paid = widget.confirmedUnpaid ? false : null;
-  var forageSelected = false;
-  var sousseSelected = false;
-  final forageMode = TextEditingController();
-  final forageAmount = TextEditingController();
-  final sousseMode = TextEditingController();
-  final sousseAmount = TextEditingController();
-  final addedCompetitors = <Competitor>[];
-  final competitorLines = <_CompetitorPaymentLine>[];
-
-  List<Competitor> get allCompetitors => [
-    ...widget.competitors,
-    ...addedCompetitors,
-  ];
-
-  @override
-  void dispose() {
-    forageMode.dispose();
-    forageAmount.dispose();
-    sousseMode.dispose();
-    sousseAmount.dispose();
-    for (final line in competitorLines) {
-      line.dispose();
-    }
-    super.dispose();
-  }
-
-  Future<void> addCompetitor() async {
-    final name = TextEditingController();
-    final result = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        icon: const Icon(PhosphorIconsRegular.buildings),
-        title: const Text('Ajouter un compétiteur'),
-        content: TextField(
-          controller: name,
-          autofocus: true,
-          textCapitalization: TextCapitalization.words,
-          decoration: const InputDecoration(
-            labelText: 'Nom du compétiteur *',
-            prefixIcon: Icon(PhosphorIconsRegular.buildings, size: 19),
-          ),
-          onSubmitted: (value) => Navigator.pop(context, value.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Annuler'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, name.text.trim()),
-            child: const Text('Ajouter'),
-          ),
-        ],
-      ),
-    );
-    name.dispose();
-    if (result == null || result.isEmpty) return;
-    final competitor = Competitor(
-      id: 'competitor-${DateTime.now().microsecondsSinceEpoch}',
-      name: result,
-    );
-    if (!mounted) return;
-    setState(() {
-      addedCompetitors.add(competitor);
-      competitorLines.add(_CompetitorPaymentLine(competitor.id));
-    });
-  }
-
-  Widget accountPaymentFields({
-    required String title,
-    required TextEditingController mode,
-    required TextEditingController amount,
-  }) => Padding(
-    padding: const EdgeInsets.only(top: 10),
-    child: Glass(
-      padding: const EdgeInsets.all(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: const TextStyle(fontWeight: FontWeight.w900)),
-          const SizedBox(height: 10),
-          TextField(
-            controller: mode,
-            decoration: const InputDecoration(labelText: 'Mode de paiement *'),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: amount,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(labelText: 'Montant *'),
-          ),
-        ],
-      ),
-    ),
-  );
-
-  void save() {
-    if (paid == null) return;
-    if (paid == false) {
-      Navigator.pop(
-        context,
-        const PaymentEntryResult(allocations: [], newCompetitors: []),
-      );
-      return;
-    }
-    final allocations = <PaymentAllocation>[];
-    bool addAccount(
-      bool selected,
-      PaymentSource source,
-      TextEditingController mode,
-      TextEditingController amount,
-    ) {
-      if (!selected) return true;
-      final value = number(amount.text);
-      if (mode.text.trim().isEmpty || value <= 0) return false;
-      allocations.add(
-        PaymentAllocation(
-          source: source,
-          mode: mode.text.trim(),
-          amount: value,
-        ),
-      );
-      return true;
-    }
-
-    if (!addAccount(
-          forageSelected,
-          PaymentSource.forageZouhour,
-          forageMode,
-          forageAmount,
-        ) ||
-        !addAccount(
-          sousseSelected,
-          PaymentSource.sousseUrban,
-          sousseMode,
-          sousseAmount,
-        )) {
-      return message(context, 'Indiquez le mode de paiement et le montant.');
-    }
-    for (final line in competitorLines) {
-      final value = number(line.amount.text);
-      if (line.competitorId == null ||
-          line.mode.text.trim().isEmpty ||
-          value <= 0) {
-        return message(
-          context,
-          'Chaque compétiteur doit avoir un nom, un mode et un montant.',
-        );
-      }
-      allocations.add(
-        PaymentAllocation(
-          source: PaymentSource.competitor,
-          competitorId: line.competitorId,
-          mode: line.mode.text.trim(),
-          amount: value,
-        ),
-      );
-    }
-    if (allocations.isEmpty) {
-      return message(context, 'Choisissez au moins une source de paiement.');
-    }
-    Navigator.pop(
-      context,
-      PaymentEntryResult(
-        allocations: allocations,
-        newCompetitors: addedCompetitors,
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) => FormShell(
-    title: 'Paiement',
-    icon: _WorkspaceIcons.payments,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          'Statut du paiement',
-          style: TextStyle(fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 8),
-        SegmentedButton<bool>(
-          segments: const [
-            ButtonSegment(value: true, label: Text('Payé')),
-            ButtonSegment(value: false, label: Text('Non payé')),
-          ],
-          emptySelectionAllowed: true,
-          selected: {?paid},
-          onSelectionChanged: (values) =>
-              setState(() => paid = values.firstOrNull),
-        ),
-        const SizedBox(height: 14),
-        if (paid == false)
-          const Text(
-            'Aucun montant ne sera enregistré. Vous pourrez saisir le paiement plus tard.',
-          ),
-        if (paid == true) ...[
-          const Text(
-            'Vous pouvez répartir le paiement entre plusieurs sources.',
-            style: TextStyle(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 14),
-          CheckboxListTile(
-            value: forageSelected,
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Forage Zouhour'),
-            onChanged: (value) =>
-                setState(() => forageSelected = value ?? false),
-          ),
-          if (forageSelected)
-            accountPaymentFields(
-              title: 'Forage Zouhour',
-              mode: forageMode,
-              amount: forageAmount,
-            ),
-          CheckboxListTile(
-            value: sousseSelected,
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Sousse Urban'),
-            onChanged: (value) =>
-                setState(() => sousseSelected = value ?? false),
-          ),
-          if (sousseSelected)
-            accountPaymentFields(
-              title: 'Sousse Urban',
-              mode: sousseMode,
-              amount: sousseAmount,
-            ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Paiement par compétiteur',
-                  style: TextStyle(fontWeight: FontWeight.w900),
-                ),
-              ),
-              TextButton.icon(
-                onPressed: addCompetitor,
-                icon: const Icon(Icons.person_add_alt_1_rounded),
-                label: const Text('Ajouter compétiteur'),
-              ),
-            ],
-          ),
-          ...competitorLines.asMap().entries.map((entry) {
-            final index = entry.key;
-            final line = entry.value;
-            return Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: Glass(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: LiquidSelectFormField<String>(
-                            initialValue: line.competitorId,
-                            decoration: const InputDecoration(
-                              labelText: 'Compétiteur *',
-                            ),
-                            items: allCompetitors
-                                .map(
-                                  (competitor) => DropdownMenuItem(
-                                    value: competitor.id,
-                                    child: Text(competitor.name),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (value) =>
-                                setState(() => line.competitorId = value),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Retirer',
-                          icon: const Icon(Icons.close_rounded),
-                          onPressed: () => setState(() {
-                            competitorLines.removeAt(index).dispose();
-                          }),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: line.mode,
-                      decoration: const InputDecoration(
-                        labelText: 'Mode de paiement *',
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: line.amount,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      decoration: const InputDecoration(labelText: 'Montant *'),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }),
-          TextButton.icon(
-            onPressed: allCompetitors.isEmpty
-                ? addCompetitor
-                : () => setState(
-                    () => competitorLines.add(_CompetitorPaymentLine(null)),
-                  ),
-            icon: const Icon(Icons.add_circle_outline_rounded),
-            label: const Text('Ajouter un paiement compétiteur'),
-          ),
-        ],
-        const SizedBox(height: 16),
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            onPressed: paid == null ? null : save,
-            icon: const Icon(Icons.check_rounded),
-            label: Text(
-              paid == true ? 'Confirmer le paiement' : 'Enregistrer le statut',
             ),
           ),
         ),

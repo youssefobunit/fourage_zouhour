@@ -226,8 +226,6 @@ class _DirectoryDatabase extends AppDatabase {
     ],
     suppliers: [_supplier, _legacySupplier],
     clients: [_client],
-    competitors: const [],
-    transactionPayments: const [],
     sales: [
       Sale(
         id: 's-1',

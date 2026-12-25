@@ -416,8 +416,6 @@ class _Workshop extends AppDatabase {
     stockAdditions: [],
     suppliers: [],
     clients: [],
-    competitors: [],
-    transactionPayments: [],
     sales: [],
     stockTransfers: [],
     saleReturns: [],

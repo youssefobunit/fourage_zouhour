@@ -205,12 +205,16 @@ await asUser(worker, "select record_forage_device_login('Phone',$1)", [nonce]);
 await denied('accountant cannot read workshop data', () => readSync(worker));
 assert.ok((await asUser(worker, 'select get_forage_accounting_payments(false,0) data')).rows[0].data.operations);
 checks += 2;
-for (const file of files.filter(f=>f > accountingMigration)) {
+const paymentStatusMigration = '202612250002_operation_payment_statuses.sql';
+for (const file of files.filter(f=>f > accountingMigration && f < paymentStatusMigration)) {
   await db.exec(readFileSync(`supabase/migrations/${file}`,'utf8'));
 }
 
 // Both additions must also be safe to reapply after the original migrations.
 for (const file of ['202612220001_direct_tube_production.sql','202612220002_accounting_payment_status.sql']) {
+  await db.exec(readFileSync(`supabase/migrations/${file}`,'utf8'));
+}
+for (const file of files.filter(f=>f >= paymentStatusMigration)) {
   await db.exec(readFileSync(`supabase/migrations/${file}`,'utf8'));
 }
 
@@ -280,25 +284,40 @@ await asUser(admin, "select save_forage_tube_link('roulage','tube',null,null,'{}
 assert.deepEqual((await production()).tube_links,[]);
 checks += 4;
 
-// Empty allocations explicitly mark an operation unpaid without a fake payment.
+// Historical records inform the status, while only a boolean is editable.
 const status = async paid => (await asUser(worker,
   "select get_forage_accounting_payments($1,0) data",[paid])).rows[0].data.operations;
-const savePayment = (kind,id,lines) => asUser(worker,
-  "select save_forage_accounting_payment($1,$2,1700000000000,$3)",[kind,id,JSON.stringify(lines)]);
+const saveStatus = (user,kind,id,paid) => asUser(user,
+  "select save_forage_accounting_payment_status($1,$2,1700000000000,$3)",[kind,id,paid]);
+const legacyAllocation = [{source:'forageZouhour',mode:'Espèces',amount:10}];
+await db.query(`insert into public.forage_accounting_payments
+  (kind,operation_id,operation_created_at,allocations,paid_at)
+  values ('sale','sale',1700000000000,$1,now()),
+    ('purchase','42',1700000000000,'[]',null)`, [JSON.stringify(legacyAllocation)]);
+assert.equal((await status(true)).find(r=>r.id==='sale').paid, true);
+assert.equal((await status(false)).find(r=>r.id==='42').confirmed_unpaid,true);
+await assert.rejects(saveStatus(manager,'sale','sale',false),{code:'42501'});
+await assert.rejects(saveStatus(worker,'sale','missing',false),{code:'P0002'});
+await assert.rejects(asUser(worker,
+  'select save_forage_accounting_payment($1,$2,1700000000000,$3)',
+  ['sale','sale',JSON.stringify(legacyAllocation)]), {code:'42501'});
 for (const [kind,id] of [['purchase','42'], ['sale','sale']]) {
-  assert.equal((await status(false)).find(r=>r.id===id).confirmed_unpaid,false);
-  await savePayment(kind,id,[]);
+  await saveStatus(worker,kind,id,false);
   const unpaid = (await status(false)).find(r=>r.id===id);
   assert.equal(unpaid.confirmed_unpaid,true);
-  assert.equal(unpaid.paid_at,null);
-  assert.equal(unpaid.allocations,null);
-  const lines = [{source:'forageZouhour',mode:'Espèces',amount:10}];
-  await savePayment(kind,id,lines);
+  assert.equal(unpaid.paid,false);
+  assert.equal('allocations' in unpaid,false);
+  await saveStatus(worker,kind,id,true);
+  await saveStatus(worker,kind,id,true);
   assert.equal((await status(false)).some(r=>r.id===id),false);
-  assert.deepEqual((await status(true)).find(r=>r.id===id).allocations,lines);
-  await assert.rejects(savePayment(kind,id,[]), {code:'23505'});
+  assert.equal((await status(true)).find(r=>r.id===id).paid,true);
+  assert.equal('allocations' in (await status(true)).find(r=>r.id===id),false);
+  await saveStatus(worker,kind,id,false);
+  assert.equal((await status(false)).find(r=>r.id===id).confirmed_unpaid,true);
   checks += 7;
 }
+assert.deepEqual((await db.query("select allocations from public.forage_accounting_payments where operation_id='sale'")).rows[0].allocations, legacyAllocation);
+checks += 6;
 
 // A capture is a handoff, and its original photos survive completion.
 const captures = {sale:'1'.repeat(32), purchase:'2'.repeat(32), consumption:'3'.repeat(32)};

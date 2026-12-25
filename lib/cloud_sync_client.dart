@@ -131,19 +131,19 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     ) as Map,
   );
 
-  Future<void> saveAccountingPayment({
+  Future<void> saveAccountingPaymentStatus({
     required String kind,
     required String id,
     required int createdAt,
-    required List<Map<String, Object?>> allocations,
+    required bool paid,
   }) async {
     await _client.rpc(
-      'save_forage_accounting_payment',
+      'save_forage_accounting_payment_status',
       params: {
         'p_kind': kind,
         'p_id': id,
         'p_created_at': createdAt,
-        'p_allocations': allocations,
+        'p_paid': paid,
       },
     );
   }

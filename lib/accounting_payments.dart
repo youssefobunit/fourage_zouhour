@@ -22,12 +22,14 @@ class _AccountingPaymentsPageState extends State<AccountingPaymentsPage> {
   late Future<Map<String, dynamic>> _work = _load();
 
   Future<Map<String, dynamic>> _load() async {
+    final paid = _paid;
+    final offset = _offset;
     final cloud = widget.database.cloudSync;
     if (cloud is SupabaseCloudSyncClient) {
-      return cloud.readAccountingPayments(paid: _paid, offset: _offset);
+      return cloud.readAccountingPayments(paid: paid, offset: offset);
     }
+    final db = await widget.database._database;
     final data = await widget.database.loadWorkshop();
-    final competitorNames = {for (final c in data.competitors) c.id: c.name};
     final products = {for (final p in data.products) p.id: p.displayReference};
     final clients = {
       for (final c in data.clients)
@@ -37,23 +39,19 @@ class _AccountingPaymentsPageState extends State<AccountingPaymentsPage> {
       for (final s in data.suppliers)
         s.id: s.company.isEmpty ? s.name : s.company,
     };
-    final byOperation = <(String, String), List<Map<String, Object?>>>{};
-    for (final payment in data.transactionPayments) {
-      final key = payment.saleId != null
-          ? ('sale', payment.saleId!)
-          : ('purchase', payment.stockAdditionId.toString());
-      (byOperation[key] ??= []).add({
-        'source': payment.source.name,
-        'mode': payment.mode,
-        'amount': payment.amount,
-        'competitor': competitorNames[payment.competitorId],
-      });
-    }
-    final unpaid = {
-      for (final row in await (await widget.database._database).query(
-        'unpaid_operations',
+    final previousPayments = {
+      for (final row in await db.query(
+        'transaction_payments',
+        columns: ['sale_id', 'stock_addition_id'],
       ))
-        (row['kind'], row['operation_id'], row['created_at']),
+        if (row['sale_id'] case final String id)
+          ('sale', id)
+        else if (row['stock_addition_id'] case final int id)
+          ('purchase', id.toString()),
+    };
+    final statuses = {
+      for (final row in await db.query('operation_payment_statuses'))
+        (row['kind'], row['operation_id'], row['created_at']): row['paid'] == 1,
     };
     final rows =
         <Map<String, Object?>>[
@@ -68,7 +66,6 @@ class _AccountingPaymentsPageState extends State<AccountingPaymentsPage> {
               'unit': sale.unit.name,
               'product': products[sale.productId],
               'partner': clients[sale.clientId],
-              'allocations': byOperation[('sale', sale.id)],
             },
           for (final purchase in data.stockAdditions)
             if (purchase.id != null &&
@@ -86,27 +83,22 @@ class _AccountingPaymentsPageState extends State<AccountingPaymentsPage> {
                 'product': products[purchase.productId],
                 'partner': suppliers[purchase.supplierId],
                 'receipt': purchase.receiptNumber,
-                'allocations':
-                    byOperation[('purchase', purchase.id.toString())],
               },
         ]..sort(
           (a, b) => (b['created_at'] as int).compareTo(a['created_at'] as int),
         );
     return {
       'operations': rows
-          .where((r) => (r['allocations'] != null) == _paid)
-          .map(
-            (row) => {
-              ...row,
-              'confirmed_unpaid':
-                  !_paid &&
-                  unpaid.contains((row['kind'], row['id'], row['created_at'])),
-            },
-          )
-          .skip(_offset)
+          .map((row) {
+            final saved = statuses[(row['kind'], row['id'], row['created_at'])];
+            final isPaid =
+                saved ?? previousPayments.contains((row['kind'], row['id']));
+            return {...row, 'paid': isPaid, 'confirmed_unpaid': saved == false};
+          })
+          .where((row) => row['paid'] == paid)
+          .skip(offset)
           .take(_pageSize + 1)
           .toList(),
-      'competitors': competitorNames.values.toList(),
     };
   }
 
@@ -118,84 +110,72 @@ class _AccountingPaymentsPageState extends State<AccountingPaymentsPage> {
     });
   }
 
-  Future<void> _complete(
-    Map<String, dynamic> row,
-    List<Competitor> choices,
-  ) async {
+  Future<void> _chooseStatus(Map<String, dynamic> row) async {
     if (_saving) return;
     setState(() => _saving = true);
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    bool markingUnpaid = false;
     try {
-      final result = await Navigator.of(context).push<PaymentEntryResult>(
-        MaterialPageRoute(
-          builder: (_) => PaymentForm(
-            competitors: choices,
-            confirmedUnpaid: row['confirmed_unpaid'] == true,
-          ),
+      final paid = await showDialog<bool>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: const Text('Statut du règlement'),
+          children: [
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Payé'),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Non payé'),
+            ),
+          ],
         ),
       );
-      if (!mounted || result == null) return;
-      markingUnpaid = !result.paid;
-      final names = {
-        for (final c in [...choices, ...result.newCompetitors]) c.id: c.name,
-      };
-      final cloud = widget.database.cloudSync;
+      if (!mounted || paid == null) return;
       final kind = row['kind'] as String;
       final id = row['id'] as String;
+      final createdAt = row['created_at'] as int;
+      final cloud = widget.database.cloudSync;
       if (cloud is SupabaseCloudSyncClient) {
-        await cloud.saveAccountingPayment(
+        await cloud.saveAccountingPaymentStatus(
           kind: kind,
           id: id,
-          createdAt: row['created_at'] as int,
-          allocations: [
-            for (final line in result.allocations)
-              {
-                'source': line.source.name,
-                'mode': line.mode,
-                'amount': line.amount,
-                if (line.competitorId != null)
-                  'competitor': names[line.competitorId],
-              },
-          ],
+          createdAt: createdAt,
+          paid: paid,
         );
       } else {
-        await _saveLocal(row, kind, id, result, names);
+        await _saveLocal(kind, id, createdAt, paid);
       }
-      if (!mounted) return;
-      _reload(offset: 0);
-      message(
-        context,
-        result.paid
-            ? 'Paiement enregistré.'
-            : 'Statut « Non payé » enregistré.',
-      );
+      if (mounted) {
+        _reload(offset: 0);
+        message(
+          context,
+          paid
+              ? 'Statut « Payé » enregistré.'
+              : 'Statut « Non payé » enregistré.',
+        );
+      }
     } on PostgrestException catch (error) {
       if (!mounted) return;
-      _reload(offset: 0);
+      if (error.code == 'P0002') _reload(offset: 0);
       message(context, switch (error.code) {
-        '23505' => 'Ce paiement a déjà été enregistré.',
-        '22023'
-            when markingUnpaid && error.message == 'Invalid payment lines' =>
-          'Mettez à jour le serveur pour enregistrer le statut « Non payé ».',
         'P0002' => 'Cette opération n’est plus disponible.',
-        _ => 'Impossible d’enregistrer le paiement.',
+        '42501' => 'Vous n’avez pas le droit de modifier ce statut.',
+        _ => 'Impossible d’enregistrer le statut.',
       });
     } on StateError catch (error) {
       if (mounted) message(context, error.message);
     } catch (_) {
-      if (mounted) message(context, 'Impossible d’enregistrer le paiement.');
+      if (mounted) message(context, 'Impossible d’enregistrer le statut.');
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
   Future<void> _saveLocal(
-    Map<String, dynamic> row,
     String kind,
     String id,
-    PaymentEntryResult result,
-    Map<String, String> names,
+    int createdAt,
+    bool paid,
   ) async {
     final db = await widget.database._database;
     final sale = kind == 'sale';
@@ -203,69 +183,28 @@ class _AccountingPaymentsPageState extends State<AccountingPaymentsPage> {
       final entries = await txn.query(
         sale ? 'sales' : 'stock_additions',
         columns: ['id'],
-        where: 'id = ? AND created_at = ?',
-        whereArgs: [id, row['created_at']],
+        where: sale
+            ? 'id = ? AND created_at = ?'
+            : "id = ? AND created_at = ? AND pieces > 0 AND return_purchase_id IS NULL "
+                  "AND receipt_number IS NOT 'Correction développeur'",
+        whereArgs: [id, createdAt],
       );
       if (entries.isEmpty) {
         throw StateError('Cette opération n’est plus disponible.');
       }
-      final existing = await txn.query(
-        'transaction_payments',
-        columns: ['id'],
-        where: sale ? 'sale_id = ?' : 'stock_addition_id = ?',
-        whereArgs: [id],
-        limit: 1,
-      );
-      if (existing.isNotEmpty) {
-        throw StateError('Ce paiement a déjà été enregistré.');
-      }
-      if (!result.paid) {
-        await txn.insert('unpaid_operations', {
-          'kind': kind,
-          'operation_id': id,
-          'created_at': row['created_at'],
-        }, conflictAlgorithm: ConflictAlgorithm.ignore);
-        return;
-      }
-      await txn.delete(
-        'unpaid_operations',
-        where: 'kind = ? AND operation_id = ? AND created_at = ?',
-        whereArgs: [kind, id, row['created_at']],
-      );
-      final competitors = await txn.query('competitors');
-      final ids = {
-        for (final c in competitors) c['name'] as String: c['id'] as String,
-      };
-      final now = DateTime.now().millisecondsSinceEpoch;
-      for (final (index, line) in result.allocations.indexed) {
-        String? competitor;
-        if (line.competitorId != null) {
-          final name = names[line.competitorId]!;
-          competitor = ids[name];
-          if (competitor == null) {
-            competitor = 'competitor-$now-${Random.secure().nextInt(1 << 32)}';
-            await txn.insert('competitors', {'id': competitor, 'name': name});
-            ids[name] = competitor;
-          }
-        }
-        await txn.insert('transaction_payments', {
-          'id': '$now-$index-${Random.secure().nextInt(1 << 32)}',
-          'sale_id': sale ? id : null,
-          'stock_addition_id': sale ? null : int.parse(id),
-          'source': line.source.name,
-          'competitor_id': competitor,
-          'payment_mode': line.mode,
-          'amount': line.amount,
-          'created_at': now,
-        });
-      }
+      await txn.insert('operation_payment_statuses', {
+        'kind': kind,
+        'operation_id': id,
+        'created_at': createdAt,
+        'paid': paid ? 1 : 0,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     });
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Paiements'),
+      title: const Text('Suivi des règlements'),
       actions: [
         IconButton(
           tooltip: 'Actualiser',
@@ -332,7 +271,7 @@ class _AccountingPaymentsPageState extends State<AccountingPaymentsPage> {
                           child: TextButton(
                             onPressed: () => _reload(offset: 0),
                             child: const Text(
-                              'Paiements indisponibles. Réessayer',
+                              'Statuts indisponibles. Réessayer',
                             ),
                           ),
                         );
@@ -340,13 +279,6 @@ class _AccountingPaymentsPageState extends State<AccountingPaymentsPage> {
                       final data = snapshot.requireData;
                       final rows = (data['operations'] as List)
                           .cast<Map<String, dynamic>>();
-                      final choices = [
-                        for (final (index, name)
-                            in (data['competitors'] as List)
-                                .whereType<String>()
-                                .indexed)
-                          Competitor(id: 'choice-$index', name: name),
-                      ];
                       return ListView(
                         padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                         children: [
@@ -354,14 +286,14 @@ class _AccountingPaymentsPageState extends State<AccountingPaymentsPage> {
                             Empty(
                               icon: _WorkspaceIcons.payments,
                               title: _paid
-                                  ? 'Aucun paiement enregistré'
+                                  ? 'Aucune opération payée'
                                   : 'Aucune opération non payée',
                               detail: 'Les ventes et achats synchronisés apparaissent ici.',
                             ),
                           for (final row in rows.take(_pageSize))
                             Padding(
                               padding: const EdgeInsets.only(bottom: 8),
-                              child: _tile(row, choices),
+                              child: _tile(row),
                             ),
                           if (_offset > 0 || rows.length > _pageSize)
                             Wrap(
@@ -395,7 +327,7 @@ class _AccountingPaymentsPageState extends State<AccountingPaymentsPage> {
     ),
   );
 
-  Widget _tile(Map<String, dynamic> row, List<Competitor> choices) {
+  Widget _tile(Map<String, dynamic> row) {
     final sale = row['kind'] == 'sale';
     final title =
         '${sale ? 'Vente' : 'Achat'} · ${row['product'] ?? 'Produit'}';
@@ -416,32 +348,16 @@ class _AccountingPaymentsPageState extends State<AccountingPaymentsPage> {
         'Bon n° ${row['receipt']}',
     ].join('\n');
     return Glass(
-      child: _paid
-          ? ExpansionTile(
-              title: Text(title),
-              subtitle: Text(detail),
-              children: [
-                for (final line
-                    in (row['allocations'] as List? ?? const [])
-                        .whereType<Map>())
-                  ListTile(
-                    title: Text(
-                      '${line['competitor'] ?? PaymentSource.values.where((s) => s.name == line['source']).firstOrNull?.label ?? 'Paiement'} · ${line['amount']} DH',
-                    ),
-                    subtitle: Text(line['mode'] as String? ?? '—'),
-                  ),
-              ],
-            )
-          : ListTile(
-              title: Text(title),
-              subtitle: Text(detail),
-              trailing: IconButton(
-                tooltip: 'Choisir le statut du paiement',
-                onPressed: _saving ? null : () => _complete(row, choices),
-                icon: const Icon(Icons.edit_outlined),
-              ),
-              onTap: _saving ? null : () => _complete(row, choices),
-            ),
+      child: ListTile(
+        title: Text(title),
+        subtitle: Text(detail),
+        trailing: IconButton(
+          tooltip: 'Modifier le statut du règlement',
+          onPressed: _saving ? null : () => _chooseStatus(row),
+          icon: const Icon(Icons.edit_outlined),
+        ),
+        onTap: _saving ? null : () => _chooseStatus(row),
+      ),
     );
   }
 }

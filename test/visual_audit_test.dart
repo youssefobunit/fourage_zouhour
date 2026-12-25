@@ -340,23 +340,6 @@ class _Demo {
     _Screen('registres-ventes', _records, open: 'Ventes'),
     _Screen('registres-transferts', _records, open: 'Transferts'),
     _Screen(
-      'paiements',
-      () => forage.TransactionPaymentsPage(
-        payments: [],
-        purchases: [purchase],
-        sales: [sale],
-        products: products,
-        clients: clients,
-        suppliers: suppliers,
-        competitors: [],
-        depotName: depotName,
-      ),
-    ),
-    _Screen(
-      'enregistrement-paiement',
-      () => const forage.PaymentForm(competitors: []),
-    ),
-    _Screen(
       'depots',
       () => _management(
         'Dépôts',

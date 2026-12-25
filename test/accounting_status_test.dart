@@ -12,16 +12,15 @@ class _UnusedSupabase extends Fake implements SupabaseClient {}
 class _AccountingCloud extends SupabaseCloudSyncClient {
   _AccountingCloud() : super(_UnusedSupabase());
 
-  List<Map<String, Object?>>? lines;
+  bool? status;
 
   @override
   Future<Map<String, dynamic>> readAccountingPayments({
     required bool paid,
     required int offset,
   }) async => {
-    'competitors': <String>[],
     'operations': [
-      if (paid == (lines?.isNotEmpty ?? false))
+      if (paid == (status ?? false))
         {
           'kind': 'purchase',
           'id': '10',
@@ -29,21 +28,20 @@ class _AccountingCloud extends SupabaseCloudSyncClient {
           'quantity': 3,
           'unit': 'piece',
           'created_at': 1700000000000,
-          'confirmed_unpaid': lines?.isEmpty ?? false,
-          'allocations': lines,
+          'confirmed_unpaid': status == false,
         },
     ],
   };
 
   @override
-  Future<void> saveAccountingPayment({
+  Future<void> saveAccountingPaymentStatus({
     required String kind,
     required String id,
     required int createdAt,
-    required List<Map<String, Object?>> allocations,
+    required bool paid,
   }) async {
     expect((kind, id, createdAt), ('purchase', '10', 1700000000000));
-    lines = allocations;
+    status = paid;
   }
 }
 
@@ -56,7 +54,7 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
 void main() {
   for (final local in [false, true]) {
     testWidgets(
-      'accountant confirms unpaid then settles a ${local ? 'local sale' : 'cloud purchase'}',
+      'accountant can change the status of a ${local ? 'local sale' : 'cloud purchase'}',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(390, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -92,41 +90,29 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        final edit = find.byTooltip('Choisir le statut du paiement');
+        final edit = find.byTooltip('Modifier le statut du règlement');
+        Finder option(String label) =>
+            find.widgetWithText(SimpleDialogOption, label);
         expect(find.textContaining('Statut à confirmer'), findsOneWidget);
         await _tap(tester, edit);
-        expect(find.text('Statut du paiement'), findsOneWidget);
-        await _tap(tester, find.text('Payé'));
-        await _tap(tester, find.text('Forage Zouhour'));
-        await _tap(tester, find.text('Non payé'));
-        expect(find.text('Montant *'), findsNothing);
-        await _tap(tester, find.text('Enregistrer le statut'));
-        if (!local) expect(cloud.lines, isEmpty);
+        expect(find.text('Statut du règlement'), findsOneWidget);
+        expect(find.byType(TextField), findsNothing);
+        await _tap(tester, option('Non payé'));
+        if (!local) expect(cloud.status, isFalse);
         await _tap(tester, find.byTooltip('Actualiser'));
         expect(find.textContaining('Non payé · confirmé'), findsOneWidget);
         await _tap(tester, edit);
-        await _tap(tester, find.text('Payé'));
-        await _tap(tester, find.text('Forage Zouhour'));
-        await tester.enterText(
-          find.widgetWithText(TextField, 'Mode de paiement *'),
-          'Espèces',
-        );
-        await tester.enterText(
-          find.widgetWithText(TextField, 'Montant *'),
-          '125',
-        );
-        await _tap(tester, find.text('Confirmer le paiement'));
+        await _tap(tester, option('Payé'));
         expect(edit, findsNothing);
         await _tap(tester, find.text('Payé'));
-        await _tap(tester, find.byType(ExpansionTile));
-        expect(find.text('Espèces'), findsOneWidget);
-        if (!local) {
-          expect(cloud.lines!.single, {
-            'source': 'forageZouhour',
-            'mode': 'Espèces',
-            'amount': 125.0,
-          });
-        }
+        expect(edit, findsOneWidget);
+        if (!local) expect(cloud.status, isTrue);
+        await _tap(tester, edit);
+        await _tap(tester, option('Non payé'));
+        expect(edit, findsNothing);
+        if (!local) expect(cloud.status, isFalse);
+        await _tap(tester, find.text('Non payé'));
+        expect(find.textContaining('Non payé · confirmé'), findsOneWidget);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
         if (local) await db.close();

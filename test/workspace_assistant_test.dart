@@ -300,8 +300,6 @@ class _LocalWorkshop extends AppDatabase {
     stockAdditions: [],
     suppliers: [],
     clients: [],
-    competitors: [],
-    transactionPayments: [],
     sales: [],
     stockTransfers: [],
     saleReturns: [],
