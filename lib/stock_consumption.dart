@@ -94,10 +94,28 @@ Future<void> _createStockConsumptions(DatabaseExecutor database) =>
     actor_id TEXT NOT NULL, actor_name TEXT NOT NULL,
     pieces INTEGER NOT NULL CHECK (pieces > 0), unit TEXT NOT NULL,
     created_at INTEGER NOT NULL, operation_date TEXT,
-    photo_count INTEGER NOT NULL CHECK (photo_count BETWEEN 1 AND 4),
+    photo_count INTEGER NOT NULL CHECK (photo_count BETWEEN 1 AND 10),
     images TEXT NOT NULL
   )
 ''');
+
+Future<void> _expandStockConsumptionPhotoLimit(
+  DatabaseExecutor database,
+) async {
+  const columns =
+      'id, product_id, product_name, depot_id, depot_name, machine_id, '
+      'machine_name, beneficiary, actor_id, actor_name, pieces, unit, '
+      'created_at, operation_date, photo_count, images';
+  await database.execute(
+    'ALTER TABLE stock_consumptions RENAME TO stock_consumptions_v48',
+  );
+  await _createStockConsumptions(database);
+  await database.execute(
+    'INSERT INTO stock_consumptions ($columns) '
+    'SELECT $columns FROM stock_consumptions_v48',
+  );
+  await database.execute('DROP TABLE stock_consumptions_v48');
+}
 
 extension StockConsumptionDatabase on AppDatabase {
   Future<StockConsumption> recordStockConsumption({
@@ -269,6 +287,7 @@ class _StockConsumptionForm extends StatefulWidget {
     required this.actor,
     required this.available,
     required this.onSave,
+    this.capture,
   });
 
   final List<Product> products;
@@ -278,6 +297,7 @@ class _StockConsumptionForm extends StatefulWidget {
   final AppUser actor;
   final int Function(String, String) available;
   final Future<void> Function(_ConsumptionInput) onSave;
+  final _CapturedOperation? capture;
 
   @override
   State<_StockConsumptionForm> createState() => _StockConsumptionFormState();
@@ -346,7 +366,9 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
             : 'Saisissez le nom du bénéficiaire (80 caractères maximum).',
       );
     }
-    if (photos.isEmpty) return message(context, 'Ajoutez au moins une photo.');
+    if (photos.isEmpty && widget.capture == null) {
+      return message(context, 'Ajoutez au moins une photo.');
+    }
     if (pieces > widget.available(productId!, depotId!)) {
       return message(
         context,
@@ -414,6 +436,8 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: 13,
             children: [
+              if (widget.capture case final capture?)
+                _OperationCapturePreview(capture),
               Text('Enregistré par ${widget.actor.fullName}'),
               _OperationDateField(
                 label: 'Date de la consommation',
@@ -510,15 +534,16 @@ class _StockConsumptionFormState extends State<_StockConsumptionForm> {
                       : 'Quantité (pièces) *',
                 ),
               ),
-              MultiImageInput(
-                images: photos,
-                label:
-                    'Photos obligatoires (${photos.length}/$_consumptionPhotoLimit)',
-                onTap: pickingPhoto || photos.length >= _consumptionPhotoLimit
-                    ? null
-                    : addPhoto,
-                onRemove: (index) => setState(() => photos.removeAt(index)),
-              ),
+              if (widget.capture == null)
+                MultiImageInput(
+                  images: photos,
+                  label:
+                      'Photos obligatoires (${photos.length}/$_consumptionPhotoLimit)',
+                  onTap: pickingPhoto || photos.length >= _consumptionPhotoLimit
+                      ? null
+                      : addPhoto,
+                  onRemove: (index) => setState(() => photos.removeAt(index)),
+                ),
               FilledButton.icon(
                 onPressed: saving || pickingPhoto ? null : save,
                 icon: const Icon(_consumptionIcon),

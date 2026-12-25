@@ -12,6 +12,10 @@ const _missingDepotNotesRpc = {
   'code': 'PGRST202',
   'message': 'No sync RPC accepts p_include_depot_notes',
 };
+const _missingCapturePhotoCountsRpc = {
+  'code': 'PGRST202',
+  'message': 'No sync RPC accepts p_include_capture_photo_counts',
+};
 
 void main() {
   late HttpServer server;
@@ -138,7 +142,7 @@ void main() {
       snapshot('piece'),
       expectedRevision: _revision,
     );
-    expect(writes, hasLength(3));
+    expect(writes, hasLength(6));
     expect(writes.first['p_include_depot_notes'], isTrue);
     expect(writes.last, isNot(contains('p_include_depot_notes')));
     expect(writes.last['p_expected_revision'], _revision);
@@ -158,7 +162,22 @@ void main() {
         client.write(_account, pending, expectedRevision: _revision),
         throwsA(isA<CloudSyncDepotNotesUpgradeRequired>()),
       );
-      expect(writes, hasLength(2));
+      expect(writes, hasLength(5));
     }
+  });
+
+  test('retries without capture photo counts on an older server', () async {
+    firstError = _missingCapturePhotoCountsRpc;
+    final saved = await client.write(
+      _account,
+      snapshot('piece'),
+      expectedRevision: _revision,
+    );
+
+    expect(writes, hasLength(2));
+    expect(writes.first['p_include_capture_photo_counts'], isTrue);
+    expect(writes.last, isNot(contains('p_include_capture_photo_counts')));
+    expect(writes.last['p_include_operation_dates'], isTrue);
+    expect(saved?.revision, 'new-revision');
   });
 }

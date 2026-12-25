@@ -407,7 +407,10 @@ class _StockFormState extends State<StockForm> {
   InventoryUnit get unit => lines.first.unit!;
   double get enteredQuantity => lines.first.enteredQuantity;
 
-  int get photoCount => (widget.existingPhotos?.remaining ?? 0) + images.length;
+  int get photoCount =>
+      (widget.existingPhotos?.remaining ?? 0) +
+      widget.capturedPhotoCount +
+      images.length;
   bool get requiresPhoto => _requiresTransactionPhoto(
     widget.initialDraft?.draft,
     widget.existingPhotos,
@@ -618,6 +621,10 @@ class _StockFormState extends State<StockForm> {
     try {
       await widget.onSavePurchases!(items);
       if (mounted) Navigator.pop(context, true);
+    } on StateError catch (error) {
+      if (!mounted) return;
+      setState(() => saving = false);
+      message(context, error.message);
     } catch (_) {
       if (!mounted) return;
       setState(() => saving = false);
@@ -643,6 +650,10 @@ class _StockFormState extends State<StockForm> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (widget.capturePreview case final preview?) ...[
+          preview,
+          const SizedBox(height: 12),
+        ],
         if (creating && widget.receiptScanner != null) ...[
           SizedBox(
             width: double.infinity,

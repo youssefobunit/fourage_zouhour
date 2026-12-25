@@ -3,6 +3,7 @@ part of 'main.dart';
 enum _PhonePhotoPurpose {
   sale('Vente'),
   purchase('Achat'),
+  operationCapture('Opération à compléter'),
   product('Ajouter un produit');
 
   const _PhonePhotoPurpose(this.label);

@@ -61,6 +61,59 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
   @override
   String? get accountId => _client.auth.currentUser?.id;
 
+  Future<void> submitOperationCapture({
+    required String id,
+    required String kind,
+    required String title,
+    required List<Uint8List> photos,
+  }) async {
+    await _client
+        .rpc(
+          'submit_forage_operation_capture',
+          params: {
+            'p_id': id,
+            'p_kind': kind,
+            'p_title': title,
+            'p_photos': photos.map(base64Encode).toList(),
+          },
+        )
+        .timeout(const Duration(seconds: 30));
+  }
+
+  Future<List<Map<String, dynamic>>> pendingOperationCaptures() async => [
+    for (final row
+        in await _client
+                .rpc('list_forage_operation_captures')
+                .timeout(const Duration(seconds: 15))
+            as List)
+      Map<String, dynamic>.from(row as Map),
+  ];
+
+  Future<List<Uint8List>> operationCapturePhotos(String id) async =>
+      (await _client
+                  .rpc(
+                    'read_forage_operation_capture_photos',
+                    params: {'p_id': id},
+                  )
+                  .timeout(const Duration(seconds: 15))
+              as List)
+          .cast<String>()
+          .map(base64Decode)
+          .toList();
+
+  Future<void> completeOperationCapture(
+    String id,
+    String attempt,
+    List<Map<String, Object?>> lines,
+  ) async {
+    await _client
+        .rpc(
+          'complete_forage_operation_capture',
+          params: {'p_id': id, 'p_attempt': attempt, 'p_lines': lines},
+        )
+        .timeout(const Duration(seconds: 35));
+  }
+
   Future<Map<String, dynamic>> scanPurchaseReceipt(Uint8List jpeg) async {
     final result = await _client.functions
         .invoke('scan-purchase-receipt', body: {'image': base64Encode(jpeg)})
@@ -545,6 +598,21 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     bool needsDepotTypes = false,
     bool needsOperationDates = false,
   }) async {
+    try {
+      return await _client.rpc(
+        name,
+        params: {
+          ...params,
+          'p_include_depot_notes': true,
+          'p_include_consumption_beneficiaries': true,
+          'p_include_depot_types': true,
+          'p_include_operation_dates': true,
+          'p_include_capture_photo_counts': true,
+        },
+      );
+    } on PostgrestException catch (error) {
+      if (error.code != 'PGRST202') rethrow;
+    }
     try {
       return await _client.rpc(
         name,

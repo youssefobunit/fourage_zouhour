@@ -299,5 +299,94 @@ for (const [kind,id] of [['purchase','42'], ['sale','sale']]) {
   await assert.rejects(savePayment(kind,id,[]), {code:'23505'});
   checks += 7;
 }
+
+// A capture is a handoff, and its original photos survive completion.
+const captures = {sale:'1'.repeat(32), purchase:'2'.repeat(32), consumption:'3'.repeat(32)};
+const capturedPhotos = Array(10).fill('/9j/2Q==');
+const submitCapture = (user, kind, photos, title = null) => asUser(user,
+  'select submit_forage_operation_capture($1,$2,$3,$4)',
+  [captures[kind], kind, title, JSON.stringify(photos)]);
+const readCaptures = async user => (await asUser(user,
+  'select list_forage_operation_captures() data')).rows[0].data;
+const completeCapture = (user, kind, lines, attempt = '4'.repeat(32)) => asUser(user,
+  'select complete_forage_operation_capture($1,$2,$3)',
+  [captures[kind], attempt, JSON.stringify(lines)]);
+const captureStock = {
+  product_id:sheet.id, depot_id:'general-depot', pieces:1, quantity:1,
+  unit:'piece', operation_date:'2026-12-25', images:'[]', transport_charge:'none'
+};
+const captureSale = {...captureStock, client_id:'client'};
+const capturePurchase = {...captureStock, supplier_id:'supplier', receipt_number:'B-CAP'};
+const captureConsumption = {
+  product_id:sheet.id, depot_id:'general-depot', pieces:1,
+  operation_date:'2026-12-25', beneficiary:'Atelier'
+};
+
+await assert.rejects(submitCapture(admin, 'sale', capturedPhotos), {code:'42501'});
+await assert.rejects(submitCapture(manager, 'sale', []), {code:'22023'});
+await assert.rejects(submitCapture(manager, 'sale', [...capturedPhotos,'/9j/2Q==']), {code:'22023'});
+await submitCapture(manager, 'sale', capturedPhotos, '  Pièce à vendre  ');
+await submitCapture(manager, 'sale', capturedPhotos, 'Pièce à vendre');
+await submitCapture(manager, 'purchase', capturedPhotos);
+await submitCapture(manager, 'consumption', capturedPhotos);
+await assert.rejects(readCaptures(manager), {code:'42501'});
+await assert.rejects(readCaptures(worker), {code:'42501'});
+await assert.rejects(completeCapture(manager, 'sale', [captureSale]), {code:'42501'});
+const qr = await asUser(manager, `
+  with session as materialized (
+    select set_config('request.jwt.claims','{"session_id":"70000000-0000-0000-0000-000000000001"}',true)
+  ) select start_forage_phone_photo_batch('operationCapture',10) id from session
+`);
+assert.deepEqual((await db.query(
+  'select purpose, photo_limit from forage_phone_photo_requests where id=$1',
+  [qr.rows[0].id]
+)).rows[0], {purpose:'operationCapture', photo_limit:10});
+const pending = await readCaptures(admin);
+assert.equal(pending.length, 3);
+assert.equal(pending.find(row=>row.kind==='sale').title, 'Pièce à vendre');
+assert.equal(pending.find(row=>row.kind==='purchase').title, null);
+assert.equal(pending[0].photo_count, 10);
+assert.deepEqual((await asUser(admin, 'select read_forage_operation_capture_photos($1) data',
+  [captures.sale])).rows[0].data, capturedPhotos);
+
+await changeWorkshop(owner, workshop => {
+  workshop.products.find(row=>row.id===sheet.id).initial_stock = 20;
+  workshop.clients.push({id:'client', name:'Client', company:'', phone:'', ice:'', images:'[]'});
+  workshop.suppliers.push({id:'supplier', name:'Fournisseur', company:'', contact:'', images:'[]'});
+});
+await assert.rejects(completeCapture(admin, 'sale', [{...captureSale, pieces:1000}]), {code:'23514'});
+await assert.rejects(completeCapture(admin, 'purchase', [capturePurchase,
+  {...capturePurchase, product_id:'missing'}]), {code:'22023'});
+assert.equal((await readCaptures(admin)).length, 3);
+
+await completeCapture(admin, 'sale', [captureSale]);
+await completeCapture(admin, 'sale', [captureSale]);
+await assert.rejects(completeCapture(admin, 'sale', [captureSale], '5'.repeat(32)), {code:'P0002'});
+await db.query("update profiles set role='validation', allowed_pages='{stock}', writable_pages='{stock}' where id=$1", [worker]);
+await completeCapture(worker, 'purchase', [capturePurchase, {...capturePurchase, pieces:2, quantity:2}]);
+await completeCapture(admin, 'consumption', [captureConsumption]);
+assert.deepEqual(await readCaptures(admin), []);
+const capturedWorkshop = (await db.query("select snapshot from workshop_snapshots where id='main'")).rows[0].snapshot;
+const capturedSale = capturedWorkshop.sales.filter(row=>row.id===captures.sale);
+assert.equal(capturedSale.length, 1);
+assert.equal(capturedSale[0].draft, 1);
+assert.deepEqual(JSON.parse(capturedSale[0].images), capturedPhotos);
+const capturedPurchases = capturedWorkshop.stock_additions.filter(row=>row.receipt_number==='B-CAP');
+assert.deepEqual(capturedPurchases.map(row=>row.draft), [1, 1]);
+assert.deepEqual(JSON.parse(capturedPurchases[0].images), capturedPhotos);
+const capturedConsumption = (await db.query('select photo_count, images from forage_stock_consumptions where id=$1',
+  [captures.consumption])).rows[0];
+assert.equal(capturedConsumption.photo_count, 10);
+assert.deepEqual(JSON.parse(capturedConsumption.images), capturedPhotos);
+for (const [signature, count] of [
+  ['($1,null)', 4],
+  ['($1,null,true,true,true,true)', 4],
+  ['($1,null,true,true,true,true,true)', 10],
+]) {
+  const synced = (await asUser(admin, `select read_forage_sync${signature} data`, [admin])).rows[0].data;
+  assert.equal(synced.snapshot.stock_consumptions.find(row=>row.id===captures.consumption).photo_count, count);
+}
+checks += 28;
+
 console.log(`Passed ${checks} database security checks and migration replay.`);
 await db.close();

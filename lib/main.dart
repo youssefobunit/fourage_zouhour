@@ -57,6 +57,7 @@ part 'workshop_sync.dart';
 part 'workshop_notifications.dart';
 part 'workshop_photo.dart';
 part 'phone_photo.dart';
+part 'operation_capture.dart';
 part 'purchase_receipt.dart';
 part 'accounting_payments.dart';
 part 'tube_montage.dart';
@@ -2388,7 +2389,7 @@ class AppDatabase {
   Future<Database> _open() async {
     final database = await openDatabase(
       _databasePath ?? join(await getDatabasesPath(), _databaseName),
-      version: 48,
+      version: 49,
       onCreate: (database, version) async {
         await database.execute(
           "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL, full_name TEXT NOT NULL, admin INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'accountant', roles TEXT NOT NULL DEFAULT '[\"accountant\"]', allowed_pages TEXT NOT NULL DEFAULT '[]', writable_pages TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', leave_until INTEGER, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, is_private_owner INTEGER NOT NULL DEFAULT 0)",
@@ -2817,6 +2818,12 @@ class AppDatabase {
           );
         }
         if (oldVersion < 48) await _createUnpaidTable(database);
+        if (oldVersion >= 41 && oldVersion < 49) {
+          await _expandStockConsumptionPhotoLimit(database);
+        }
+        if (oldVersion < 49) {
+          await _setWorkshopSyncSetting(database, 'cloud_sync_revision', null);
+        }
       },
     );
     await database.insert('depots', const {
@@ -7012,6 +7019,7 @@ class _ForageHomeState extends State<ForageHome> {
         cloud.accountId != user.id ||
         !(user.canWritePage(AppPage.stock) ||
             user.canWritePage(AppPage.products) ||
+            user.canManageProductionOrders ||
             user.canValidate)) {
       return null;
     }
@@ -7065,7 +7073,10 @@ class _ForageHomeState extends State<ForageHome> {
     if (sent == true && mounted) message(context, 'Envoi au PC terminé.');
   }
 
-  Future<void> addStock({String? initialProductId}) async {
+  Future<void> addStock({
+    String? initialProductId,
+    _CapturedOperation? capture,
+  }) async {
     if (!widget.user.canWritePage(AppPage.stock)) {
       return forbidden('Seul l’administrateur peut ajouter du stock.');
     }
@@ -7083,8 +7094,30 @@ class _ForageHomeState extends State<ForageHome> {
           canPreviewAttachments: widget.user.isAdmin,
           photoSync: widget.database.cloudSync,
           initialProductId: initialProductId,
+          capturePreview: capture == null
+              ? null
+              : _OperationCapturePreview(capture),
+          capturedPhotoCount: capture?.photos.length ?? 0,
           receiptScanner: PurchaseReceiptScanner(widget.database.cloudSync),
           onSavePurchases: (lines) async {
+            if (capture != null) {
+              await _completeOperationCapture(capture, [
+                for (final line in lines)
+                  {
+                    'product_id': line.productId,
+                    'depot_id': line.depotId,
+                    'pieces': line.pieces,
+                    'receipt_number': line.receiptNumber,
+                    'supplier_id': line.supplierId,
+                    'quantity': line.quantity,
+                    'unit': line.unit.name,
+                    'images': widget.database._imagesToJson(line.images),
+                    'transport_charge': line.transportCharge.name,
+                    'operation_date': _operationDateValue(line.operationDate),
+                  },
+              ]);
+              return;
+            }
             final drafts = await widget.database.addPurchaseDrafts(lines);
             if (!mounted) return;
             setState(() => stockAdditions = [...drafts, ...stockAdditions]);
@@ -7096,7 +7129,9 @@ class _ForageHomeState extends State<ForageHome> {
     );
     if (!mounted || saved != true) return;
     message(context, 'Bon enregistré en brouillon. Validation requise.');
-    if (widget.database.cloudSync != null) unawaited(_synchronizeWorkshop());
+    if (widget.database.cloudSync != null) {
+      unawaited(_synchronizeWorkshop(reload: capture != null));
+    }
   }
 
   Future<void> addStockFor(Product product) async {
@@ -7148,7 +7183,7 @@ class _ForageHomeState extends State<ForageHome> {
     return item;
   }
 
-  Future<void> addSale() async {
+  Future<void> addSale({_CapturedOperation? capture}) async {
     if (!widget.user.canWritePage(AppPage.stock)) {
       return forbidden('Seul l’administrateur peut enregistrer une vente.');
     }
@@ -7165,10 +7200,30 @@ class _ForageHomeState extends State<ForageHome> {
           onAddClient: addClient,
           canPreviewAttachments: widget.user.isAdmin,
           photoSync: widget.database.cloudSync,
+          capturePreview: capture == null
+              ? null
+              : _OperationCapturePreview(capture),
+          capturedPhotoCount: capture?.photos.length ?? 0,
+          onSaveCapture: capture == null
+              ? null
+              : (sale) => _completeOperationCapture(capture, [
+                  widget.database._saleToRow(sale)
+                    ..remove('id')
+                    ..remove('created_at')
+                    ..remove('draft'),
+                ]),
         ),
       ),
     );
     if (!mounted || sale == null) return;
+    if (capture != null) {
+      message(
+        context,
+        'Vente enregistrée comme brouillon : validation requise.',
+      );
+      unawaited(_synchronizeWorkshop(reload: true));
+      return;
+    }
     final item = Sale(
       id: sale.id,
       productId: sale.productId,
@@ -7315,7 +7370,7 @@ class _ForageHomeState extends State<ForageHome> {
     );
   }
 
-  Future<void> _openStockConsumption() async {
+  Future<void> _openStockConsumption({_CapturedOperation? capture}) async {
     final user = widget.user;
     if (!user.canAccess(AppPage.stock) || !user.canWritePage(AppPage.stock)) {
       return forbidden('Vous n’avez pas le droit de sortir du stock.');
@@ -7343,8 +7398,23 @@ class _ForageHomeState extends State<ForageHome> {
                   .toList()
                 ..sort(),
           actor: user,
+          capture: capture,
           available: depotStock,
           onSave: (value) async {
+            if (capture != null) {
+              await _completeOperationCapture(capture, [
+                {
+                  'product_id': value.productId,
+                  'depot_id': value.depotId,
+                  'machine_id': value.machineId,
+                  'beneficiary': value.beneficiary,
+                  'operation_date': _operationDateValue(value.operationDate),
+                  'pieces': value.pieces,
+                },
+              ]);
+              if (mounted) unawaited(_synchronizeWorkshop(reload: true));
+              return;
+            }
             final item = await widget.database.recordStockConsumption(
               id: value.id,
               actor: user,
@@ -8891,6 +8961,7 @@ class _ForageHomeState extends State<ForageHome> {
                 AppHeader(
                   title: 'Machines',
                   user: widget.user,
+                  onScanPhoto: _photoScannerAction,
                   onLogout: widget.onLogout,
                   onOpenTeam: () {},
                   onOpenBackups: () {},
@@ -9038,6 +9109,9 @@ class _ForageHomeState extends State<ForageHome> {
         onPurchase: addStock,
         onSale: addSale,
         onConsume: _openStockConsumption,
+        onCompleteCaptures: _canCompleteOperationCaptures
+            ? _openOperationCaptures
+            : null,
         onOpenDepots: () => _openDepots(context),
         onOpenRecords: openStockRecords,
         onOpenPayments: openTransactionPayments,
@@ -9205,6 +9279,11 @@ class _ForageHomeState extends State<ForageHome> {
       hasActive: hasMyActiveOperation,
       onAdd: addMachine,
       onStart: start,
+      onCaptureOperation:
+          widget.user.canManageProductionOrders &&
+              _operationCaptureCloud != null
+          ? _openOperationCaptureForm
+          : null,
       onFinish: finish,
       onManage: manageMachine,
       onConfigureOrders: widget.user.isAdmin
@@ -13854,6 +13933,7 @@ class StockPage extends StatelessWidget {
     required this.onOpenPayments,
     this.onOpenPartners,
     this.onConsume,
+    this.onCompleteCaptures,
   });
   final List<Product> products;
   final List<ProductCategory> categories;
@@ -13868,6 +13948,7 @@ class StockPage extends StatelessWidget {
   final VoidCallback onOpenPayments;
   final VoidCallback? onOpenPartners;
   final VoidCallback? onConsume;
+  final VoidCallback? onCompleteCaptures;
   @override
   Widget build(BuildContext context) {
     final muted = _atelierMuted(context);
@@ -13932,6 +14013,14 @@ class StockPage extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 16),
+          if (onCompleteCaptures case final openCaptures?) ...[
+            OutlinedButton.icon(
+              onPressed: openCaptures,
+              icon: const Icon(PhosphorIconsRegular.camera),
+              label: const Text('Opérations à compléter'),
+            ),
+            const SizedBox(height: 14),
+          ],
           if (canEdit) ...[
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: 4),
@@ -15638,6 +15727,7 @@ class MachinesPage extends StatelessWidget {
     this.onConfigureOrders,
     this.onAddExternal,
     this.onProductionSettings,
+    this.onCaptureOperation,
   });
   final List<FactoryMachine> machines;
   final List<Operation> operations;
@@ -15658,6 +15748,7 @@ class MachinesPage extends StatelessWidget {
   final ValueChanged<FactoryMachine>? onConfigureOrders;
   final VoidCallback? onAddExternal;
   final VoidCallback? onProductionSettings;
+  final VoidCallback? onCaptureOperation;
   @override
   Widget build(BuildContext context) => Page(
     child: Column(
@@ -15678,6 +15769,12 @@ class MachinesPage extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
+              if (onCaptureOperation case final capture?)
+                FilledButton.icon(
+                  onPressed: capture,
+                  icon: const Icon(PhosphorIconsRegular.camera),
+                  label: const Text('Photographier une opération'),
+                ),
               if (showReviews)
                 Badge(
                   isLabelVisible: pendingReviews > 0,
@@ -20197,6 +20294,8 @@ class StockForm extends StatefulWidget {
     this.initialProductId,
     this.initialDraft,
     this.existingPhotos,
+    this.capturePreview,
+    this.capturedPhotoCount = 0,
   });
   final List<Product> products;
   final List<ProductCategory> categories;
@@ -20214,6 +20313,8 @@ class StockForm extends StatefulWidget {
   final String? initialProductId;
   final StockAddition? initialDraft;
   final ValidationDraftPhotos? existingPhotos;
+  final Widget? capturePreview;
+  final int capturedPhotoCount;
 
   @override
   State<StockForm> createState() => _StockFormState();
@@ -20573,6 +20674,9 @@ class SaleForm extends StatefulWidget {
     this.photoSync,
     this.initialDraft,
     this.existingPhotos,
+    this.capturePreview,
+    this.capturedPhotoCount = 0,
+    this.onSaveCapture,
   });
   final List<Product> products;
   final List<ProductCategory> categories;
@@ -20585,6 +20689,9 @@ class SaleForm extends StatefulWidget {
   final CloudSyncClient? photoSync;
   final Sale? initialDraft;
   final ValidationDraftPhotos? existingPhotos;
+  final Widget? capturePreview;
+  final int capturedPhotoCount;
+  final Future<void> Function(Sale)? onSaveCapture;
 
   @override
   State<SaleForm> createState() => _SaleFormState();
@@ -20600,8 +20707,12 @@ class _SaleFormState extends State<SaleForm> {
   final images = <Uint8List>[];
   InventoryUnit unit = InventoryUnit.piece;
   TransportCharge transportCharge = TransportCharge.none;
+  bool saving = false;
 
-  int get photoCount => (widget.existingPhotos?.remaining ?? 0) + images.length;
+  int get photoCount =>
+      (widget.existingPhotos?.remaining ?? 0) +
+      widget.capturedPhotoCount +
+      images.length;
   bool get requiresPhoto => _requiresTransactionPhoto(
     widget.initialDraft?.draft,
     widget.existingPhotos,
@@ -20706,7 +20817,8 @@ class _SaleFormState extends State<SaleForm> {
     if (added != null && mounted) setState(() => clientId = added.id);
   }
 
-  void save() {
+  Future<void> save() async {
+    if (saving) return;
     final entered = number(quantity.text);
     if (operationDate == null) {
       return message(context, 'Choisissez la date de la vente.');
@@ -20730,34 +20842,60 @@ class _SaleFormState extends State<SaleForm> {
         'La quantité demandée dépasse le stock disponible dans ce dépôt.',
       );
     }
-    Navigator.pop(
-      context,
-      Sale(
-        id:
-            widget.initialDraft?.id ??
-            DateTime.now().microsecondsSinceEpoch.toString(),
-        productId: productId!,
-        depotId: depotId!,
-        clientId: clientId!,
-        pieces: pieces,
-        quantity: entered,
-        unit: unit,
-        images: images,
-        createdAt: widget.initialDraft?.createdAt ?? DateTime.now(),
-        operationDate: operationDate,
-        transportCharge: transportCharge,
-      ),
+    final sale = Sale(
+      id:
+          widget.initialDraft?.id ??
+          DateTime.now().microsecondsSinceEpoch.toString(),
+      productId: productId!,
+      depotId: depotId!,
+      clientId: clientId!,
+      pieces: pieces,
+      quantity: entered,
+      unit: unit,
+      images: images,
+      createdAt: widget.initialDraft?.createdAt ?? DateTime.now(),
+      operationDate: operationDate,
+      transportCharge: transportCharge,
     );
+    if (widget.onSaveCapture case final saveCapture?) {
+      setState(() => saving = true);
+      try {
+        await saveCapture(sale);
+      } on StateError catch (error) {
+        if (mounted) message(context, error.message);
+        return;
+      } catch (_) {
+        if (mounted) {
+          message(
+            context,
+            'Enregistrement impossible. Vos saisies sont conservées.',
+          );
+        }
+        return;
+      } finally {
+        if (mounted) setState(() => saving = false);
+      }
+    }
+    if (mounted) Navigator.pop(context, sale);
   }
 
   @override
-  Widget build(BuildContext context) => FormShell(
+  Widget build(BuildContext context) => PopScope(
+    canPop: !saving,
+    child: IgnorePointer(ignoring: saving, child: _form(context)),
+  );
+
+  Widget _form(BuildContext context) => FormShell(
     title: widget.initialDraft == null ? 'Vente' : 'Modifier la vente',
     icon: _WorkspaceIcons.sale,
     subtitle: requiresPhoto ? 'Au moins une photo est obligatoire.' : null,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (widget.capturePreview case final preview?) ...[
+          preview,
+          const SizedBox(height: 12),
+        ],
         _OperationDateField(
           label: 'Date de la vente',
           date: operationDate,
@@ -20955,10 +21093,12 @@ class _SaleFormState extends State<SaleForm> {
         SizedBox(
           width: double.infinity,
           child: FilledButton.icon(
-            onPressed: save,
+            onPressed: saving ? null : save,
             icon: const Icon(_WorkspaceIcons.sale),
             label: Text(
-              widget.initialDraft == null
+              saving
+                  ? 'Enregistrement…'
+                  : widget.initialDraft == null
                   ? 'Enregistrer la vente'
                   : 'Enregistrer les modifications',
             ),
