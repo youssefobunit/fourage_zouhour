@@ -8,6 +8,7 @@ Future<void> _openWorkspaceSettings(
   required VoidCallback onLogout,
   VoidCallback? onOpenExport,
   VoidCallback? onOpenDeveloper,
+  VoidCallback? onOpenProductionSettings,
   Future<void> Function(String)? onRenameProfile,
   WorkshopNotifications? notifications,
 }) => Navigator.of(context).push<void>(
@@ -25,6 +26,7 @@ Future<void> _openWorkspaceSettings(
       },
       onOpenExport: onOpenExport,
       onOpenDeveloper: onOpenDeveloper,
+      onOpenProductionSettings: onOpenProductionSettings,
       onRenameProfile: onRenameProfile,
       notifications: notifications,
     ),
@@ -40,6 +42,7 @@ class SettingsPage extends StatefulWidget {
     required this.onLogout,
     this.onOpenExport,
     this.onOpenDeveloper,
+    this.onOpenProductionSettings,
     this.onRenameProfile,
     this.notifications,
     this.biometricLogin,
@@ -52,6 +55,7 @@ class SettingsPage extends StatefulWidget {
   final VoidCallback onLogout;
   final VoidCallback? onOpenExport;
   final VoidCallback? onOpenDeveloper;
+  final VoidCallback? onOpenProductionSettings;
   final Future<void> Function(String)? onRenameProfile;
   final WorkshopNotifications? notifications;
   final BiometricLogin? biometricLogin;
@@ -229,6 +233,14 @@ class _SettingsPageState extends State<SettingsPage> {
                               detail: 'Télécharger ou restaurer les données',
                               onTap: widget.onOpenBackups,
                             ),
+                            if (widget.onOpenProductionSettings
+                                case final openProduction?)
+                              _SettingsRow(
+                                icon: _WorkspaceIcons.machines,
+                                accent: accent,
+                                title: 'Paramètres de production',
+                                onTap: openProduction,
+                              ),
                           ],
                           if (widget.onOpenExport case final export?)
                             _SettingsRow(

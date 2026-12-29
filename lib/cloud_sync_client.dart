@@ -288,6 +288,30 @@ class SupabaseCloudSyncClient implements CloudSyncClient {
     );
   }
 
+  Future<void> saveRoulageTubeLinks({
+    required String sheetId,
+    required String sourceId,
+    required Map<String, Map<String, int>> tubeCounts,
+    required Map<String, String> expectedRevisions,
+  }) async {
+    await _client.rpc(
+      'save_forage_roulage_tube_links',
+      params: {
+        'p_sheet': sheetId,
+        'p_source': sourceId,
+        'p_tubes': tubeCounts,
+        'p_expected': expectedRevisions,
+      },
+    );
+  }
+
+  Future<void> saveRoulageWasteDepot(String depotId) async {
+    await _client.rpc(
+      'save_forage_roulage_waste_depot',
+      params: {'p_depot': depotId},
+    );
+  }
+
   Future<void> recordTubeProduction({
     required String id,
     required String machineId,

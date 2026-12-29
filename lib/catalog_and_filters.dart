@@ -582,17 +582,25 @@ class _CatalogInventory {
         continue;
       }
       (_byMembership[_catalogMembershipId(product)] ??= []).add(product.id);
+      _weights[product.id] = product.kilogramsPerPiece;
     }
   }
 
   final List<Depot> depots;
   final int Function(String, String) depotStock;
   final _byMembership = <String, List<String>>{};
+  final _weights = <String, double>{};
 
   int quantity(String productId, int Function(String) stock) =>
       (_byMembership[productId] ?? [productId]).fold(
         0,
         (total, id) => total + stock(id),
+      );
+
+  double weight(String productId, int Function(String) stock) =>
+      (_byMembership[productId] ?? [productId]).fold(
+        0.0,
+        (total, id) => total + stock(id) * (_weights[id] ?? 0),
       );
 
   String depotLabel(Iterable<String> ids) {

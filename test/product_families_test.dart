@@ -351,7 +351,12 @@ void main() {
                     for (final item in items)
                       SizedBox(
                         width: 170,
-                        child: forage.ProductCard(product: item, onTap: () {}),
+                        child: forage.ProductCard(
+                          product: item,
+                          quantity: 3,
+                          totalWeight: 42,
+                          onTap: () {},
+                        ),
                       ),
                   ],
                 ),
@@ -381,6 +386,15 @@ void main() {
       expectSquarePhoto(modelPhoto);
       await tester.tap(find.text('Série TRI'));
       await tester.pump();
+      final tooltip = tester.widget<Tooltip>(
+        find.descendant(
+          of: find.byType(forage.ProductCard),
+          matching: find.byType(Tooltip),
+        ),
+      );
+      expect(tooltip.message, contains('TRI-17'));
+      expect(tooltip.message, contains('Stock total : 3'));
+      expect(tooltip.message, contains('Poids total : 42 kg'));
       expect(find.text('TRI-17'), findsOne);
       expectSquarePhoto(productPhoto);
       final productCrop = find.descendant(

@@ -157,7 +157,8 @@ class _ProductionData {
       payments = const [],
       stockDeltas = const {},
       tubeLinks = const [],
-      categoryRules = const {};
+      categoryRules = const {},
+      roulageWasteDepotId = null;
 
   factory _ProductionData.fromRow(Map<String, dynamic> row) {
     List<Map> rows(String key) => (row[key] as List).cast<Map>();
@@ -205,6 +206,7 @@ class _ProductionData {
           _ProductionProcess.values.byName(row['process'] as String):
               _ProductionCategoryRules.fromRow(row),
       },
+      roulageWasteDepotId: row['roulage_waste_depot_id'] as String?,
     );
   }
 
@@ -219,6 +221,7 @@ class _ProductionData {
     required this.stockDeltas,
     required this.tubeLinks,
     required this.categoryRules,
+    required this.roulageWasteDepotId,
   });
 
   final String? revision;
@@ -231,6 +234,7 @@ class _ProductionData {
   final Map<(String, String), int> stockDeltas;
   final List<_TubeLink> tubeLinks;
   final Map<_ProductionProcess, _ProductionCategoryRules> categoryRules;
+  final String? roulageWasteDepotId;
 }
 
 class _ProductionSettingsForm extends StatefulWidget {
@@ -239,6 +243,10 @@ class _ProductionSettingsForm extends StatefulWidget {
     required this.rules,
     required this.initialProcess,
     required this.save,
+    required this.openRoulageLinks,
+    required this.wasteDepots,
+    required this.wasteDepotId,
+    required this.saveWasteDepot,
   });
 
   final List<ProductCategory> categories;
@@ -246,6 +254,10 @@ class _ProductionSettingsForm extends StatefulWidget {
   final _ProductionProcess initialProcess;
   final Future<bool> Function(_ProductionProcess, _ProductionCategoryRules)
   save;
+  final VoidCallback openRoulageLinks;
+  final Map<String, String> wasteDepots;
+  final String? wasteDepotId;
+  final Future<bool> Function(String) saveWasteDepot;
 
   @override
   State<_ProductionSettingsForm> createState() =>
@@ -256,6 +268,16 @@ class _ProductionSettingsFormState extends State<_ProductionSettingsForm> {
   late final _drafts = {...widget.rules};
   late var _process = widget.initialProcess;
   bool _saving = false;
+  late String? _wasteDepot = widget.wasteDepotId;
+
+  Future<void> _saveWasteDepot() async {
+    if (_saving || _wasteDepot == null) return;
+    setState(() => _saving = true);
+    final saved = await widget.saveWasteDepot(_wasteDepot!);
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (saved) message(context, 'Dépôt des déchets enregistré.');
+  }
 
   Future<void> _save(_ProductionCategoryRules rules) async {
     if (_saving) return;
@@ -346,6 +368,29 @@ class _ProductionSettingsFormState extends State<_ProductionSettingsForm> {
                   ? null
                   : () => _save(selected),
               child: const Text('Enregistrer les paramètres'),
+            ),
+          ],
+          if (_process == _ProductionProcess.roulage) ...[
+            const Divider(),
+            OutlinedButton.icon(
+              onPressed: _saving ? null : widget.openRoulageLinks,
+              icon: const Icon(Icons.link_rounded),
+              label: const Text('Lier une tôle à des tubes'),
+            ),
+            SearchChoiceField(
+              label: 'Dépôt des déchets de roulage',
+              options: widget.wasteDepots,
+              selected: {if (widget.wasteDepots.containsKey(_wasteDepot)) _wasteDepot!},
+              allowClear: false,
+              onChanged: (ids) {
+                if (!_saving) setState(() => _wasteDepot = ids.single);
+              },
+            ),
+            FilledButton(
+              onPressed: _saving || !widget.wasteDepots.containsKey(_wasteDepot)
+                  ? null
+                  : _saveWasteDepot,
+              child: const Text('Enregistrer le dépôt des déchets'),
             ),
           ],
         ],
@@ -892,11 +937,12 @@ class _ProductionSection extends StatelessWidget {
                           Wrap(
                             spacing: 7,
                             children: [
-                              OutlinedButton.icon(
-                                onPressed: () => linkTube(machine),
-                                icon: const Icon(Icons.link_rounded),
-                                label: const Text('Lier une tôle'),
-                              ),
+                              if (machine.process == _ProductionProcess.crepinage)
+                                OutlinedButton.icon(
+                                  onPressed: () => linkTube(machine),
+                                  icon: const Icon(Icons.link_rounded),
+                                  label: const Text('Lier une tôle'),
+                                ),
                               IconButton(
                                 onPressed: () => edit(machine),
                                 tooltip: 'Modifier la machine',

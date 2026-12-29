@@ -1326,11 +1326,13 @@ class Product {
   bool get hoseManagedByMeter => isHose && hoseUnit == HoseUnit.meter;
   bool get isDiameterBased => kind == ProductKind.diameter;
   bool get isOther => catalogType == CatalogProductType.other;
+  bool get isScrap => parentProductId != null && id == 'scrap-$parentProductId';
   bool get canBeUsedInMachine =>
-      !isOther && (productionInput ?? kind == ProductKind.standard);
-  bool get canBePurchased => !manufactured || canBeUsedInMachine;
-  String get displayReference => reference.isEmpty ? name : reference;
-  String get typeLabel => catalogType?.label ?? kind.label;
+      !isScrap && !isOther && (productionInput ?? kind == ProductKind.standard);
+  bool get canBePurchased => !isScrap && (!manufactured || canBeUsedInMachine);
+  String get displayReference =>
+      isScrap || reference.isEmpty ? name : reference;
+  String get typeLabel => isScrap ? 'Déchet' : catalogType?.label ?? kind.label;
 
   bool get hasCalculatedDiameters =>
       (kind == ProductKind.standard && !isOther) ||
@@ -7638,6 +7640,10 @@ class _ForageHomeState extends State<ForageHome> {
             'La liaison a changé. Rouvrez le formulaire de production.',
           (_, 'Invalid tube production') =>
             'Vérifiez le montage, la quantité de tubes et les déchets.',
+          (_, 'Roulage waste depot required') =>
+            'Configurez le dépôt des déchets dans les paramètres de roulage.',
+          (_, 'Invalid Roulage waste depot') => 'Choisissez un dépôt de stock qui ne sert pas de départ aux tôles du roulage.',
+          (_, 'Tube already linked to another sheet or depot') => 'Un tube est déjà lié. Actualisez les paramètres et vérifiez les liaisons.',
           (_, 'Unbalanced production quantities') => 'Les quantités de matière, de retour et de déchets ne correspondent pas.',
           (_, 'Material already collected') =>
             'Le prélèvement est déjà confirmé.',
@@ -7706,13 +7712,47 @@ class _ForageHomeState extends State<ForageHome> {
         builder: (_) => _ProductionSettingsForm(
           categories: categories,
           rules: _production.value.categoryRules,
-          initialProcess: process ?? _ProductionProcess.values.first,
+          initialProcess: process ?? _ProductionProcess.roulage,
+          openRoulageLinks: _openRoulageLinks,
+          wasteDepots: {
+            for (final depot in depots)
+              if (depot.type != DepotType.production) depot.id: depot.name,
+          },
+          wasteDepotId: _production.value.roulageWasteDepotId,
+          saveWasteDepot: (depotId) => _changeProduction(
+            'roulage-waste-depot',
+            (cloud) => cloud.saveRoulageWasteDepot(depotId),
+          ),
           save: (type, rules) => _changeProduction(
             'production-categories-${type.name}',
             (cloud) => cloud.saveProductionCategories(
               type.name,
               rules.inputs,
               rules.outputs,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openRoulageLinks() async {
+    if (!widget.user.isAdmin) return;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _RoulageLinkForm(
+          products: products,
+          categories: categories,
+          depots: depots,
+          data: _production.value,
+          save: (sheet, source, tubes, revisions) => _changeProduction(
+            'roulage-links',
+            (cloud) => cloud.saveRoulageTubeLinks(
+              sheetId: sheet,
+              sourceId: source,
+              tubeCounts: tubes,
+              expectedRevisions: revisions,
             ),
           ),
         ),
@@ -7762,6 +7802,7 @@ class _ForageHomeState extends State<ForageHome> {
           products: products,
           depots: depots,
           links: _production.value.tubeLinks,
+          wasteDepotId: _production.value.roulageWasteDepotId,
           available: depotStock,
           save: (link, montage, tubes, scrap) => _changeProduction(
             id,
@@ -9099,6 +9140,7 @@ class _ForageHomeState extends State<ForageHome> {
                   canExport: widget.user.isAdmin || widget.user.canExport,
                   onOpenExport: openExcelExport,
                   onOpenDeveloper: () => _openDeveloper(context),
+                  onOpenProductionSettings: _openProductionSettings,
                   child: currentPage,
                 )
               : Column(
@@ -9118,6 +9160,7 @@ class _ForageHomeState extends State<ForageHome> {
                       canExport: widget.user.isAdmin || widget.user.canExport,
                       onOpenExport: openExcelExport,
                       onOpenDeveloper: () => _openDeveloper(context),
+                      onOpenProductionSettings: _openProductionSettings,
                       onRenameProfile: widget.onRenameProfile,
                       notifications: _notifications,
                     ),
@@ -9406,6 +9449,13 @@ class _ForageHomeState extends State<ForageHome> {
           _WorkspaceIcons.machines,
           addMachine,
         ),
+      if (user.isAdmin)
+        target(
+          'Paramètres de production',
+          'roulage liaisons tôles tubes déchets | إعدادات الإنتاج',
+          PhosphorIconsRegular.gearSix,
+          _openProductionSettings,
+        ),
       target(
         'Paramètres',
         'settings | الإعدادات | الاعدادات | بارامتر | باراميتر | بارامترات | الباراميتر',
@@ -9422,6 +9472,7 @@ class _ForageHomeState extends State<ForageHome> {
             onOpenDeveloper: user.isDeveloper
                 ? () => _openDeveloper(context)
                 : null,
+            onOpenProductionSettings: _openProductionSettings,
             onRenameProfile: widget.onRenameProfile,
             notifications: _notifications,
             onLogout: widget.onLogout,
@@ -9467,7 +9518,7 @@ class _ForageHomeState extends State<ForageHome> {
       if (locations.length != 1) return 'Indiquez le nom exact du dépôt.';
     }
     final variants = products.where(
-      (variant) => variant.parentProductId == item.id,
+      (variant) => !variant.isScrap && variant.parentProductId == item.id,
     );
     final counted =
         variants.isEmpty || item.catalogType?.supportsMontages == true
@@ -10638,6 +10689,7 @@ class AppHeader extends StatelessWidget {
     required this.onOpenExport,
     this.onOpenActivity,
     this.onOpenDeveloper,
+    this.onOpenProductionSettings,
     this.onScanPhoto,
     this.onRenameProfile,
     this.notifications,
@@ -10653,6 +10705,7 @@ class AppHeader extends StatelessWidget {
   final VoidCallback onOpenExport;
   final VoidCallback? onOpenActivity;
   final VoidCallback? onOpenDeveloper;
+  final VoidCallback? onOpenProductionSettings;
   final VoidCallback? onScanPhoto;
 
   final Future<void> Function(String)? onRenameProfile;
@@ -10668,6 +10721,7 @@ class AppHeader extends StatelessWidget {
       onOpenDeveloper: onOpenActivity != null && user.isDeveloper
           ? onOpenDeveloper
           : null,
+      onOpenProductionSettings: onOpenProductionSettings,
       onRenameProfile: onRenameProfile,
       notifications: notifications,
       onLogout: onLogout,
@@ -11162,6 +11216,7 @@ class WindowsWorkspaceShell extends StatefulWidget {
     required this.canExport,
     required this.onOpenExport,
     required this.onOpenDeveloper,
+    this.onOpenProductionSettings,
     this.onOpenReviews,
     this.onOpenCategories,
     this.onOpenDepots,
@@ -11185,6 +11240,7 @@ class WindowsWorkspaceShell extends StatefulWidget {
   final bool canExport;
   final VoidCallback onOpenExport;
   final VoidCallback onOpenDeveloper;
+  final VoidCallback? onOpenProductionSettings;
   final VoidCallback? onOpenReviews;
   final VoidCallback? onOpenCategories;
   final VoidCallback? onOpenDepots;
@@ -11290,6 +11346,7 @@ class _WindowsWorkspaceShellState extends State<WindowsWorkspaceShell> {
       onOpenBackups: widget.onOpenBackups,
       onOpenExport: widget.canExport ? widget.onOpenExport : null,
       onOpenDeveloper: widget.user.isDeveloper ? widget.onOpenDeveloper : null,
+      onOpenProductionSettings: widget.onOpenProductionSettings,
       onRenameProfile: widget.onRenameProfile,
       notifications: widget.notifications,
       onLogout: widget.onLogout,
@@ -12549,6 +12606,9 @@ class _ProductsPageState extends State<ProductsPage> {
                               product.id,
                               widget.stock,
                             ),
+                            totalWeight: !product.isHose && !product.isOther
+                                ? inventory.weight(product.id, widget.stock)
+                                : null,
                             onTap: () => Navigator.of(context).push(
                               PageRouteBuilder<void>(
                                 pageBuilder:
@@ -12605,65 +12665,83 @@ class ProductCard extends StatelessWidget {
     required this.product,
     required this.onTap,
     this.quantity,
+    this.totalWeight,
   });
   final Product product;
   final VoidCallback onTap;
   final int? quantity;
+  final double? totalWeight;
   @override
-  Widget build(BuildContext context) => InkWell(
-    onTap: onTap,
-    borderRadius: BorderRadius.circular(28),
-    child: Glass(
-      padding: const EdgeInsets.all(10),
-      child: AspectRatio(
-        aspectRatio: .92,
-        child: Column(
-          children: [
-            Expanded(
-              child: Center(
-                child: Hero(
-                  tag: 'product-image-${product.id}',
-                  child: ProductImage(
-                    product: product,
-                    height: 124,
-                    square: true,
+  Widget build(BuildContext context) => Tooltip(
+    message: _productStockTooltip(product, quantity, totalWeight: totalWeight),
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(28),
+      child: Glass(
+        padding: const EdgeInsets.all(10),
+        child: AspectRatio(
+          aspectRatio: .92,
+          child: Column(
+            children: [
+              Expanded(
+                child: Center(
+                  child: Hero(
+                    tag: 'product-image-${product.id}',
+                    child: ProductImage(
+                      product: product,
+                      height: 124,
+                      square: true,
+                    ),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              product.displayReference,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontWeight: FontWeight.w900),
-            ),
-            const SizedBox(height: 3),
-            Text(
-              productSpecification(product),
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: _atelierMuted(context), fontSize: 12),
-            ),
-            if (quantity case final amount?)
+              const SizedBox(height: 8),
               Text(
-                productQuantityLabel(product, amount),
-                maxLines: 2,
+                product.displayReference,
+                maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
+                style: const TextStyle(fontWeight: FontWeight.w900),
               ),
-          ],
+              const SizedBox(height: 3),
+              Text(
+                productSpecification(product),
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: _atelierMuted(context), fontSize: 12),
+              ),
+              if (quantity case final amount?)
+                Text(
+                  productQuantityLabel(product, amount),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     ),
   );
 }
+
+String _productStockTooltip(
+  Product product,
+  int? quantity, {
+  double? totalWeight,
+}) => [
+  product.name,
+  if (product.displayReference != product.name) product.displayReference,
+  if (quantity != null)
+    'Stock total : ${productQuantityLabel(product, quantity)}',
+  if (totalWeight != null && totalWeight > 0)
+    'Poids total : ${formatWeight(totalWeight)}',
+].join('\n');
 
 class ProductImage extends StatelessWidget {
   const ProductImage({
@@ -12742,7 +12820,7 @@ class ProductDetailsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final derivedProducts = allProducts
-        .where((item) => item.parentProductId == product.id)
+        .where((item) => !item.isScrap && item.parentProductId == product.id)
         .toList();
     // A template represents the sum of the sizes manufactured from it. Its
     // own row is only a recipe, so it must not inflate the displayed total.
@@ -13137,11 +13215,18 @@ class _DerivedProductTile extends StatelessWidget {
             ),
             const SizedBox(width: 10),
             Expanded(
-              child: Text(
-                product.displayReference,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w800),
+              child: Tooltip(
+                message: _productStockTooltip(
+                  product,
+                  pieces,
+                  totalWeight: product.kilogramsPerPiece * pieces,
+                ),
+                child: Text(
+                  product.displayReference,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
               ),
             ),
             const SizedBox(width: 8),
@@ -20201,7 +20286,10 @@ class _SaleFormState extends State<SaleForm> {
       .toList();
 
   List<Product> derivedFrom(Product product) => widget.products
-      .where((item) => item.parentProductId == product.id)
+      .where(
+        (item) =>
+            item.isManufacturedVariant && item.parentProductId == product.id,
+      )
       .toList();
 
   void chooseProduct(Product product) {

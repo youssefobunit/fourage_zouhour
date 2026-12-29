@@ -177,20 +177,16 @@ void main() {
 
       expect(find.text('Nouvel ordre'), findsNothing);
       expect(find.text('Saisir la production'), findsNothing);
-      final link = find.widgetWithText(OutlinedButton, 'Lier une tôle');
-      await tester.ensureVisible(link);
-      await tester.tap(link);
+      expect(find.text('Lier une tôle'), findsNothing);
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Paramètres'));
       await tester.pumpAndSettle();
-      final settings = find.text('Paramètres de production');
-      await tester.tap(
-        find.widgetWithText(OutlinedButton, 'Configurer les catégories'),
-      );
-      await tester.pumpAndSettle();
-      expect(settings, findsOneWidget);
+      expect(find.text('Paramètres de production'), findsOneWidget);
       expect(find.text('Roulage'), findsOneWidget);
 
       Future<void> chooseCategories(String label, List<String> names) async {
-        await tester.tap(find.widgetWithText(SearchChoiceField, label));
+        final field = find.widgetWithText(SearchChoiceField, label);
+        await tester.ensureVisible(field);
+        await tester.tap(field);
         await tester.pumpAndSettle();
         for (final name in names) {
           await tester.tap(find.widgetWithText(CheckboxListTile, name));
@@ -213,14 +209,21 @@ void main() {
         'output_category_ids': ['tubes'],
       });
 
-      Navigator.of(tester.element(settings)).pop();
+      final waste = find.widgetWithText(
+        SearchChoiceField,
+        'Dépôt des déchets de roulage',
+      );
+      await tester.ensureVisible(waste);
+      await tester.tap(waste);
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SearchChoiceField, 'Tube *'));
+      await tester.tap(find.text('Déchets'));
       await tester.pumpAndSettle();
-      expect(find.text('Tube rond'), findsOneWidget);
-      expect(find.text('Tôle perforée'), findsNothing);
-      expect(find.text('Vis hors production'), findsNothing);
-      await tester.tap(find.text('Tube rond'));
+      await tester.tap(find.text('Enregistrer le dépôt des déchets'));
+      await tester.pumpAndSettle();
+      expect(cloud.wasteDepot, 'waste');
+      final link = find.text('Lier une tôle à des tubes');
+      await tester.ensureVisible(link);
+      await tester.tap(link);
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(SearchChoiceField, 'Tôle *'));
       await tester.pumpAndSettle();
@@ -234,12 +237,14 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Atelier'), findsNothing);
+      expect(find.text('Déchets'), findsNothing);
       await tester.tap(find.text('Magasin'));
       await tester.pumpAndSettle();
-      expect(find.text('Tôles par tube · 3 m *'), findsOneWidget);
-      await tester.tap(find.text('Enregistrer la liaison'));
+      await chooseCategories('Tubes associés', ['Tube rond', 'Tube carré']);
+      await tester.tap(find.text('Enregistrer les liaisons'));
       await tester.pumpAndSettle();
-      expect(cloud.links.single, _tubeLink);
+      expect(cloud.links.first, _tubeLink);
+      expect(cloud.links.last['tube_id'], 'tube-square');
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
@@ -248,14 +253,16 @@ void main() {
   testWidgets('manager records tubes and whole-sheet scrap in one step', (
     tester,
   ) async {
-    final cloud = _ProductionCloud()..links.add(_tubeLink);
+    final cloud = _ProductionCloud()
+      ..wasteDepot = 'waste'
+      ..links.add(_tubeLink);
     await _openMachines(tester, _Workshop(cloudSync: cloud), manager: true);
     expect(find.textContaining('ordre'), findsNothing);
     expect(find.text('Lier une tôle'), findsNothing);
     await tester.tap(find.text('Saisir la production'));
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsNWidgets(2));
-    expect(find.text('1 déchet = 1 tôle'), findsOneWidget);
+    expect(find.text('Déchets vers Déchets'), findsOneWidget);
     await tester.tap(find.widgetWithText(SearchChoiceField, 'Tube *'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Tube rond'));
@@ -273,7 +280,7 @@ void main() {
     final quantity = find.widgetWithText(TextField, 'Nombre de tubes *');
     await tester.enterText(quantity, '3');
     await tester.enterText(
-      find.widgetWithText(TextField, 'Quantité de déchets *'),
+      find.widgetWithText(TextField, 'Nombre de tôles perdues *'),
       '1',
     );
     await tester.pumpAndSettle();
@@ -376,39 +383,46 @@ class _Workshop extends AppDatabase {
           lengthMeters: 2,
           lengthUnit: LengthUnit.meter,
           thickness: 1,
-          kind: id == 'tube' ? ProductKind.manufactured : ProductKind.standard,
-          catalogType: id == 'tube' ? CatalogProductType.trsTube : null,
+          kind: id.startsWith('tube')
+              ? ProductKind.manufactured
+              : ProductKind.standard,
+          catalogType: id.startsWith('tube')
+              ? CatalogProductType.trsTube
+              : null,
           initialStock: 5,
           initialDepotId: 'stock',
           material: MaterialType.steel,
         ),
-      const Product(
-        id: 'tube-montage-3000',
-        parentProductId: 'tube',
-        name: 'Tube rond · Montage 3 m',
-        width: 3,
-        lengthMeters: 2,
-        lengthUnit: LengthUnit.meter,
-        thickness: 1,
-        kind: ProductKind.manufactured,
-        catalogType: CatalogProductType.trsTube,
-        initialStock: 0,
-        initialDepotId: 'production',
-        material: MaterialType.trs,
-      ),
+      for (final id in ['tube', 'tube-square'])
+        Product(
+          id: '$id-montage-3000',
+          parentProductId: id,
+          name: 'Tube rond · Montage 3 m',
+          width: 3,
+          lengthMeters: 2,
+          lengthUnit: LengthUnit.meter,
+          thickness: 1,
+          kind: ProductKind.manufactured,
+          catalogType: CatalogProductType.trsTube,
+          initialStock: 0,
+          initialDepotId: 'production',
+          material: MaterialType.trs,
+        ),
     ],
     depots: const [
       Depot(id: 'stock', name: 'Magasin', type: DepotType.stock),
       Depot(id: 'production', name: 'Atelier', type: DepotType.production),
+      Depot(id: 'waste', name: 'Déchets', type: DepotType.stock),
     ],
     categories: [
       for (final (id, name, productId, _) in _catalog)
-        ProductCategory(
-          id: id,
-          name: name,
-          productIds: [productId],
-          image: Uint8List(0),
-        ),
+        if (productId != 'tube-square')
+          ProductCategory(
+            id: id,
+            name: name,
+            productIds: [productId, if (productId == 'tube') 'tube-square'],
+            image: Uint8List(0),
+          ),
     ],
     catalogFamilies: [],
     machines: [],
@@ -428,6 +442,7 @@ const _catalog = [
   ('sheets', 'Tôles', 'sheet', 'Tôle brute'),
   ('perforated', 'Tôles crépinées', 'perforated-sheet', 'Tôle perforée'),
   ('tubes', 'Tubes roulés', 'tube', 'Tube rond'),
+  ('tube-square-entry', 'Tube carré', 'tube-square', 'Tube carré'),
   ('sundries', 'Quincaillerie', 'screw', 'Vis hors production'),
 ];
 
@@ -436,24 +451,31 @@ class _ProductionCloud extends SupabaseCloudSyncClient {
 
   final rules = <Map<String, Object?>>[];
   final links = <Map<String, Object?>>[];
+  String? wasteDepot;
   (String, String, String, int, int)? recorded;
 
   @override
-  Future<void> saveTubeLink({
-    required String process,
-    required String tubeId,
-    required String? sheetId,
-    required String? sourceId,
-    required Map<String, int> sheetCounts,
+  Future<void> saveRoulageTubeLinks({
+    required String sheetId,
+    required String sourceId,
+    required Map<String, Map<String, int>> tubeCounts,
+    required Map<String, String> expectedRevisions,
   }) async {
-    links.add({
-      'process': process,
-      'tube_id': tubeId,
-      'sheet_id': sheetId,
-      'source_id': sourceId,
-      'sheet_counts': sheetCounts,
-      'revision': 'revision',
-    });
+    for (final entry in tubeCounts.entries) {
+      links.add({
+        'process': 'roulage',
+        'tube_id': entry.key,
+        'sheet_id': sheetId,
+        'source_id': sourceId,
+        'sheet_counts': entry.value,
+        'revision': 'revision',
+      });
+    }
+  }
+
+  @override
+  Future<void> saveRoulageWasteDepot(String depotId) async {
+    wasteDepot = depotId;
   }
 
   @override
@@ -494,6 +516,7 @@ class _ProductionCloud extends SupabaseCloudSyncClient {
     'payments': [],
     'category_rules': [...rules],
     'tube_links': [...links],
+    'roulage_waste_depot_id': wasteDepot,
   };
 
   @override

@@ -151,7 +151,8 @@ class _TubeLinkFormState extends State<_TubeLinkForm> {
     };
     final sheets = {
       for (final p in widget.products)
-        if (inputs.contains(_catalogMembershipId(p)) &&
+        if (!p.isScrap &&
+            inputs.contains(_catalogMembershipId(p)) &&
             (p.catalogType == CatalogProductType.sheet ||
                 p.catalogType == CatalogProductType.perforatedSheet ||
                 (p.catalogType == null && p.kind == ProductKind.standard)))
@@ -264,6 +265,258 @@ class _TubeLinkFormState extends State<_TubeLinkForm> {
   }
 }
 
+class _RoulageLinkForm extends StatefulWidget {
+  const _RoulageLinkForm({
+    required this.products,
+    required this.categories,
+    required this.depots,
+    required this.data,
+    required this.save,
+  });
+
+  final List<Product> products;
+  final List<ProductCategory> categories;
+  final List<Depot> depots;
+  final _ProductionData data;
+  final Future<bool> Function(
+    String sheet,
+    String source,
+    Map<String, Map<String, int>> tubes,
+    Map<String, String> expectedRevisions,
+  )
+  save;
+
+  @override
+  State<_RoulageLinkForm> createState() => _RoulageLinkFormState();
+}
+
+class _RoulageLinkFormState extends State<_RoulageLinkForm> {
+  String? _sheet;
+  String? _source;
+  bool _saving = false;
+  final _selected = <String>{};
+  final _counts = <String, String>{};
+
+  Iterable<_TubeLink> get _links => widget.data.tubeLinks.where(
+    (link) => link.process == _ProductionProcess.roulage,
+  );
+
+  void _chooseGroup(String? sheet, String? source) {
+    setState(() {
+      _sheet = sheet;
+      _source = source;
+      _selected.clear();
+      _counts.clear();
+      for (final link in _links) {
+        if (link.sheetId != sheet || link.sourceId != source) continue;
+        _selected.add(link.tubeId);
+        for (final entry in link.counts.entries) {
+          _counts[entry.key] = entry.value.toString();
+        }
+      }
+    });
+  }
+
+  String _countFor(Product montage) {
+    final length = (montage.width * 1000).round();
+    final standard = (Operation.hopperSheetLengthMeters * 1000).round();
+    return _counts[montage.id] ??
+        (length > 0 && length % standard == 0 ? '${length ~/ standard}' : '');
+  }
+
+  Future<void> _save(Set<String> selected) async {
+    final sheet = _sheet;
+    final source = _source;
+    if (sheet == null || source == null || _saving) return;
+    final tubes = <String, Map<String, int>>{};
+    for (final tube in selected) {
+      final counts = <String, int>{};
+      for (final montage in _tubeMontages(widget.products, tube)) {
+        final value = int.tryParse(_countFor(montage));
+        if (value == null || value <= 0 || value > 2147483647) {
+          return message(
+            context,
+            'Indiquez le nombre de tôles pour chaque montage.',
+          );
+        }
+        counts[montage.id] = value;
+      }
+      tubes[tube] = counts;
+    }
+    setState(() => _saving = true);
+    final saved = await widget.save(sheet, source, tubes, {
+      for (final link in _links)
+        if (link.sheetId == sheet && link.sourceId == source)
+          link.tubeId: link.revision,
+    });
+    if (!mounted) return;
+    if (saved) {
+      Navigator.pop(context);
+      message(context, 'Liaisons de roulage enregistrées.');
+    } else {
+      setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rules = widget.data.categoryRules[_ProductionProcess.roulage];
+    final inputs = {
+      for (final category in widget.categories)
+        if (rules?.inputs.contains(category.id) == true) ...category.productIds,
+    };
+    final outputs = {
+      for (final category in widget.categories)
+        if (rules?.outputs.contains(category.id) == true)
+          ...category.productIds,
+    };
+    final parents = {
+      for (final product in widget.products)
+        if (product.isTubeMontage) product.parentProductId!,
+    };
+    final unavailableTubes = {
+      for (final link in _links)
+        if (link.sheetId != _sheet || link.sourceId != _source) link.tubeId,
+    };
+    final sheets = {
+      for (final product in widget.products)
+        if (inputs.contains(_catalogMembershipId(product)) &&
+            !product.isScrap &&
+            (product.catalogType == CatalogProductType.sheet ||
+                product.catalogType == CatalogProductType.perforatedSheet ||
+                (product.catalogType == null &&
+                    product.kind == ProductKind.standard)))
+          product.id: product.displayReference,
+    };
+    final sources = {
+      for (final depot in widget.depots)
+        if (depot.type != DepotType.production &&
+            depot.id != widget.data.roulageWasteDepotId)
+          depot.id: depot.name,
+    };
+    final tubes = {
+      for (final product in widget.products)
+        if (!unavailableTubes.contains(product.id) &&
+            parents.contains(product.id) &&
+            outputs.contains(product.id) &&
+            product.catalogType?.supportsMontages == true)
+          product.id: product.displayReference,
+    };
+    final groups = {for (final link in _links) (link.sheetId, link.sourceId)};
+    final visibleSelection = _selected.where(tubes.containsKey).toSet();
+    final validGroup =
+        outputs.isNotEmpty &&
+        sheets.containsKey(_sheet) &&
+        sources.containsKey(_source);
+    final canSave =
+        validGroup &&
+        (visibleSelection.isNotEmpty || groups.contains((_sheet, _source)));
+
+    return PopScope(
+      canPop: !_saving,
+      child: FormShell(
+        title: 'Liaisons de roulage',
+        icon: Icons.link_rounded,
+        child: IgnorePointer(
+          ignoring: _saving,
+          child: Column(
+            spacing: 12,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (sheets.isEmpty || outputs.isEmpty)
+                const Text(
+                  'Configurez les catégories de tôles et de tubes du roulage.',
+                )
+              else ...[
+                SearchChoiceField(
+                  label: 'Tôle *',
+                  options: sheets,
+                  selected: {?_sheet},
+                  allowClear: false,
+                  onChanged: (ids) => _chooseGroup(ids.single, null),
+                ),
+                if (_sheet != null)
+                  SearchChoiceField(
+                    label: 'Dépôt des tôles *',
+                    options: sources,
+                    selected: {?_source},
+                    allowClear: false,
+                    onChanged: (ids) => _chooseGroup(_sheet, ids.single),
+                  ),
+                if (_sheet != null && _source != null) ...[
+                  SearchChoiceField(
+                    label: 'Tubes associés',
+                    options: tubes,
+                    selected: visibleSelection,
+                    multiple: true,
+                    allowClear: false,
+                    onChanged: (ids) => setState(() {
+                      _selected
+                        ..clear()
+                        ..addAll(ids);
+                    }),
+                  ),
+                  if (visibleSelection.isNotEmpty)
+                    ExpansionTile(
+                      key: ValueKey((_sheet, _source)),
+                      initiallyExpanded: visibleSelection.any(
+                        (tube) => _tubeMontages(
+                          widget.products,
+                          tube,
+                        ).any((m) => _countFor(m).isEmpty),
+                      ),
+                      title: const Text('Tôles par montage'),
+                      children: [
+                        for (final tube in visibleSelection) ...[
+                          ListTile(title: Text(tubes[tube]!)),
+                          for (final montage in _tubeMontages(
+                            widget.products,
+                            tube,
+                          ))
+                            TextFormField(
+                              key: ValueKey((_sheet, _source, montage.id)),
+                              initialValue: _countFor(montage),
+                              keyboardType: TextInputType.number,
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly,
+                              ],
+                              decoration: InputDecoration(
+                                labelText:
+                                    'Tôles par tube · ${_montageTitle(montage)}',
+                              ),
+                              onChanged: (value) => _counts[montage.id] = value,
+                            ),
+                        ],
+                      ],
+                    ),
+                  FilledButton(
+                    onPressed: !_saving && canSave
+                        ? () => _save(visibleSelection)
+                        : null,
+                    child: const Text('Enregistrer les liaisons'),
+                  ),
+                ],
+              ],
+              if (!validGroup && groups.contains((_sheet, _source)))
+                OutlinedButton(
+                  onPressed: _saving ? null : () => _save({}),
+                  child: const Text('Retirer les liaisons indisponibles'),
+                ),
+              for (final (sheet, source) in groups)
+                ListTile(
+                  title: Text(sheets[sheet] ?? 'Tôle indisponible'),
+                  subtitle: Text(sources[source] ?? 'Dépôt indisponible'),
+                  trailing: const Icon(Icons.edit_outlined),
+                  onTap: () => _chooseGroup(sheet, source),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _TubeProductionForm extends StatefulWidget {
   const _TubeProductionForm({
     required this.machine,
@@ -272,6 +525,7 @@ class _TubeProductionForm extends StatefulWidget {
     required this.links,
     required this.available,
     required this.save,
+    this.wasteDepotId,
   });
 
   final _ProductionMachine machine;
@@ -280,6 +534,7 @@ class _TubeProductionForm extends StatefulWidget {
   final List<_TubeLink> links;
   final int Function(String, String) available;
   final Future<bool> Function(_TubeLink, String, int, int) save;
+  final String? wasteDepotId;
 
   @override
   State<_TubeProductionForm> createState() => _TubeProductionFormState();
@@ -342,6 +597,9 @@ class _TubeProductionFormState extends State<_TubeProductionForm> {
     final factor = link?.counts[_montage];
     final tubes = int.tryParse(_quantity.text);
     final scrap = int.tryParse(_scrap.text);
+    final isRoulage = widget.machine.process == _ProductionProcess.roulage;
+    final wasteDepot = sources[widget.wasteDepotId];
+    final needsWasteDepot = isRoulage && (scrap ?? 0) > 0 && wasteDepot == null;
     final available = link == null
         ? 0
         : widget.available(link.sheetId, link.sourceId);
@@ -361,7 +619,7 @@ class _TubeProductionFormState extends State<_TubeProductionForm> {
       icon: _WorkspaceIcons.machines,
       child: links.isEmpty
           ? const Text(
-              'Aucun tube lié pour cette machine. Demandez à l’administrateur de lier une tôle à un tube avec montage.',
+              'Aucun tube disponible. Vérifiez les liaisons et les montages dans les paramètres de production.',
             )
           : IgnorePointer(
               ignoring: _saving,
@@ -404,10 +662,18 @@ class _TubeProductionFormState extends State<_TubeProductionForm> {
                   ),
                   _ProductionNumberInput(
                     controller: _scrap,
-                    label: 'Quantité de déchets *',
-                    helper: '1 déchet = 1 tôle',
+                    label: isRoulage
+                        ? 'Nombre de tôles perdues *'
+                        : 'Quantité de déchets *',
+                    helper: isRoulage && wasteDepot != null
+                        ? 'Déchets vers ${wasteDepot.name}'
+                        : '1 déchet = 1 tôle',
                     onChanged: (_) => setState(() {}),
                   ),
+                  if (needsWasteDepot)
+                    const Text(
+                      'Choisissez le dépôt des déchets dans les paramètres de roulage.',
+                    ),
                   if (link != null)
                     Glass(
                       padding: const EdgeInsets.all(12),
@@ -443,6 +709,7 @@ class _TubeProductionFormState extends State<_TubeProductionForm> {
                         _saving ||
                             link == null ||
                             needed == null ||
+                            needsWasteDepot ||
                             needed > available ||
                             needed > 2147483647
                         ? null

@@ -227,14 +227,17 @@ for (const id of [admin, manager, owner]) {
 const sheet = {...product,id:'sheet',reference:'S1',name:'Tôle',kind:'standard',catalog_type:'sheet',manufactured:0,initial_stock:12,width:1.5};
 const tube = {...product,id:'tube',reference:'T1',name:'Tube',catalog_type:'trsTube'};
 const montage = {...tube,id:'tube-montage-3000',reference:'T3',parent_product_id:'tube',width:3};
+const tube2 = {...tube,id:'tube-2',reference:'T2'};
+const montage2 = {...montage,id:'tube-2-montage-3000',parent_product_id:tube2.id};
 const purchase = {id:42,product_id:'sheet',depot_id:'general-depot',pieces:1,quantity:1,unit:'piece',
   receipt_number:'B42',created_at:1700000000000,images:'[]',transport_charge:'none',draft:1};
 const sale = {...purchase,id:'sale',client_id:'client'};
 delete sale.receipt_number;
 const data = (await db.query("select snapshot from workshop_snapshots where id='main'")).rows[0].snapshot;
-data.products.push(sheet,tube,montage);
-data.categories.push({id:'sheets',name:'Tôles',product_ids:'["sheet"]'}, {id:'tubes',name:'Tubes',product_ids:'["tube"]'});
-data.depots.push({id:'general-depot',name:'Stock',depot_type:'stock'},{id:'workshop',name:'Atelier',depot_type:'production'});
+data.products.push(sheet,tube,montage,tube2,montage2);
+data.categories.push({id:'sheets',name:'Tôles',product_ids:'["sheet"]'}, {id:'tubes',name:'Tubes',product_ids:'["tube","tube-2"]'});
+data.depots.push({id:'general-depot',name:'Stock',depot_type:'stock'},{id:'workshop',name:'Atelier',depot_type:'production'},
+  {id:'waste',name:'Déchets',depot_type:'stock'});
 data.stock_additions.push(purchase);
 data.sales.push(sale);
 await asUser(owner, "update workshop_snapshots set snapshot=$1 where id='main'", [JSON.stringify(data)]);
@@ -252,22 +255,50 @@ const configure = (uid, counts) => asUser(uid,
 await assert.rejects(configure(manager,{[montage.id]:2}),{code:'42501'});
 await assert.rejects(configure(admin,{[montage.id]:0}),{code:'22023'});
 await assert.rejects(configure(admin,{[sheet.id]:1}),{code:'22023'});
-await configure(admin,{[montage.id]:2});
+const linkRoulage = (uid, tubes, expected={}) => asUser(uid,
+  'select save_forage_roulage_tube_links($1,$2,$3,$4)',
+  [sheet.id,'general-depot',JSON.stringify(tubes),JSON.stringify(expected)]);
+const setWasteDepot = (uid, id) => asUser(uid, 'select save_forage_roulage_waste_depot($1)', [id]);
+await assert.rejects(linkRoulage(manager,{[tube.id]:{[montage.id]:2}}), {code:'42501'});
+await linkRoulage(admin,{[tube.id]:{[montage.id]:2},[tube2.id]:{[montage2.id]:3}});
+await assert.rejects(linkRoulage(admin,{}), /Tube link changed/);
+await assert.rejects(setWasteDepot(manager,'waste'), {code:'42501'});
+await assert.rejects(setWasteDepot(admin,'general-depot'), /Invalid Roulage waste depot/);
 checks += 3;
 const production = async () => (await asUser(manager,
   'select read_forage_production($1,null) data', [manager])).rows[0].data;
 const revision = (await production()).tube_links[0].revision;
+assert.equal((await production()).tube_links.length,2);
 const record = (id, tubes, scrap, link=revision) => asUser(manager,
   'select record_forage_tube_production($1,$2,$3,$4,$5,$6)',[id,machine,link,montage.id,tubes,scrap]);
 await assert.rejects(record(batch,0,1),{code:'22023'});
 await assert.rejects(record(batch,1,-1),{code:'22023'});
+await assert.rejects(record(batch,4,1),/Roulage waste depot required/);
+await setWasteDepot(admin,'waste');
+assert.equal((await production()).roulage_waste_depot_id,'waste');
 await record(batch,4,1);
 await record(batch,4,1);
 await assert.rejects(record(batch,4,2),{code:'23505'});
 checks += 3;
 const finished = await production();
 assert.deepEqual(finished.movements.map(m=>[m.product_id,m.depot_id,m.pieces]).sort(),
-  [['sheet','general-depot',-9],['tube-montage-3000','workshop',4]]);
+  [['scrap-sheet','waste',1],['sheet','general-depot',-9],['tube-montage-3000','workshop',4]]);
+const wasteStock = (await db.query(`select pieces from public.workshop_snapshots w
+  cross join lateral public.forage_snapshot_stock(w.snapshot) stock
+  where w.id='main' and stock.product_id='scrap-sheet' and stock.depot_id='waste'`)).rows[0];
+assert.equal(Number(wasteStock.pieces),1);
+const wasteSnapshot = (await db.query("select snapshot from workshop_snapshots where id='main'")).rows[0].snapshot;
+assert.equal(wasteSnapshot.products.find(p=>p.id==='scrap-sheet').production_input,0);
+const wasteSale = {
+  ...sale, id:'waste-sale', product_id:'scrap-sheet', depot_id:'waste', draft:0,
+};
+await asUser(owner, 'select save_forage_workshop($1)', [
+  JSON.stringify({...wasteSnapshot, sales:[...wasteSnapshot.sales,wasteSale]}),
+]);
+const remainingWaste = (await db.query(`select pieces from public.workshop_snapshots w
+  cross join lateral public.forage_snapshot_stock(w.snapshot) stock
+  where w.id='main' and stock.product_id='scrap-sheet' and stock.depot_id='waste'`)).rows[0];
+assert.equal(Number(remainingWaste.pieces),0);
 assert.equal(finished.orders.length,1);
 assert.equal(finished.orders[0].state,'completed');
 assert.equal(finished.orders[0].scrap_quantity,1);
@@ -281,8 +312,9 @@ await assert.rejects(record('d'.repeat(32),1,0), /Tube link changed/);
 await record('d'.repeat(32),3,0,(await production()).tube_links[0].revision);
 assert.equal((await production()).orders.length,2);
 await asUser(admin, "select save_forage_tube_link('roulage','tube',null,null,'{}')");
+await asUser(admin, "select save_forage_tube_link('roulage','tube-2',null,null,'{}')");
 assert.deepEqual((await production()).tube_links,[]);
-checks += 4;
+checks += 14;
 
 // Historical records inform the status, while only a boolean is editable.
 const status = async paid => (await asUser(worker,
